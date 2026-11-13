@@ -24,11 +24,7 @@
       "release-type": "simple",
       "package-name": "physicalai",
       "changelog-path": "CHANGELOG.md",
-      "exclude-paths": [
-        "packages/*",
-        "plugins/physicalai-studio-plugin/*",
-        "plugins/robots/*"
-      ],
+      "exclude-paths": ["packages/*", "plugins/physicalai-studio-plugin/*", "plugins/robots/*"],
       "include-component-in-tag": false
     },
     "plugins/physicalai-studio-plugin": {
@@ -49,6 +45,11 @@
     "plugins/robots/physicalai-stararm-plugin": {
       "release-type": "python",
       "package-name": "physicalai-stararm-plugin",
+      "changelog-path": "CHANGELOG.md"
+    },
+    "plugins/robots/physicalai-openarm-plugin": {
+      "release-type": "python",
+      "package-name": "physicalai-openarm-plugin",
       "changelog-path": "CHANGELOG.md"
     },
     "plugins/robots/physicalai-mujoco-plugin": {
