@@ -699,6 +699,27 @@ class InferenceModel:
         """
         model_path = self._get_model_path()
         adapter = get_adapter(self.backend, device=self.device, **adapter_kwargs)
+        reason = adapter.unsafe_device_reason(model_path, self.device)
+        if isinstance(reason, str) and reason:  # test doubles and third-party adapters may return anything
+            fallback = adapter.fallback_device() if auto_device else None
+            if fallback is not None and fallback != self.device:
+                logger.warning(
+                    "Device 'auto' keeps this model on {} instead of {}: {}. Re-export it with a current "
+                    "Physical AI Studio (start noise as a model input) to run it on the GPU.",
+                    fallback,
+                    self.device,
+                    reason,
+                )
+                _close_quietly(adapter)
+                self.device = fallback
+                adapter = get_adapter(self.backend, device=fallback, **adapter_kwargs)
+            else:
+                logger.warning(
+                    "Loading on {} as requested, but {}, so every action chunk starts from the same noise. "
+                    "Re-export the model with a current Physical AI Studio, or use device='CPU'.",
+                    self.device,
+                    reason,
+                )
         compile_started = time.monotonic()
         logger.info("Compiling {} model on {}...", self.backend, self.device)
         failure: str | None = None

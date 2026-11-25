@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import platform
+import re
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
@@ -21,6 +22,9 @@ if TYPE_CHECKING:
 
 _ARM_MACHINES = frozenset({"arm64", "aarch64"})
 _PRECISION_HINT = "INFERENCE_PRECISION_HINT"
+# Layer types of random ops in an IR. ONNX RandomNormalLike (from torch.normal
+# traced into old pi05 exports) is converted to RandomUniform plus Box-Muller.
+_RANDOM_OP = re.compile(rb'<layer\b[^>]*\btype="(Random\w*)"')
 _logged_arm_f32 = False
 
 
@@ -215,6 +219,35 @@ class OpenVINOAdapter(RuntimeAdapter):
             ", ".join(devices) or "none",
         )
         return choice
+
+    def unsafe_device_reason(self, model_path: Path, device: str) -> str | None:  # noqa: PLR6301
+        """Flag models that draw random numbers in the graph when they would run on a GPU.
+
+        OpenVINO's GPU plugin returns the same values from a random op on every
+        call of a compiled model, so a policy that samples its start noise in
+        the graph (pi05 exported before the noise became a model input) starts
+        every chunk from the same noise. The CPU draws fresh values.
+
+        Args:
+            model_path: The ``.xml`` IR about to be loaded.
+            device: OpenVINO device name.
+
+        Returns:
+            The reason, or None for non-GPU devices, graphs without random ops,
+            or a file that cannot be read.
+        """
+        if "GPU" not in device.upper():
+            return None
+        try:
+            ops = sorted({m.decode() for m in _RANDOM_OP.findall(model_path.read_bytes())})
+        except OSError:
+            return None
+        if not ops:
+            return None
+        return (
+            f"the model draws random numbers inside the graph ({', '.join(ops)}), and OpenVINO's GPU plugin "
+            "returns the same random values on every call"
+        )
 
     def fallback_device(self) -> str:  # noqa: PLR6301
         """Get the device to retry on when the ``"auto"`` choice fails to compile.

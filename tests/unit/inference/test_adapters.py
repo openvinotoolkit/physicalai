@@ -365,3 +365,105 @@ class TestOpenVINOAutoDevice:
 
     def test_fallback_device_is_cpu(self) -> None:
         assert OpenVINOAdapter().fallback_device() == "CPU"
+
+
+# A 145-byte ONNX graph: action = state + RandomNormalLike(state), with no seed, as
+# torch.normal traced into pi05 exports made before the noise became a model input.
+# Built with onnx 1.17.0 (helper.make_node("RandomNormalLike", ["state"], ["noise"]), opset 17).
+_RANDOM_NORMAL_LIKE_ONNX = (
+    "CAg6hgEKIAoFc3RhdGUSBW5vaXNlIhBSYW5kb21Ob3JtYWxMaWtlChsKBXN0YXRlCgVub2lzZRIGYWN0aW9uIgNBZGQSEnJhbmRvbV9ub3"
+    "JtYWxfbGlrZVoXCgVzdGF0ZRIOCgwIARIICgIIAQoCCAJiGAoGYWN0aW9uEg4KDAgBEggKAggBCgIIAkIECgAQEQ=="
+)
+
+
+def _write_export(root: Path, *, random_op: bool) -> Path:
+    """Write an OpenVINO export whose graph does or does not sample noise itself."""
+    import base64  # noqa: PLC0415
+    import json  # noqa: PLC0415
+
+    import openvino as ov  # noqa: PLC0415
+    import openvino.opset13 as ops  # noqa: PLC0415
+
+    root.mkdir(parents=True, exist_ok=True)
+    if random_op:
+        onnx_path = root / "graph.onnx"
+        onnx_path.write_bytes(base64.b64decode(_RANDOM_NORMAL_LIKE_ONNX))
+        model = ov.convert_model(onnx_path)
+    else:
+        state = ops.parameter([1, 2], np.float32, name="state")
+        action = ops.add(state, ops.constant(np.ones((1, 2), dtype=np.float32)))
+        action.output(0).get_tensor().set_names({"action"})
+        model = ov.Model([action], [state], "clean")
+    ov.save_model(model, root / "policy.xml")
+    manifest = {
+        "format": "policy_package",
+        "version": "1.0",
+        "policy": {"name": "policy", "source": {"class_path": "physicalai.policies.act.ACT"}},
+        "model": {
+            "artifacts": {"openvino": "policy.xml"},
+            "runner": {"class_path": "physicalai.inference.runners.SinglePass", "init_args": {}},
+        },
+    }
+    (root / "manifest.json").write_text(json.dumps(manifest))
+    return root
+
+
+class TestRandomOpsOnGpu:
+    """Graphs that sample noise inside the model must not move to a GPU silently."""
+
+    def test_random_normal_like_is_flagged_on_gpu_only(self, tmp_path: Path) -> None:
+        xml = _write_export(tmp_path / "random", random_op=True) / "policy.xml"
+        adapter = OpenVINOAdapter()
+        for device in ("GPU", "GPU.1"):
+            reason = adapter.unsafe_device_reason(xml, device)
+            assert reason is not None
+            assert "RandomUniform" in reason
+        assert adapter.unsafe_device_reason(xml, "CPU") is None
+
+    def test_graph_without_random_ops_is_not_flagged(self, tmp_path: Path) -> None:
+        xml = _write_export(tmp_path / "clean", random_op=False) / "policy.xml"
+        assert OpenVINOAdapter().unsafe_device_reason(xml, "GPU") is None
+
+    def test_auto_keeps_a_random_graph_on_cpu(self, tmp_path: Path) -> None:
+        from physicalai.inference.model import InferenceModel  # noqa: PLC0415
+
+        export = _write_export(tmp_path / "random", random_op=True)
+        messages: list[str] = []
+        handler_id = logger.add(messages.append, level="WARNING", format="{message}")
+        try:
+            with patch.object(OpenVINOAdapter, "default_device", return_value="GPU"):
+                model = InferenceModel(export, device="auto")
+        finally:
+            logger.remove(handler_id)
+        assert model.device == "CPU"
+        assert any("keeps this model on CPU instead of GPU" in m and "Re-export" in m for m in messages)
+        state = np.zeros((1, 2), dtype=np.float32)
+        first, second = model.predict_action_chunk({"state": state}), model.predict_action_chunk({"state": state})
+        assert not np.array_equal(first, second)  # the CPU draws fresh noise per call
+
+    def test_auto_still_picks_the_gpu_for_a_clean_graph(self, tmp_path: Path) -> None:
+        from physicalai.inference.model import InferenceModel  # noqa: PLC0415
+
+        export = _write_export(tmp_path / "clean", random_op=False)
+        with (
+            patch.object(OpenVINOAdapter, "default_device", return_value="GPU"),
+            patch.object(OpenVINOAdapter, "load") as load,  # no GPU on the test machine
+        ):
+            model = InferenceModel(export, device="auto")
+        assert model.device == "GPU"
+        load.assert_called_once()
+
+    def test_explicit_gpu_is_kept_with_a_warning(self, tmp_path: Path) -> None:
+        from physicalai.inference.model import InferenceModel  # noqa: PLC0415
+
+        export = _write_export(tmp_path / "random", random_op=True)
+        messages: list[str] = []
+        handler_id = logger.add(messages.append, level="WARNING", format="{message}")
+        try:
+            with patch.object(OpenVINOAdapter, "load") as load:  # no GPU on the test machine
+                model = InferenceModel(export, device="GPU")
+        finally:
+            logger.remove(handler_id)
+        assert model.device == "GPU"
+        load.assert_called_once()
+        assert any("Loading on GPU as requested" in m and "same noise" in m for m in messages)

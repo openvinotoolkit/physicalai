@@ -89,6 +89,18 @@ class RuntimeAdapter(ABC):
         """
         return "cpu"
 
+    def unsafe_device_reason(self, model_path: Path, device: str) -> str | None:  # noqa: PLR6301, ARG002
+        """Say why ``model_path`` would run incorrectly (not just slowly) on ``device``.
+
+        Args:
+            model_path: Model file that is about to be loaded.
+            device: Device it would be loaded on.
+
+        Returns:
+            A short reason, or None when nothing is known against the device.
+        """
+        return None
+
     def fallback_device(self) -> str | None:  # noqa: PLR6301
         """Get the device to retry on when the device ``default_device()`` picked fails to load.
 
