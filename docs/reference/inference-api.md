@@ -19,6 +19,21 @@ InferenceModel(
 The model can be constructed directly from an export directory or nested in a
 trusted workflow `Config`.
 
+## Device selection
+
+`device="auto"` (the default) lets the backend choose:
+
+- OpenVINO lists the devices it can use and picks a discrete Intel GPU, then an
+  integrated one, then `CPU`. It never picks `NPU`; pass `device="NPU"` to use
+  it. The choice is logged, for example
+  `OpenVINO device 'auto' chose GPU (available: CPU, GPU)`.
+- If the model fails to compile on the chosen GPU (not enough memory, a driver
+  problem), it is loaded on `CPU` instead and a warning gives the reason.
+- ONNX Runtime uses `cpu`.
+
+To keep OpenVINO on the CPU, pass `device="CPU"`. A device you pass explicitly
+is never replaced: if it fails to load, the error is raised.
+
 ## Constructors
 
 ```python
