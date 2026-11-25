@@ -466,4 +466,77 @@ class TestRandomOpsOnGpu:
             logger.remove(handler_id)
         assert model.device == "GPU"
         load.assert_called_once()
-        assert any("Loading on GPU as requested" in m and "same noise" in m for m in messages)
+        assert any("Loading on GPU as requested" in m and "same values on every call" in m for m in messages)
+
+
+def _serializations(xml: Path) -> dict[str, str]:
+    """Rewrite a converted IR in other well-formed ways OpenVINO also reads."""
+    import re  # noqa: PLC0415
+    from xml.etree import ElementTree  # noqa: PLC0415
+
+    text = xml.read_text()
+    tag = re.search(r'<layer [^>]*type="RandomUniform"[^>]*>', text)
+    assert tag is not None
+    attrs = dict(re.findall(r'(\w+)="([^"]*)"', tag.group(0)))
+    reordered = "<layer\n\t" + "\n\t".join(f"{k}='{v}'" for k, v in reversed(attrs.items())) + " >"
+    tree = ElementTree.parse(xml)
+    return {
+        "single_quoted_type": text.replace('type="RandomUniform"', "type='RandomUniform'"),
+        "reordered_single_quoted_multiline": text.replace(tag.group(0), reordered),
+        "elementtree_rewrite": ElementTree.tostring(tree.getroot(), encoding="unicode"),
+    }
+
+
+class TestRandomOpsParsing:
+    """The guard parses the IR, so any valid serialization of a random op is caught."""
+
+    @pytest.mark.parametrize("variant", ["single_quoted_type", "reordered_single_quoted_multiline", "elementtree_rewrite"])
+    def test_alternate_serializations_are_flagged(self, tmp_path: Path, variant: str) -> None:
+        import shutil  # noqa: PLC0415
+
+        import openvino as ov  # noqa: PLC0415
+
+        export = _write_export(tmp_path / "random", random_op=True)
+        out = tmp_path / variant
+        out.mkdir()
+        (out / "policy.xml").write_text(_serializations(export / "policy.xml")[variant])
+        shutil.copy(export / "policy.bin", out / "policy.bin")
+        model = ov.Core().read_model(out / "policy.xml")  # OpenVINO accepts this serialization
+        assert "RandomUniform" in {op.get_type_name() for op in model.get_ops()}
+        reason = OpenVINOAdapter().unsafe_device_reason(out / "policy.xml", "GPU")
+        assert reason is not None
+        assert "RandomUniform" in reason
+
+    def test_unparsable_ir_fails_closed(self, tmp_path: Path) -> None:
+        xml = tmp_path / "policy.xml"
+        xml.write_text('<?xml version="1.0"?><net name="x"><layers><layer id="0" type="Parameter">')
+        reason = OpenVINOAdapter().unsafe_device_reason(xml, "GPU")
+        assert reason is not None
+        assert "could not be checked" in reason
+        assert OpenVINOAdapter().unsafe_device_reason(xml, "CPU") is None
+
+    def test_ir_with_a_dtd_fails_closed_without_expanding_it(self, tmp_path: Path) -> None:
+        xml = tmp_path / "policy.xml"
+        laughs = '<!DOCTYPE net [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>'
+        xml.write_text(f'<?xml version="1.0"?>{laughs}<net name="&b;"><layers><layer id="0" type="Parameter"/></layers></net>')
+        reason = OpenVINOAdapter().unsafe_device_reason(xml, "GPU")
+        assert reason is not None
+        assert "could not be checked" in reason
+
+    def test_auto_keeps_an_unparsable_ir_on_cpu(self, tmp_path: Path) -> None:
+        from physicalai.inference.model import InferenceModel  # noqa: PLC0415
+
+        export = _write_export(tmp_path / "broken", random_op=False)
+        (export / "policy.xml").write_text("<net><layers><layer type='Parameter'>")
+        messages: list[str] = []
+        handler_id = logger.add(messages.append, level="WARNING", format="{message}")
+        try:
+            with (
+                patch.object(OpenVINOAdapter, "default_device", return_value="GPU"),
+                patch.object(OpenVINOAdapter, "load"),
+            ):
+                model = InferenceModel(export, device="auto")
+        finally:
+            logger.remove(handler_id)
+        assert model.device == "CPU"
+        assert any("could not be checked" in m and "Re-export" in m for m in messages)

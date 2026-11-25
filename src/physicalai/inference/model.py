@@ -704,8 +704,8 @@ class InferenceModel:
             fallback = adapter.fallback_device() if auto_device else None
             if fallback is not None and fallback != self.device:
                 logger.warning(
-                    "Device 'auto' keeps this model on {} instead of {}: {}. Re-export it with a current "
-                    "Physical AI Studio (start noise as a model input) to run it on the GPU.",
+                    "Device 'auto' keeps this model on {} instead of {}, which only keeps its old behaviour: {}. "
+                    "Re-export it with a current Physical AI Studio, which takes the start noise as a model input.",
                     fallback,
                     self.device,
                     reason,
@@ -715,8 +715,8 @@ class InferenceModel:
                 adapter = get_adapter(self.backend, device=fallback, **adapter_kwargs)
             else:
                 logger.warning(
-                    "Loading on {} as requested, but {}, so every action chunk starts from the same noise. "
-                    "Re-export the model with a current Physical AI Studio, or use device='CPU'.",
+                    "Loading on {} as requested, but {}. Re-export the model with a current Physical AI Studio, "
+                    "which takes the start noise as a model input.",
                     self.device,
                     reason,
                 )

@@ -29,12 +29,14 @@ trusted workflow `Config`.
   `OpenVINO device 'auto' chose GPU (available: CPU, GPU)`.
 - If the model fails to compile on the chosen GPU (not enough memory, a driver
   problem), it is loaded on `CPU` instead and a warning gives the reason.
-- If the model draws random numbers inside its graph, it stays on `CPU` with a
-  warning. OpenVINO's GPU plugin returns the same random values on every call,
-  so a pi05 exported before its start noise became a model input would start
-  every chunk from the same noise. Re-export it with a current Physical AI
-  Studio to run it on the GPU. An explicit `device="GPU"` is kept, with the
-  same warning.
+- If the model draws random numbers inside its graph (pi05 exported before its
+  start noise became a model input), it stays on `CPU` with a warning, and so
+  does a graph that cannot be checked. This only keeps the old behaviour; it
+  does not make the model correct. OpenVINO's GPU plugin would return the same
+  noise on every call, and even on the CPU this in-graph noise is skewed and
+  sometimes NaN. Re-export such a model with a current Physical AI Studio,
+  whichever device you use. An explicit `device="GPU"` is kept, with the same
+  warning.
 - ONNX Runtime uses `cpu`.
 
 To keep OpenVINO on the CPU, pass `device="CPU"`. A device you pass explicitly

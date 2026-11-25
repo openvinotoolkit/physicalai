@@ -6,8 +6,8 @@
 from __future__ import annotations
 
 import platform
-import re
 from typing import TYPE_CHECKING, Any
+from xml.parsers import expat
 
 from loguru import logger
 
@@ -22,9 +22,6 @@ if TYPE_CHECKING:
 
 _ARM_MACHINES = frozenset({"arm64", "aarch64"})
 _PRECISION_HINT = "INFERENCE_PRECISION_HINT"
-# Layer types of random ops in an IR. ONNX RandomNormalLike (from torch.normal
-# traced into old pi05 exports) is converted to RandomUniform plus Box-Muller.
-_RANDOM_OP = re.compile(rb'<layer\b[^>]*\btype="(Random\w*)"')
 _logged_arm_f32 = False
 
 
@@ -55,6 +52,44 @@ def _compile_config(device: str, config: dict[str, Any]) -> dict[str, Any]:
             logger.info("Using f32 inference precision on ARM CPU (set {} to override)", _PRECISION_HINT)
             _logged_arm_f32 = True
     return resolved
+
+
+def _random_layer_types(xml_path: Path) -> set[str]:
+    """Return the ``Random*`` layer types in an OpenVINO IR, at any nesting depth.
+
+    Parses the XML rather than matching text, so quoting, attribute order and
+    whitespace do not matter. ONNX ``RandomNormalLike`` (torch.normal traced
+    into old pi05 exports) appears here as ``RandomUniform`` plus Box-Muller.
+    The file is streamed through expat, and any DTD or entity declaration is
+    refused (an IR has none), so entity expansion and external entities never
+    happen.
+
+    Returns:
+        The random layer types found, e.g. ``{"RandomUniform"}``.
+
+    Raises:
+        ValueError: If the file declares a DTD or an entity.
+    """  # noqa: DOC502 — expat.ExpatError and OSError propagate from ParseFile
+    found: set[str] = set()
+
+    def start(name: str, attrs: dict[str, str]) -> None:
+        if name.rsplit(":", 1)[-1] == "layer":
+            layer_type = attrs.get("type", "")
+            if layer_type.lower().startswith("random"):
+                found.add(layer_type)
+
+    def refuse(*_: object) -> None:
+        msg = "DTD or entity declarations are not allowed in an OpenVINO IR"
+        raise ValueError(msg)
+
+    parser = expat.ParserCreate()
+    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    parser.StartDoctypeDeclHandler = refuse
+    parser.EntityDeclHandler = refuse
+    parser.StartElementHandler = start
+    with xml_path.open("rb") as stream:
+        parser.ParseFile(stream)
+    return found
 
 
 def _is_discrete_gpu(core: openvino.Core, device: str) -> bool:
@@ -233,20 +268,22 @@ class OpenVINOAdapter(RuntimeAdapter):
             device: OpenVINO device name.
 
         Returns:
-            The reason, or None for non-GPU devices, graphs without random ops,
-            or a file that cannot be read.
+            The reason, or None for non-GPU devices and graphs without random
+            ops. A file that cannot be parsed returns a reason too.
         """
         if "GPU" not in device.upper():
             return None
         try:
-            ops = sorted({m.decode() for m in _RANDOM_OP.findall(model_path.read_bytes())})
-        except OSError:
-            return None
+            ops = sorted(_random_layer_types(model_path))
+        except (expat.ExpatError, OSError, ValueError) as e:
+            # Fail closed: a graph we cannot check is treated as one with random ops.
+            return f"its graph could not be checked for random ops ({type(e).__name__}: {e})"
         if not ops:
             return None
         return (
-            f"the model draws random numbers inside the graph ({', '.join(ops)}), and OpenVINO's GPU plugin "
-            "returns the same random values on every call"
+            f"the model draws random numbers inside its graph ({', '.join(ops)}). OpenVINO's GPU plugin returns "
+            "the same values on every call, and pi05 exports of this kind draw skewed noise that is sometimes NaN "
+            "even on the CPU"
         )
 
     def fallback_device(self) -> str:  # noqa: PLR6301
