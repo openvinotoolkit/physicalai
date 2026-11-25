@@ -156,7 +156,8 @@ class InferenceModel:
             backend = self._detect_backend_from_manifest() or self._detect_backend()
         self.backend: str = str(backend)
 
-        if device == "auto":
+        auto_device = device == "auto"
+        if auto_device:
             device = self._detect_device()
         self.device = device
 
@@ -167,12 +168,7 @@ class InferenceModel:
             self.device,
         )
 
-        self.adapter: RuntimeAdapter = get_adapter(self.backend, device=device, **adapter_kwargs)
-        model_path = self._get_model_path()
-        compile_started = time.monotonic()
-        logger.info("Compiling {} model on {}...", self.backend, self.device)
-        self.adapter.load(model_path)
-        logger.info("Model compiled in {:.1f}s", time.monotonic() - compile_started)
+        self.adapter: RuntimeAdapter = self._load_adapter(auto_device=auto_device, adapter_kwargs=adapter_kwargs)
 
         self.runner: InferenceRunner = runner if runner is not None else get_runner(self.manifest)
 
@@ -671,6 +667,49 @@ class InferenceModel:
 
         msg = f"Cannot detect backend from files in {self.export_dir}"
         raise ValueError(msg)
+
+    def _load_adapter(self, *, auto_device: bool, adapter_kwargs: dict[str, Any]) -> RuntimeAdapter:
+        """Create the adapter for ``self.device`` and compile the model on it.
+
+        When the device came from ``device="auto"`` and compiling fails there
+        (a GPU without room for the model, say), retries on the adapter's
+        fallback device. Before ``"auto"`` preferred GPUs it always meant the
+        CPU, so a model that loaded then still loads now. ``self.device`` is
+        updated to the device actually used.
+
+        Args:
+            auto_device: Whether ``self.device`` was picked by ``device="auto"``.
+            adapter_kwargs: Extra adapter arguments.
+
+        Returns:
+            The adapter with the model loaded.
+
+        Raises:
+            RuntimeError: If compiling fails on a device that was chosen
+                explicitly, or on the fallback device too.
+        """
+        model_path = self._get_model_path()
+        adapter = get_adapter(self.backend, device=self.device, **adapter_kwargs)
+        compile_started = time.monotonic()
+        logger.info("Compiling {} model on {}...", self.backend, self.device)
+        try:
+            adapter.load(model_path)
+        except RuntimeError as e:
+            fallback = adapter.fallback_device() if auto_device else None
+            if fallback is None or fallback == self.device:
+                raise
+            logger.warning(
+                "Model failed to compile on {} ({}); device 'auto' falls back to {}",
+                self.device,
+                " ".join(str(e).split()),
+                fallback,
+            )
+            self.device = fallback
+            adapter = get_adapter(self.backend, device=fallback, **adapter_kwargs)
+            compile_started = time.monotonic()
+            adapter.load(model_path)
+        logger.info("Model compiled in {:.1f}s", time.monotonic() - compile_started)
+        return adapter
 
     def _detect_device(self) -> str:
         """Auto-detect best available device using adapter-native detection.

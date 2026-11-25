@@ -89,6 +89,14 @@ class RuntimeAdapter(ABC):
         """
         return "cpu"
 
+    def fallback_device(self) -> str | None:  # noqa: PLR6301
+        """Get the device to retry on when the device ``default_device()`` picked fails to load.
+
+        Returns:
+            A device name, or None when there is nothing safer to fall back to.
+        """
+        return None
+
     def __repr__(self) -> str:
         """Return string representation of the adapter."""
         return f"{self.__class__.__name__}(device={self.device})"

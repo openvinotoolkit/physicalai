@@ -53,6 +53,30 @@ def _compile_config(device: str, config: dict[str, Any]) -> dict[str, Any]:
     return resolved
 
 
+def _is_discrete_gpu(core: openvino.Core, device: str) -> bool:
+    try:
+        return str(core.get_property(device, "DEVICE_TYPE")).upper().endswith("DISCRETE")
+    except Exception:  # noqa: BLE001 — a device that cannot say what it is counts as integrated
+        return False
+
+
+def _pick_device(core: openvino.Core, devices: list[str]) -> str:
+    """Return the first discrete GPU, else the first GPU, else ``"CPU"``.
+
+    Args:
+        core: OpenVINO core used to query each GPU's ``DEVICE_TYPE``.
+        devices: ``core.available_devices``, e.g. ``["CPU", "GPU.0", "GPU.1", "NPU"]``.
+
+    Returns:
+        The chosen device name.
+    """
+    gpus = [device for device in devices if device.split(".")[0] == "GPU"]
+    if not gpus:
+        return "CPU"
+    discrete = [device for device in gpus if _is_discrete_gpu(core, device)]
+    return (discrete or gpus)[0]
+
+
 @adapter_registry.register("openvino", extensions=(".xml",))
 class OpenVINOAdapter(RuntimeAdapter):
     """OpenVINO inference adapter.
@@ -163,10 +187,40 @@ class OpenVINOAdapter(RuntimeAdapter):
         return {name: np.array(results[i]) for i, name in enumerate(self._output_names)}
 
     def default_device(self) -> str:  # noqa: PLR6301
-        """Get default OpenVINO device.
+        """Pick the device ``device="auto"`` runs on.
+
+        Prefers an Intel GPU over the CPU, in the order OpenVINO's own AUTO
+        plugin uses: a discrete GPU, then an integrated one, then the CPU. The
+        NPU is never picked, as AUTO leaves it out of its default list too.
+        The choice is made here rather than by compiling on ``"AUTO"`` because
+        AUTO starts inference on the CPU while the GPU compiles, which for a
+        large policy means seconds per chunk and a second copy of the model.
 
         Returns:
-            'CPU' (most compatible OpenVINO device)
+            An OpenVINO device name such as ``"GPU"``, ``"GPU.1"`` or ``"CPU"``.
+        """
+        try:
+            import openvino as ov  # noqa: PLC0415
+
+            core = ov.Core()
+            devices = [str(device) for device in core.available_devices]
+        except Exception as e:  # noqa: BLE001 — any failure to list devices means "use the CPU"
+            logger.warning("OpenVINO device 'auto' chose CPU: could not list devices ({})", e)
+            return "CPU"
+
+        choice = _pick_device(core, devices)
+        logger.info(
+            "OpenVINO device 'auto' chose {} (available: {})",
+            choice,
+            ", ".join(devices) or "none",
+        )
+        return choice
+
+    def fallback_device(self) -> str:  # noqa: PLR6301
+        """Get the device to retry on when the ``"auto"`` choice fails to compile.
+
+        Returns:
+            'CPU'
         """
         return "CPU"
 

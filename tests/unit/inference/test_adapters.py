@@ -298,7 +298,70 @@ class TestDefaultDevice:
         result = adapter.default_device()
         assert isinstance(result, str)
 
-    def test_openvino_adapter_default_device(self) -> None:
-        """Test OpenVINOAdapter default_device returns 'CPU'."""
-        adapter = OpenVINOAdapter()
-        assert adapter.default_device() == "CPU"
+
+
+class _FakeCore:
+    """Stand-in for ``openvino.Core`` that lists a fixed set of devices."""
+
+    def __init__(self, devices: list[str], discrete: tuple[str, ...] = ()) -> None:
+        self.available_devices = devices
+        self._discrete = discrete
+
+    def get_property(self, device: str, name: str) -> str:
+        assert name == "DEVICE_TYPE"
+        return "Type.DISCRETE" if device in self._discrete else "Type.INTEGRATED"
+
+
+def _fake_openvino(core: object) -> MagicMock:
+    mock_ov = MagicMock()
+    mock_ov.Core.return_value = core
+    return mock_ov
+
+
+class TestOpenVINOAutoDevice:
+    """``device="auto"`` resolves through ``OpenVINOAdapter.default_device()``."""
+
+    @pytest.mark.parametrize(
+        ("devices", "discrete", "expected"),
+        [
+            (["CPU", "GPU"], (), "GPU"),
+            (["CPU"], (), "CPU"),
+            (["CPU", "GPU.0", "GPU.1", "NPU"], (), "GPU.0"),
+            (["CPU", "GPU.0", "GPU.1", "NPU"], ("GPU.1",), "GPU.1"),
+            (["CPU", "NPU"], (), "CPU"),
+            ([], (), "CPU"),
+        ],
+    )
+    def test_prefers_gpu_then_cpu(self, devices: list[str], discrete: tuple[str, ...], expected: str) -> None:
+        with patch.dict("sys.modules", {"openvino": _fake_openvino(_FakeCore(devices, discrete))}):
+            assert OpenVINOAdapter().default_device() == expected
+
+    def test_logs_the_choice(self) -> None:
+        messages: list[str] = []
+        handler_id = logger.add(messages.append, level="INFO", format="{message}")
+        try:
+            with patch.dict("sys.modules", {"openvino": _fake_openvino(_FakeCore(["CPU", "GPU"]))}):
+                OpenVINOAdapter().default_device()
+        finally:
+            logger.remove(handler_id)
+        assert any("'auto' chose GPU" in m and "CPU, GPU" in m for m in messages)
+
+    def test_device_type_query_failure_takes_first_gpu(self) -> None:
+        core = MagicMock()
+        core.available_devices = ["CPU", "GPU.0", "GPU.1"]
+        core.get_property.side_effect = RuntimeError("unsupported property")
+        with patch.dict("sys.modules", {"openvino": _fake_openvino(core)}):
+            assert OpenVINOAdapter().default_device() == "GPU.0"
+
+    def test_device_listing_failure_falls_back_to_cpu(self) -> None:
+        mock_ov = MagicMock()
+        mock_ov.Core.side_effect = RuntimeError("plugin init failed")
+        with patch.dict("sys.modules", {"openvino": mock_ov}):
+            assert OpenVINOAdapter().default_device() == "CPU"
+
+    def test_openvino_missing_falls_back_to_cpu(self) -> None:
+        with patch.dict("sys.modules", {"openvino": None}):
+            assert OpenVINOAdapter().default_device() == "CPU"
+
+    def test_fallback_device_is_cpu(self) -> None:
+        assert OpenVINOAdapter().fallback_device() == "CPU"
