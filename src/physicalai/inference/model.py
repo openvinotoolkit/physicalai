@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import gc
 import re
 import time
 from collections import deque
@@ -54,6 +55,14 @@ def _training_camera_order(features: list[InferenceFeature]) -> list[str]:
         if feature.ftype == InferenceFeatureType.VISUAL and feature.name.startswith(prefix)
     ]
     return names if len(names) > 1 else []
+
+
+def _close_quietly(adapter: RuntimeAdapter) -> None:
+    """Close an adapter whose load failed; a failing close is logged, not raised."""
+    try:
+        adapter.close()
+    except Exception:  # noqa: BLE001 — the load already failed; the retry matters more than this error
+        logger.opt(exception=True).warning("Closing the adapter after a failed load raised")
 
 
 def _with_keys_in_order(mapping: dict[str, Any], keys: list[str]) -> dict[str, Any]:
@@ -692,18 +701,24 @@ class InferenceModel:
         adapter = get_adapter(self.backend, device=self.device, **adapter_kwargs)
         compile_started = time.monotonic()
         logger.info("Compiling {} model on {}...", self.backend, self.device)
+        failure: str | None = None
+        fallback: str | None = None
         try:
             adapter.load(model_path)
         except RuntimeError as e:
             fallback = adapter.fallback_device() if auto_device else None
             if fallback is None or fallback == self.device:
                 raise
+            failure = " ".join(str(e).split())
+        if failure is not None and fallback is not None:
+            # Outside the except block, so the traceback and the failed load's
+            # frames (OpenVINO core, model graph) are gone before the retry.
             logger.warning(
-                "Model failed to compile on {} ({}); device 'auto' falls back to {}",
-                self.device,
-                " ".join(str(e).split()),
-                fallback,
+                "Model failed to compile on {} ({}); device 'auto' falls back to {}", self.device, failure, fallback
             )
+            _close_quietly(adapter)
+            del adapter
+            gc.collect()
             self.device = fallback
             adapter = get_adapter(self.backend, device=fallback, **adapter_kwargs)
             compile_started = time.monotonic()

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import types
+import weakref
 from pathlib import Path
 from typing_extensions import override
 from unittest.mock import MagicMock, patch
@@ -357,6 +358,50 @@ class TestAutoDetection:
         assert model.adapter is cpu_adapter
         assert devices[-2:] == ["GPU", "CPU"]
         assert any("failed to compile on GPU" in m for m in messages)
+
+    def test_failed_adapter_is_closed_and_released_before_the_retry(self, tmp_path: Path) -> None:
+        export_dir = tmp_path / "exports"
+        export_dir.mkdir()
+        (export_dir / "model.xml").touch()
+
+        class _Graph:
+            """Stands in for the OpenVINO core and model graph a failed load holds."""
+
+        graphs: list[weakref.ref[_Graph]] = []
+        failed: list[weakref.ref[object]] = []
+        closed: list[str] = []
+        alive_at_retry: list[bool] = []
+
+        class _GpuAdapter(TestAdapter):
+            def load(self, model_path: Path | str) -> None:
+                graph = _Graph()  # a local of the failing frame, kept alive by the traceback
+                graphs.append(weakref.ref(graph))
+                failed.append(weakref.ref(self))
+                raise RuntimeError("out of device memory")
+
+            def fallback_device(self) -> str:
+                return "CPU"
+
+            def close(self) -> None:
+                closed.append(self.device)
+
+        class _CpuAdapter(TestAdapter):
+            def load(self, model_path: Path | str) -> None:
+                alive_at_retry.append(graphs[0]() is not None or failed[0]() is not None)
+
+        def fake_get_adapter(backend: str, device: str = "cpu", **_: object) -> RuntimeAdapter:
+            if device == "CPU":
+                return _CpuAdapter(device=device)
+            adapter = _GpuAdapter(device=device)
+            adapter.default_device = lambda: "GPU"  # type: ignore[method-assign]
+            return adapter
+
+        with patch("physicalai.inference.model.get_adapter", side_effect=fake_get_adapter):
+            model = InferenceModel(export_dir, device="auto")
+
+        assert model.device == "CPU"
+        assert alive_at_retry == [False]
+        assert closed == ["GPU"]
 
     def test_explicit_device_does_not_fall_back(self, tmp_path: Path) -> None:
         export_dir = tmp_path / "exports"
