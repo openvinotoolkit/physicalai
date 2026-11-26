@@ -36,7 +36,9 @@ trusted workflow `Config`.
   noise on every call, and even on the CPU this in-graph noise is skewed and
   sometimes NaN. Re-export such a model with a current Physical AI Studio,
   whichever device you use. An explicit `device="GPU"` is kept, with the same
-  warning.
+  warning, and loading such a model on `CPU` logs a warning too.
+- If closing the failed GPU load raises, the CPU retry is not attempted and the
+  error is raised, so two copies of the model are never held at once.
 - ONNX Runtime uses `cpu`.
 
 To keep OpenVINO on the CPU, pass `device="CPU"`. A device you pass explicitly

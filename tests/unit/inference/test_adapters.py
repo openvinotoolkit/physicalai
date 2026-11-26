@@ -469,6 +469,43 @@ class TestRandomOpsOnGpu:
         assert any("Loading on GPU as requested" in m and "same values on every call" in m for m in messages)
 
 
+class TestRandomOpsOnCpu:
+    """Old in-graph-noise graphs are flawed on the CPU too, so they warn there as well."""
+
+    @pytest.mark.parametrize("device", ["CPU", "auto"])
+    def test_random_graph_on_cpu_warns(self, tmp_path: Path, device: str) -> None:
+        from physicalai.inference.model import InferenceModel  # noqa: PLC0415
+
+        export = _write_export(tmp_path / "random", random_op=True)
+        messages: list[str] = []
+        handler_id = logger.add(messages.append, level="WARNING", format="{message}")
+        try:
+            with patch.object(OpenVINOAdapter, "default_device", return_value="CPU"):  # a CPU-only machine
+                model = InferenceModel(export, device=device)
+        finally:
+            logger.remove(handler_id)
+        assert model.device == "CPU"
+        assert any("start noise inside its graph" in m and "NaN" in m and "Re-export" in m for m in messages)
+        assert model.predict_action_chunk({"state": np.zeros((1, 2), dtype=np.float32)}).shape == (1, 2)
+
+    def test_clean_graph_on_cpu_is_silent(self, tmp_path: Path) -> None:
+        from physicalai.inference.model import InferenceModel  # noqa: PLC0415
+
+        export = _write_export(tmp_path / "clean", random_op=False)
+        messages: list[str] = []
+        handler_id = logger.add(messages.append, level="WARNING", format="{message}")
+        try:
+            InferenceModel(export, device="CPU")
+        finally:
+            logger.remove(handler_id)
+        assert messages == []
+
+    def test_load_warning_leaves_gpu_to_unsafe_device_reason(self, tmp_path: Path) -> None:
+        xml = _write_export(tmp_path / "random", random_op=True) / "policy.xml"
+        assert OpenVINOAdapter().load_warning(xml, "CPU") is not None
+        assert OpenVINOAdapter().load_warning(xml, "GPU.0") is None
+
+
 def _serializations(xml: Path) -> dict[str, str]:
     """Rewrite a converted IR in other well-formed ways OpenVINO also reads."""
     import re  # noqa: PLC0415

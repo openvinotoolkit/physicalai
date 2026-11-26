@@ -101,6 +101,18 @@ class RuntimeAdapter(ABC):
         """
         return None
 
+    def load_warning(self, model_path: Path, device: str) -> str | None:  # noqa: PLR6301, ARG002
+        """Say what is wrong with ``model_path`` on ``device`` that is worth a warning but not a move.
+
+        Args:
+            model_path: Model file that is about to be loaded.
+            device: Device it will be loaded on.
+
+        Returns:
+            A short note, or None.
+        """
+        return None
+
     def fallback_device(self) -> str | None:  # noqa: PLR6301
         """Get the device to retry on when the device ``default_device()`` picked fails to load.
 

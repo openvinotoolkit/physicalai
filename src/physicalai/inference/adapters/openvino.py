@@ -286,6 +286,35 @@ class OpenVINOAdapter(RuntimeAdapter):
             "even on the CPU"
         )
 
+    def load_warning(self, model_path: Path, device: str) -> str | None:  # noqa: PLR6301
+        """Warn about in-graph noise on devices that do not repeat it, such as the CPU.
+
+        On the CPU the noise is fresh per call, but an unseeded ``RandomNormalLike``
+        becomes a skewed Box-Muller curve in OpenVINO's importer: never below
+        about -1.21, not zero-mean, and NaN in 0.13-0.20 % of calls.
+
+        Args:
+            model_path: The ``.xml`` IR about to be loaded.
+            device: OpenVINO device name.
+
+        Returns:
+            The note, or None for GPU devices (see :meth:`unsafe_device_reason`),
+            graphs without random ops, or a file that cannot be parsed (the load
+            reports that itself).
+        """
+        if "GPU" in device.upper():
+            return None
+        try:
+            ops = sorted(_random_layer_types(model_path))
+        except (expat.ExpatError, OSError, ValueError):
+            return None
+        if not ops:
+            return None
+        return (
+            f"The model draws its start noise inside its graph ({', '.join(ops)}). For pi05 exports of this kind "
+            f"that noise is skewed and sometimes NaN, also on {device}"
+        )
+
     def fallback_device(self) -> str:  # noqa: PLR6301
         """Get the device to retry on when the ``"auto"`` choice fails to compile.
 

@@ -403,6 +403,41 @@ class TestAutoDetection:
         assert alive_at_retry == [False]
         assert closed == ["GPU"]
 
+    def test_failing_close_stops_the_cpu_retry(self, tmp_path: Path) -> None:
+        export_dir = tmp_path / "exports"
+        export_dir.mkdir()
+        (export_dir / "model.xml").touch()
+        cpu_loads: list[str] = []
+
+        class _GpuAdapter(TestAdapter):
+            def load(self, model_path: Path | str) -> None:
+                raise RuntimeError("out of device memory")
+
+            def fallback_device(self) -> str:
+                return "CPU"
+
+            def close(self) -> None:
+                raise OSError("GPU context still busy")
+
+        class _CpuAdapter(TestAdapter):
+            def load(self, model_path: Path | str) -> None:
+                cpu_loads.append(str(model_path))
+
+        def fake_get_adapter(backend: str, device: str = "cpu", **_: object) -> RuntimeAdapter:
+            if device == "CPU":
+                return _CpuAdapter(device=device)
+            adapter = _GpuAdapter(device=device)
+            adapter.default_device = lambda: "GPU"  # type: ignore[method-assign]
+            return adapter
+
+        with (
+            patch("physicalai.inference.model.get_adapter", side_effect=fake_get_adapter),
+            pytest.raises(RuntimeError, match="not retrying") as raised,
+        ):
+            InferenceModel(export_dir, device="auto")
+        assert isinstance(raised.value.__cause__, OSError)
+        assert cpu_loads == []
+
     def test_explicit_device_does_not_fall_back(self, tmp_path: Path) -> None:
         export_dir = tmp_path / "exports"
         export_dir.mkdir()

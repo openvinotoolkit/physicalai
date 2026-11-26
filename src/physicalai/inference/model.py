@@ -57,12 +57,20 @@ def _training_camera_order(features: list[InferenceFeature]) -> list[str]:
     return names if len(names) > 1 else []
 
 
-def _close_quietly(adapter: RuntimeAdapter) -> None:
-    """Close an adapter whose load failed; a failing close is logged, not raised."""
+def _close_before_retry(adapter: RuntimeAdapter, device: str) -> None:
+    """Close an adapter before loading the model elsewhere, or refuse to retry.
+
+    A close that fails may leave device memory or a worker behind; loading a
+    second copy next to it is how a box runs out of memory, so stop instead.
+
+    Raises:
+        RuntimeError: If ``close()`` raises.
+    """
     try:
         adapter.close()
-    except Exception:  # noqa: BLE001 — the load already failed; the retry matters more than this error
-        logger.opt(exception=True).warning("Closing the adapter after a failed load raised")
+    except Exception as e:
+        msg = f"Could not release the adapter for {device}; not retrying on another device"
+        raise RuntimeError(msg) from e
 
 
 def _with_keys_in_order(mapping: dict[str, Any], keys: list[str]) -> dict[str, Any]:
@@ -710,7 +718,7 @@ class InferenceModel:
                     self.device,
                     reason,
                 )
-                _close_quietly(adapter)
+                _close_before_retry(adapter, self.device)
                 self.device = fallback
                 adapter = get_adapter(self.backend, device=fallback, **adapter_kwargs)
             else:
@@ -719,6 +727,14 @@ class InferenceModel:
                     "which takes the start noise as a model input.",
                     self.device,
                     reason,
+                )
+        else:
+            note = adapter.load_warning(model_path, self.device)
+            if isinstance(note, str) and note:
+                logger.warning(
+                    "{}. Re-export the model with a current Physical AI Studio, which takes the start noise as a "
+                    "model input.",
+                    note,
                 )
         compile_started = time.monotonic()
         logger.info("Compiling {} model on {}...", self.backend, self.device)
@@ -737,7 +753,7 @@ class InferenceModel:
             logger.warning(
                 "Model failed to compile on {} ({}); device 'auto' falls back to {}", self.device, failure, fallback
             )
-            _close_quietly(adapter)
+            _close_before_retry(adapter, self.device)
             del adapter
             gc.collect()
             self.device = fallback
