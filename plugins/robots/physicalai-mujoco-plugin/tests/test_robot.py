@@ -710,7 +710,7 @@ class TestStatus:
             },
         ]
         tabletop = ["conveyor_sort", "single_pick_place", "yahtzee"]
-        assert status["compatible_scenes"] == tabletop
+        assert status["compatible_scenes"] == ["bucket_sort", *tabletop]
         assert MuJoCoRobot(scene="conveyor_sort", bimanual=True)._http_status()["compatible_scenes"] == tabletop  # noqa: SLF001
 
     def test_status_after_connect(self, robot) -> None:

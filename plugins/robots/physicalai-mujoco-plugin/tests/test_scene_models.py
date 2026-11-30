@@ -203,8 +203,8 @@ def test_auto_reset_settings_survive_scene_switches() -> None:
 
 
 def test_compatible_scene_lists_match_real_models() -> None:
-    for scene_id in list_scenes_for(SO101_PROFILE):
-        for arms in (1, 2):
+    for scene_id, scene in list_scenes_for(SO101_PROFILE).items():
+        for arms in scene.arm_counts_for("so101"):
             robot = make_robot(scene_id, bimanual=arms == 2)
             expected = BIMANUAL_SO101_JOINT_ORDER if arms == 2 else SO101_JOINT_ORDER
             assert robot.joint_names == list(expected), scene_id  # before loading (DRV-6)

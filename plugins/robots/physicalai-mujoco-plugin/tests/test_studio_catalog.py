@@ -628,7 +628,7 @@ class TestSimulationLaunch:
         assert launches.pop("MuJoCo_Virtual_Leader") is None
         so101 = ["single_pick_place", "yahtzee", "conveyor_sort"]
         expected = {
-            "MuJoCo_SO101_Follower": so101,
+            "MuJoCo_SO101_Follower": [*so101, "bucket_sort"],
             "MuJoCo_SO101_Bimanual_Follower": so101,
             "MuJoCo_WidowXAI_Follower": ["single_pick_place", "bucket_sort"],
             "MuJoCo_WidowXAI_Bimanual_Follower": ["single_pick_place", "bucket_sort"],

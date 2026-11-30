@@ -254,9 +254,8 @@ _BUCKET_RADIUS = float(np.hypot(BUCKET_SIZE[0], BUCKET_SIZE[1]) / 2.0)
 class TaskLayout:
     """Where one robot's layouts put the buckets and the objects (:func:`sample_layout`).
 
-    The objects and buckets keep their size; only where they may stand changes per robot. The
-    default is the Franka arms' layout, the module's constants; a smaller arm gets its areas and
-    reach closer in (``scene_registry``'s ``profile_task_layouts``).
+    The default is the Franka arms' layout. Smaller arms get closer areas and, for the SO-101,
+    smaller buckets (``scene_registry``'s ``profile_task_layouts``).
     """
 
     bucket_x: tuple[float, float] = BUCKET_X
@@ -277,6 +276,13 @@ class TaskLayout:
     objects_reach_all: bool = False
     """Every object in reach of every base, not just one: with two arms, whichever arm reaches the
     named bucket also reaches the named object."""
+    bucket_scale: float = 1.0
+    """Bucket geometry scale, matching the composed model; the robot's hand does not scale."""
+
+    @property
+    def bucket_radius(self) -> float:
+        """The enclosing radius of a bucket's footprint."""
+        return _BUCKET_RADIUS * self.bucket_scale
 
     @property
     def hand_radius(self) -> float:
@@ -325,13 +331,13 @@ _HAND_RADIUS = DEFAULT_LAYOUT.hand_radius
 _FINGER_RADIUS = DEFAULT_LAYOUT.finger_radius
 
 
-def bucket_footprint(pose: Pose2D) -> np.ndarray:
+def bucket_footprint(pose: Pose2D, scale: float = 1.0) -> np.ndarray:
     """Return a bucket's outer rectangle on the table at *pose*, corners counter-clockwise.
 
     Returns:
         ``(4, 2)`` corners in metres.
     """
-    return _rectangle(pose, (BUCKET_SIZE[0] / 2.0, BUCKET_SIZE[1] / 2.0))
+    return _rectangle(pose, (BUCKET_SIZE[0] * scale / 2.0, BUCKET_SIZE[1] * scale / 2.0))
 
 
 def _grasp_rectangle(pose: Pose2D, footprint: ObjectFootprint, half: tuple[float, float]) -> np.ndarray:
@@ -367,7 +373,8 @@ def bucket_problems(
         The problems; empty when the pose is fine.
     """
     problems: list[str] = []
-    corners = bucket_footprint(pose)
+    layout = _current(layout)
+    corners = bucket_footprint(pose, layout.bucket_scale)
     (x_lo, x_hi), (y_lo, y_hi) = TABLE_X, TABLE_Y
     if (
         corners[:, 0].min() < x_lo + TABLE_MARGIN
@@ -380,15 +387,19 @@ def bucket_problems(
             return problems
     layout = _current(layout)
     turn = _rotation(pose.yaw)
-    points = [np.array([pose.x, pose.y]) + turn @ point for point in BUCKET_REACH_POINTS]
+    points = [
+        np.array([pose.x, pose.y]) + turn @ (np.asarray(point) * layout.bucket_scale) for point in BUCKET_REACH_POINTS
+    ]
     if not all(_in_reach(float(x), float(y), layout.bucket_reach, layout.bases) for x, y in points):
         problems.append("reach")
         if first:
             return problems
     for other in others:
-        if _far_apart((pose.x, pose.y), (other.x, other.y), 2.0 * _BUCKET_RADIUS + BUCKET_GAP):
+        if _far_apart(
+            (pose.x, pose.y), (other.x, other.y), 2.0 * layout.bucket_radius + BUCKET_GAP * layout.bucket_scale
+        ):
             continue
-        if polygon_gap(corners, bucket_footprint(other)) < BUCKET_GAP:
+        if polygon_gap(corners, bucket_footprint(other, layout.bucket_scale)) < BUCKET_GAP * layout.bucket_scale:
             problems.append("bucket gap")
             break
     return problems
@@ -440,11 +451,12 @@ def object_problems(
         if _far_apart(
             centre,
             (bucket.x, bucket.y),
-            _BUCKET_RADIUS + max(shape.radius + OBJECT_BUCKET_GAP, hand_radius + HAND_BUCKET_GAP),
+            layout.bucket_radius
+            + max(shape.radius + OBJECT_BUCKET_GAP * layout.bucket_scale, hand_radius + HAND_BUCKET_GAP),
         ):
             continue
-        corners = bucket_footprint(bucket)
-        if circle_gap(centre, shape.radius, corners) < OBJECT_BUCKET_GAP:
+        corners = bucket_footprint(bucket, layout.bucket_scale)
+        if circle_gap(centre, shape.radius, corners) < OBJECT_BUCKET_GAP * layout.bucket_scale:
             problems.add("object near bucket")
         if polygon_gap(hand, corners) < HAND_BUCKET_GAP:
             problems.add("hand near bucket")
@@ -533,6 +545,14 @@ def sample_layout(
                 draws=draws,
             )
     logger.warning("Bucket sort: no layout found in {} draws; using the fallback layout", draws)
+    return _fallback_layout(layout, draws)
+
+
+def _fallback_layout(layout: TaskLayout, draws: int) -> Layout:
+    if layout.bucket_scale != 1.0:  # noqa: RUF069 - exactly 1.0 denotes the unscaled scene
+        # A full-size Franka fallback is unreachable for a small arm: never silently use it.
+        msg = "Could not sample a valid scaled bucket-sort layout"
+        raise RuntimeError(msg)
     return Layout(buckets=FALLBACK_LAYOUT.buckets, objects=FALLBACK_LAYOUT.objects, draws=draws, fallback=True)
 
 
@@ -959,8 +979,25 @@ def _set_free_pose(
     data.qvel[dof : dof + 6] = 0.0
 
 
+def bucket_interior(model: object, color: str) -> np.ndarray:
+    """Return a bucket's interior bounds from its collision walls, in its local frame.
+
+    Reading the composed geometry keeps success and release planning correct at any scale.
+    """
+    left = model.geom(f"bucket_{color}_wall_left").id
+    right = model.geom(f"bucket_{color}_wall_right").id
+    end = model.geom(f"bucket_{color}_wall_end").id
+    bottom = model.geom(f"bucket_{color}_bottom").id
+    inner_y = abs(float(model.geom_pos[end, 1] + model.geom_size[end, 1]))
+    return np.array([
+        [model.geom_pos[right, 0] + model.geom_size[right, 0], model.geom_pos[left, 0] - model.geom_size[left, 0]],
+        [-inner_y, inner_y],
+        [model.geom_pos[bottom, 2] + model.geom_size[bottom, 2], model.geom_pos[left, 2] + model.geom_size[left, 2]],
+    ])
+
+
 def bucket_containing(model: object, data: object, point: np.ndarray) -> str | None:
-    """Return the colour of the bucket whose interior (:data:`BUCKET_INTERIOR`) holds *point*.
+    """Return the colour of the bucket whose composed interior holds *point*.
 
     The interior moves with each bucket's current pose (``data.xpos`` and ``data.xmat``, as of the
     last ``mj_forward`` or step), so it follows a bucket that was pushed or dragged.
@@ -971,7 +1008,7 @@ def bucket_containing(model: object, data: object, point: np.ndarray) -> str | N
     for color in BUCKET_COLORS:
         body = _body(model, f"bucket_{color}")
         local = data.xmat[body].reshape(3, 3).T @ (np.asarray(point) - data.xpos[body])
-        if all(lo <= value <= hi for value, (lo, hi) in zip(local, BUCKET_INTERIOR, strict=True)):
+        if all(lo <= value <= hi for value, (lo, hi) in zip(local, bucket_interior(model, color), strict=True)):
             return color
     return None
 
@@ -1191,6 +1228,7 @@ __all__ = [
     "TaskState",
     "bucket_containing",
     "bucket_footprint",
+    "bucket_interior",
     "bucket_problems",
     "canonical_text",
     "check_pairs",

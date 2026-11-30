@@ -126,6 +126,8 @@ class SceneLayout:
     count the scene file does not lay out; ``None`` keeps the scene's frames."""
     floor_depth: float = 0.0
     """How far below the robot mounts the floor is, for a robot's stand (``RobotProfile.stand``)."""
+    body_scales: tuple[tuple[str, float], ...] = ()
+    """Uniform geometry scales for flat scene bodies, not the attached robots or table."""
 
 
 @dataclass(frozen=True)
@@ -524,6 +526,7 @@ def apply_layout(scene: mujoco.MjSpec, layout: SceneLayout) -> None:
     """
     import mujoco  # noqa: PLC0415
 
+    _scale_scene_bodies(scene, layout.body_scales)
     if layout.scale != 1.0:  # noqa: RUF069 - exactly 1.0 means as written (SO-101 parity)
         for frame in scene.frames:
             if frame.name.endswith(ROBOT_MOUNT_FRAME) and np.any(np.asarray(frame.pos)):
@@ -549,6 +552,44 @@ def apply_layout(scene: mujoco.MjSpec, layout: SceneLayout) -> None:
     if rig.quat is not None:
         body.quat = list(rig.quat)
         body.alt.type = mujoco.mjtOrientation.mjORIENTATION_QUAT
+
+
+def _scale_scene_bodies(scene: mujoco.MjSpec, scales: tuple[tuple[str, float], ...]) -> None:
+    """Scale flat, geometry-inertialized scene props; scale each shared mesh only once.
+
+    Raises:
+        ValueError: If a body is missing, nested, has an invalid scale, or shares a mesh at another scale.
+    """
+    import mujoco  # noqa: PLC0415
+
+    scaled_meshes: dict[str, float] = {}
+    for name, scale in scales:
+        body = scene.body(name)
+        if body is None or body.bodies or body.explicitinertial or not np.isfinite(scale) or scale <= 0:
+            msg = f"Cannot scale scene body {name!r}: expected flat geom-inertialized props and a positive finite scale"
+            raise ValueError(msg)
+        body.pos = np.asarray(body.pos) * scale
+        for geom in body.geoms:
+            geom.pos = np.asarray(geom.pos) * scale
+            if geom.mass > 0:
+                geom.mass *= scale**3
+            if geom.type == mujoco.mjtGeom.mjGEOM_MESH:
+                mesh = scene.mesh(geom.meshname)
+                previous = scaled_meshes.get(geom.meshname)
+                if previous is not None and previous != scale:
+                    msg = f"Mesh {geom.meshname!r} has conflicting body scales"
+                    raise ValueError(msg)
+                if previous is None:
+                    mesh.scale = np.asarray(mesh.scale) * scale
+                    scaled_meshes[geom.meshname] = scale
+            else:
+                geom.size = np.asarray(geom.size) * scale
+    requested = dict(scales)
+    for geom in scene.geoms:
+        scale = scaled_meshes.get(geom.meshname)
+        if scale is not None and requested.get(geom.parent.name, 1.0) != scale:
+            msg = f"Shared mesh {geom.meshname!r} has an unscaled user; scale all of its bodies together"
+            raise ValueError(msg)
 
 
 def _place_mounts(scene: mujoco.MjSpec, mounts: tuple[tuple[str, MountPose], ...]) -> None:

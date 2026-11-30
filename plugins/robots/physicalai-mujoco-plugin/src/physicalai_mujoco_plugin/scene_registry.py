@@ -21,6 +21,7 @@ from physicalai_mujoco_plugin.bucket_sort import OBJECTS as BUCKET_SORT_OBJECTS
 from physicalai_mujoco_plugin.bucket_sort_arms import (
     BUCKET_SORT_ARMS,
     SIX_JOINT_LAYOUT,
+    SO101_LAYOUT,
     WXAI_PAIR_LAYOUT,
     WXAI_PAIR_SEPARATION,
     bucket_sort_home,
@@ -209,6 +210,10 @@ class SceneConfig:
     """Per profile: changes to the derived ``front`` camera pose (:class:`FrontOverride`)."""
     viewer_view: ViewerView | None = None
     """The browser viewer's starting view; ``None``: mjviser's default angle on the whole model."""
+    profile_body_scales: tuple[tuple[str, tuple[tuple[str, float], ...]], ...] = ()
+    """Per profile: geometry scales for scene objects, leaving the robot and table unchanged."""
+    profile_front_views: tuple[tuple[str, FrontView], ...] = ()
+    """Per profile: front camera framing for tasks whose geometry changes size."""
 
     def arm_counts_for(self, profile_name: str) -> tuple[int, ...]:
         """Return the arm counts the scene runs *profile_name* with: ``profile_arm_counts``, else ``arm_counts``.
@@ -297,9 +302,12 @@ class SceneConfig:
             if arms == 2:  # noqa: PLR2004
                 rig = dict(self.two_arm_overview_rigs).get(profile.name, rig)
         floor_depth = self.floor_depth if profile.stand is not None else 0.0
-        if scale == 1.0 and rig is None and mounts is None and not floor_depth:  # noqa: RUF069 - layout_scale returns exactly 1.0 for the SO-101
+        body_scales = dict(self.profile_body_scales).get(profile.name, ())
+        if scale == 1.0 and rig is None and mounts is None and not floor_depth and not body_scales:  # noqa: RUF069 - layout_scale returns exactly 1.0 for the SO-101
             return None
-        return SceneLayout(scale=scale, overview_rig=rig, mounts=mounts, floor_depth=floor_depth)
+        return SceneLayout(
+            scale=scale, overview_rig=rig, mounts=mounts, floor_depth=floor_depth, body_scales=body_scales
+        )
 
     def front_overview_rig(
         self,
@@ -320,7 +328,7 @@ class SceneConfig:
         Raises:
             ValueError: If the scene has no ``front`` overview, or nothing tells which way the robots face.
         """
-        view = self.front_view
+        view = self.front_view_for(profile)
         if view is None:
             msg = f"Scene {self.scene_id!r} has no front overview camera; it keeps its own cameras"
             raise ValueError(msg)
@@ -355,6 +363,14 @@ class SceneConfig:
             (float(eye[0]), float(eye[1]), float(eye[2])),
             (float(aim[0]), float(aim[1]), float(aim[2])),
         )
+
+    def front_view_for(self, profile: RobotProfile) -> FrontView | None:
+        """Return the front-camera framing for a profile's task scale.
+
+        Returns:
+            The profile override, the scene default, or ``None`` without a front camera.
+        """
+        return dict(self.profile_front_views).get(profile.name, self.front_view)
 
     def mount_poses(self, profile: RobotProfile, arms: int) -> tuple[tuple[str, MountPose], ...]:
         """Return where *arms* arms of *profile* stand, by prefix: pinned (``mounts``), else derived.
@@ -732,9 +748,23 @@ _SCENES: dict[str, SceneConfig] = {
         two_arm_separations=(("trossen_wxai", WXAI_PAIR_SEPARATION),),
         # The six-joint arms reach less far: their buckets and objects stand closer in.
         profile_task_layouts=(
+            ("so101", 1, SO101_LAYOUT),
             ("trossen_wxai", 1, SIX_JOINT_LAYOUT),
             ("trossen_wxai", 2, WXAI_PAIR_LAYOUT),
             ("rebot_b601", 1, SIX_JOINT_LAYOUT),
+        ),
+        profile_body_scales=(
+            (
+                "so101",
+                (
+                    ("resistor", 0.5),
+                    ("battery", 0.7),
+                    ("cpu", 0.7),
+                    ("bucket_black", 0.5),
+                    ("bucket_blue", 0.5),
+                    ("bucket_red", 0.5),
+                ),
+            ),
         ),
         home_qpos=_BUCKET_SORT_HOME,
         profile_home_qpos=tuple((name, bucket_sort_home(name)) for name in BUCKET_SORT_ARMS if name != "franka_fr3"),
@@ -747,6 +777,7 @@ _SCENES: dict[str, SceneConfig] = {
             aim=(0.45, -0.20, 0.05),
             elevation_deg=float(np.degrees(np.arctan2(0.85, np.hypot(0.38, 0.60)))),
         ),
+        profile_front_views=(("so101", FrontView(distance=0.65, aim=(0.24, 0.0, 0.025))),),
         profile_front_overrides=tuple((name, _BUCKET_SORT_FRONT) for name in BUCKET_SORT_ARMS),
         # The table top is the robot mount's plane; the floor is 0.75 m below (scene.xml).
         floor_depth=0.75,
@@ -754,6 +785,7 @@ _SCENES: dict[str, SceneConfig] = {
         # arm, which from there hides about half the objects and buckets at home: eye (-0.17, 0, 0.90)
         # aimed at (0.45, 0, 0.05) (compose.aim_overview_rig).
         profile_overview_rigs=(
+            ("so101", OverviewRig(pos=(-0.085, 0.34, 0.45))),
             ("franka_duo", OverviewRig(pos=(-0.17, 0.0, 0.90), quat=(0.672293, 0.219139, -0.219139, -0.672293))),
         ),
         # The same for two WidowX AI: behind the left one it hides half the layout. Eye (-0.17, 0, 0.90),
