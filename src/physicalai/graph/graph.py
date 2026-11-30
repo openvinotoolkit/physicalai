@@ -6,6 +6,7 @@
 from pathlib import Path
 from typing import TypeVar
 
+from physicalai.graph.compiler import ExecutionPlan, compile_graph
 from physicalai.graph.types import Edge, Node, Port, PortAddress
 
 # Type variable for nodes, to preserve the specific node type.
@@ -19,6 +20,7 @@ class Graph:
         """Create an empty graph."""
         self._nodes: dict[str, Node] = {}
         self._edges: dict[PortAddress, Edge] = {}
+        self._rates_hz: dict[str, float] = {}
 
     @property
     def nodes(self) -> tuple[Node, ...]:
@@ -30,7 +32,7 @@ class Graph:
         """The registered edges."""
         return tuple(self._edges.values())
 
-    def add(self, node: NodeT) -> NodeT:
+    def add_node(self, node: NodeT, *, rate_hz: float) -> NodeT:
         """Register a node for wiring.
 
         Returns:
@@ -43,21 +45,17 @@ class Graph:
         if not isinstance(node, Node):
             msg = "Graph only accepts Node instances"
             raise TypeError(msg)
+
+        # Check for duplicate node names.
         if node.name in self._nodes:
             msg = f"Duplicate node name: {node.name!r}"
             raise ValueError(msg)
+
+        self._rates_hz[node.name] = rate_hz
         self._nodes[node.name] = node
         return node
 
-    def connect(self, source: Port, destination: Port) -> Edge:
-        """Connect two ports with the default delivery policy.
-
-        Returns:
-            The registered edge.
-        """
-        return self.add_edge(Edge(source, destination))
-
-    def add_edge(self, edge: Edge) -> Edge:
+    def _add_edge(self, edge: Edge) -> Edge:
         """Register an edge between declared ports on registered nodes.
 
         Returns:
@@ -94,6 +92,23 @@ class Graph:
 
         self._edges[destination.address] = edge
         return edge
+
+    def connect(self, source: Port, destination: Port) -> Edge:
+        """Connect two ports with the default delivery policy.
+
+        Returns:
+            The registered edge.
+        """
+        return self._add_edge(Edge(source, destination))
+
+    def compile(self) -> ExecutionPlan:
+        """Compile the graph into a node plan.
+
+        Returns:
+            An ExecutionPlan representing the compiled graph.
+        """
+        # Placeholder implementation
+        return compile_graph(self.nodes, self.edges, self._rates_hz)
 
     def __str__(self) -> str:
         """Summarize the registered nodes and connections.

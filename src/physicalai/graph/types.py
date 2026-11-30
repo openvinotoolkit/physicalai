@@ -5,8 +5,9 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -37,7 +38,7 @@ class Edge:
     destination: Port
 
 
-class Node:
+class Node(ABC):
     """A graph node."""
 
     inputs: ClassVar[Mapping[str, type]] = {}
@@ -75,3 +76,13 @@ class Node:
             The output port.
         """
         return self._outputs[name]
+
+    def setup(self) -> None:  # noqa: B027  # Optional
+        """Initialize resources before execution, if needed."""
+
+    @abstractmethod
+    def step(self, *args: Any, **kwargs: Any) -> Mapping[str, object] | None:  # noqa: ANN401
+        """Run one step and return emitted values keyed by output port name."""
+
+    def stop(self) -> None:  # noqa: B027  # Optional
+        """Release resources after execution, if needed."""

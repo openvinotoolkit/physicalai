@@ -3,7 +3,8 @@
 
 """Graph package for physical AI graphs."""
 
+from .executor import GraphExecutor
 from .graph import Graph
 from .types import Edge, Node, Port
 
-__all__ = ["Edge", "Graph", "Node", "Port"]
+__all__ = ["Edge", "Graph", "GraphExecutor", "Node", "Port"]
