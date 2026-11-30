@@ -59,10 +59,10 @@ STUCK_REST_TIMEOUT_S = 3.0
 PREPARE_TIMEOUT_S = 15.0
 """Wall seconds a scene reset, or the move to a stuck pose once planned, may take while preparing an episode."""
 SUCCESS_HOLD_S = 1.0
-"""Simulated seconds a bucket_sort success must hold before the episode ends as a success: the object stays
-in its bucket, and the episode ends with the arm settling instead of on the tick the object landed."""
+"""Minimum simulated seconds a placement success holds at home before recording ends.
+The scene's configured success dwell takes precedence when it is longer (five seconds by default)."""
 SUCCESS_HOLD_TIMEOUT_S = 4.0
-"""Simulated seconds after the demonstrator's success the object may take to hold; then it is a failure."""
+"""Extra simulated seconds beyond the home hold to settle the object; then it is a failure."""
 EPISODE_LIMIT_S = {"conveyor": 300.0, "bucket_sort": 120.0, "multiple_pick_place": 60.0}
 """Simulated seconds an episode may run; then it ends as ``stalled``."""
 
@@ -389,7 +389,11 @@ class ConveyorAutomation:
         applied = self._applied
         if applied is not None and applied.stage == "positioning":
             self._advance_stuck_start(model, data)
-        self._suspend_task_resets(applied is not None)
+        # Placement alone is not the end of an autopilot demonstration: let it retreat and
+        # reach home before the scene helper starts its success/reset countdown.
+        placement = self._bucket_task is not None or self._pick_place_task is not None
+        returning = placement and self.autopilot.mode != "off" and self.autopilot.status().get("outcome") == "running"
+        self._suspend_task_resets(applied is not None or returning)
         targets = self.autopilot.step(data, dt) if step else None
         if targets is None:
             targets = self._reset_pose if self._reset_pose is not None else self._kept_target
@@ -619,9 +623,11 @@ class ConveyorAutomation:
             episode.placed_since = None
         elif episode.placed_since is None:
             episode.placed_since = now
-        if episode.placed_since is not None and now - episode.placed_since >= SUCCESS_HOLD_S:
+        helper = self._pick_place_episode or self._bucket_episode
+        hold_s = max(SUCCESS_HOLD_S, helper.dwell_s) if helper is not None else SUCCESS_HOLD_S
+        if episode.placed_since is not None and now - episode.placed_since >= hold_s:
             return "success", clean, None if clean is not False else "Succeeded after a retry."
-        if now - episode.success_at > SUCCESS_HOLD_TIMEOUT_S:
+        if now - episode.success_at > hold_s + SUCCESS_HOLD_TIMEOUT_S:
             destination = "on its matching circle" if self._pick_place_task is not None else "in its bucket"
             return "failure", clean, f"The object did not stay {destination}."
         return None

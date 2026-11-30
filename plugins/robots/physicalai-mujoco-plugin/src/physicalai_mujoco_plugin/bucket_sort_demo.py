@@ -2519,20 +2519,21 @@ class BucketSortDemonstrator:
         if self._phase == "settle":
             self._settle(data, dt, now)
             return
-        settling = episode.outcome == "running" and self._phase in {"retreat", "return", "done"}
-        if settling and self.task.evaluate(self.model, data).success:
-            episode.outcome = "success"
-            self.stats.successes += 1
         plan = self._plan
         if plan is not None:
             if self._tick < len(plan):
                 self._follow(data, plan, dt)
             elif self._arrived(data, plan, now):
                 self._plan = None
-                if episode.retry_pending and episode.outcome == "running":
+                if (
+                    episode.retry_pending
+                    and episode.outcome == "running"
+                    and not self.task.evaluate(self.model, data).success
+                ):
                     episode.retry_pending = False
                     self._set_phase("settle", data)
                 else:
+                    episode.retry_pending = False
                     self._set_phase("failed" if episode.outcome == "failed" else "done", data)
             return
         if self._phase == "done" and episode.outcome == "running" and now - self._since >= SETTLE_CHECK_S:
@@ -2682,11 +2683,12 @@ class BucketSortDemonstrator:
         if self._plan_end is None:
             self._plan_end = now
         error = float(np.abs(np.array(data.qpos[self.ik.qpos_adr]) - plan.q[-1]).max())
+        speed = float(np.abs(np.array(data.qvel[self.ik.dof_adr])).max())
         waited = now - self._plan_end
-        if (error < 0.02 and waited >= 0.1) or (waited >= CATCH_UP_S and error <= STALL_ERROR):  # noqa: PLR2004
+        if error < 0.02 and speed < 0.05 and waited >= 0.1:  # noqa: PLR2004
             self._plan_end = None
             return True
-        if waited >= CATCH_UP_S:
+        if (waited >= CATCH_UP_S and error > STALL_ERROR) or waited >= SETTLE_TIMEOUT_S:
             self._stall(error)
         return False
 

@@ -13,9 +13,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from physicalai_mujoco_plugin.conveyor_demo import ARM_JOINTS, GRIPPER, ArmIK, _yaw_distance
+from physicalai_mujoco_plugin.multiple_pick_place import HOME
 
 if TYPE_CHECKING:
     from physicalai_mujoco_plugin.multiple_pick_place import MultiplePickPlaceTask
+
+HOME_POSITION_TOL = 0.02
+HOME_SPEED_TOL = 0.05
 
 
 class MultiplePickPlaceDemonstrator:
@@ -31,6 +35,8 @@ class MultiplePickPlaceDemonstrator:
         self._limits = np.array(model.actuator_ctrlrange[self._actuators])
         self.ik.lower = np.maximum(self.ik.lower, self._limits[:-1, 0])
         self.ik.upper = np.minimum(self.ik.upper, self._limits[:-1, 1])
+        home = dict(HOME)
+        self._home = np.array([home[name] for name in ARM_JOINTS])
         self.reset()
 
     @property
@@ -56,6 +62,8 @@ class MultiplePickPlaceDemonstrator:
         self._requested = False
         self._reset_ready = False
         self._offset = np.zeros(2)
+        self._return_start = self._home.copy()
+        self._return_duration = 0.0
 
     def status(self) -> dict[str, object]:
         """Report the instruction and outcome through the shared autopilot status.
@@ -115,6 +123,24 @@ class MultiplePickPlaceDemonstrator:
         distance = float(np.linalg.norm(step))
         self._setpoint += step * min(1.0, speed * dt / max(distance, 1e-12))
         return bool(distance < 0.002 and np.linalg.norm(self.ik.tcp(data) - goal) < 0.008)  # noqa: PLR2004
+
+    def _start_return(self, now: float) -> None:
+        if self._q is None:
+            return
+        self._return_start = self._q.copy()
+        delta = float(np.abs(self._home - self._return_start).max())
+        self._return_duration = max(1.5, 1.875 * delta, float(np.sqrt(5.77 * delta / 4.0)))
+        self._enter("return", now)
+
+    def _return_home(self, data: object, elapsed: float) -> bool:
+        # Reach the actual scene home, not an IK approximation. The gripper stays open and
+        # no object pose is changed. Observe arrival so a virtual leader also waits for its follower.
+        s = min(1.0, elapsed / self._return_duration)
+        ramp = s**3 * (10.0 - 15.0 * s + 6.0 * s * s)
+        self._q = self._return_start + ramp * (self._home - self._return_start)
+        near = float(np.abs(data.qpos[self.ik.qpos_adr] - self._home).max()) < HOME_POSITION_TOL
+        still = float(np.abs(data.qvel[self.ik.dof_adr]).max()) < HOME_SPEED_TOL
+        return elapsed >= self._return_duration and near and still
 
     def step(self, data: object, dt: float, *, apply: bool = True) -> np.ndarray:  # noqa: C901, PLR0912, PLR0915
         """Advance a feedback-gated motion; only actuator controls are written in drive mode.
@@ -179,6 +205,9 @@ class MultiplePickPlaceDemonstrator:
             goal = self._setpoint.copy()
             goal[2] = 0.12
             if self._move(goal, data, dt, 0.08):
+                self._start_return(now)
+        elif self._phase == "return":
+            if self._return_home(data, elapsed):
                 self._enter("verify", now)
         elif self._phase == "verify" and elapsed >= 0.5:  # noqa: PLR2004
             if self.task.evaluate(self.model, data).success:
@@ -188,7 +217,7 @@ class MultiplePickPlaceDemonstrator:
                 self._fail("The cube did not settle on its matching circle.", now)
         elif self._phase == "failed" and elapsed >= 1.0:
             self._reset_ready = True
-        if self._outcome == "running" and self._phase != "settle":
+        if self._outcome == "running" and self._phase not in {"settle", "return", "verify"}:
             solved, _ = self.ik.solve(self._q, self._setpoint, self._yaw)
             self._q = np.clip(solved, self._q - 2.0 * dt, self._q + 2.0 * dt)
         targets = np.array([*self._q, self._grip], dtype=np.float64)
