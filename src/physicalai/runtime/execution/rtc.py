@@ -248,7 +248,10 @@ class RTCExecution(Execution):
         # through the same unsynchronised model.
         self._await_previous_worker()
 
-        # A graph without RTC inputs would drop them and run every chunk unguided.
+        # A graph without RTC inputs would drop them and run every chunk unguided. Unbound until the check passes:
+        # a refused start leaves nothing to warm up or infer into.
+        self._model = None
+        self._rtc_queue = None
         check_export_mode(model, type(self).__name__, rtc=True)
 
         self._model = model

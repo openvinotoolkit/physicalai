@@ -23,7 +23,7 @@ from physicalai.cli._discovery import discover_subcommands  # noqa: PLC2701
 from physicalai.cli._spec import Dispatch, SubcommandSpec  # noqa: PLC2701
 from physicalai.cli.main import main
 from physicalai.robot.interface import RobotObservation
-from physicalai.runtime import RobotRuntime
+from physicalai.runtime import ExecutionModeError, PolicySource, RobotRuntime, SyncExecution
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -351,6 +351,32 @@ class TestRunDispatcher:
         fake.run.assert_called_once_with(duration_s=7, return_to_initial_state=False)
         fake.__enter__.assert_called_once()
         fake.__exit__.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("error", "closes"),
+        [(ExecutionModeError("refused"), 1), (RuntimeError("robot lost"), 0)],
+        ids=["mode-refused", "other-failure"],
+    )
+    def test_a_refused_start_closes_the_model_built_from_the_config(self, error: Exception, closes: int) -> None:
+        """A refused PolicySource never connects, so only the command that built its model can close it."""
+
+        class _Model:
+            closed = 0
+
+            def close(self) -> None:
+                type(self).closed += 1
+
+        parser = run_module.build_parser()
+        cfg = parser.parse_args(list(_MINIMAL_ARGV))
+        fake = self._fake_runtime(0)
+        fake.action_source = PolicySource(model=_Model(), execution=SyncExecution())  # type: ignore[arg-type]
+        fake.run.side_effect = error
+
+        with patch.object(parser, "instantiate") as inst, pytest.raises(type(error)):
+            inst.return_value = MagicMock(runtime=fake)
+            run_module.run(parser, cfg)
+
+        assert _Model.closed == closes
 
     def test_defaults_to_none_duration(self) -> None:
         parser = run_module.build_parser()

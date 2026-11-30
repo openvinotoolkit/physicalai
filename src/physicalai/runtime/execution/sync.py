@@ -51,6 +51,9 @@ class SyncExecution(Execution):
         Raises:
             ExecutionModeError: If the model was exported with real-time chunking (RTC).
         """  # noqa: DOC502 — raised by check_export_mode()
+        # Unbound until the check passes: a refused start leaves nothing to warm up or infer into.
+        self._model = None
+        self._queue = None
         check_export_mode(model, type(self).__name__, rtc=False)
         self._model = model
         self._queue = cast("ChunkedActionQueue", action_queue)

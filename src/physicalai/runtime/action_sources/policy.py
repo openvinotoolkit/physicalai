@@ -81,6 +81,15 @@ class PolicySource(ActionSource):
             self._task = task
 
     @property
+    def model(self) -> InferenceModel:
+        """Model this source runs. The caller that supplied it owns it; ``disconnect()`` closes it.
+
+        Returns:
+            The model passed to the constructor.
+        """
+        return self._model
+
+    @property
     def action_queue(self) -> ActionQueue:
         """Underlying action queue, exposed for end-of-run stats access.
 

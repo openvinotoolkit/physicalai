@@ -97,9 +97,10 @@ class RuntimeAdapter(ABC):
         """Get the other names of each named input, for backends where one input has several.
 
         Keyed by the names in :attr:`input_names`. An OpenVINO tensor can carry
-        several names; :class:`~physicalai.inference.model.InferenceModel`
-        accepts any of them in the inputs and feeds the input once, under its
-        :attr:`input_names` name. The default declares none.
+        several names. Only used to tell an RTC export:
+        :attr:`~physicalai.inference.model.InferenceModel.rtc_inputs` counts
+        every name. Inputs are still fed under the :attr:`input_names` names.
+        The default declares none.
 
         Returns:
             Mapping from input name to its other names.

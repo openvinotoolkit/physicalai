@@ -779,10 +779,60 @@ def test_bf16_input_is_left_to_openvino(tmp_path: Path) -> None:
     np.testing.assert_array_equal(outputs["action"], [1.0, 2.0])
 
 
+# --- a refused start on a reused execution leaves it stopped -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", [SyncExecution, AsyncExecution, RTCExecution])
+def test_a_refused_restart_leaves_a_reused_execution_stopped(tmp_path: Path, mode: type) -> None:
+    rtc = mode is RTCExecution
+    (tmp_path / "fits").mkdir()
+    (tmp_path / "other").mkdir()
+    fits = _real_model(tmp_path / "fits", "openvino", rtc=rtc)
+    other = _real_model(tmp_path / "other", "openvino", rtc=not rtc)
+    execution = mode(chunk_size=CHUNK, execution_horizon=2) if rtc else mode()
+
+    def queue() -> Any:  # noqa: ANN401
+        return RTCActionQueue() if rtc else ChunkedActionQueue()
+
+    obs = _state()
+    first = queue()
+    execution.start(fits, first)
+    execution.warmup(obs)
+    execution.stop()
+    pushed = first.remaining
+
+    with pytest.raises(ExecutionModeError):
+        execution.start(other, queue())
+    with (
+        patch.object(fits.adapter, "predict", wraps=fits.adapter.predict) as old_predict,
+        patch.object(other.adapter, "predict", wraps=other.adapter.predict) as new_predict,
+    ):
+        started = time.monotonic()
+        with pytest.raises(RuntimeError, match="start\\(\\) must be called"):
+            execution.warmup(obs)
+        assert time.monotonic() - started < 1.0  # refused at once, not after a warmup timeout
+        if rtc:
+            execution.maybe_request(obs)  # RTC ignores a request before start, as on main
+        else:
+            with pytest.raises(RuntimeError, match="start\\(\\) must be called"):
+                execution.maybe_request(obs)
+    old_predict.assert_not_called()
+    new_predict.assert_not_called()
+    assert first.remaining == pushed  # nothing reached the old run's queue
+
+    again = queue()
+    execution.start(fits, again)  # a matching model starts as usual
+    try:
+        execution.warmup(obs)
+    finally:
+        execution.stop()
+    assert again.remaining > 0
+
+
 # --- OpenVINO tensors with several names ------------------------------------------------------------------------------
 
 
-def test_an_aliased_rtc_input_makes_an_rtc_export_that_runs_under_rtc_and_not_sync(tmp_path: Path) -> None:
+def test_an_aliased_rtc_input_makes_an_rtc_export(tmp_path: Path) -> None:
     export_dir = _make_export_dir(tmp_path)
     _write_aliased_openvino_model(export_dir / "model.xml", rtc=True)
     model = InferenceModel(export_dir)
@@ -792,22 +842,12 @@ def test_an_aliased_rtc_input_makes_an_rtc_export_that_runs_under_rtc_and_not_sy
 
     with pytest.raises(ExecutionModeError, match="max_guidance_weight"):
         SyncExecution().start(model, ChunkedActionQueue())
-    queue = RTCActionQueue()
-    rtc = RTCExecution(chunk_size=CHUNK, execution_horizon=2, max_guidance_weight=5.0)
-    with patch.object(model.adapter, "predict", wraps=model.adapter.predict) as predict:
-        rtc.start(model, queue)
-        try:
-            rtc.warmup(_state())
-            _refill(rtc, queue, rtc.queue_threshold)
-        finally:
-            rtc.stop()
-
-    feeds = predict.call_args_list[-1].args[0]
-    assert set(feeds) == {"state", "prev_chunk_left_over", "inference_delay", "aaa_weight", "execution_horizon"}
-    assert feeds["aaa_weight"] == np.float32(5.0)  # one feed per input, under its first name
+    rtc = RTCExecution(chunk_size=CHUNK, execution_horizon=2)
+    rtc.start(model, RTCActionQueue())  # not refused as a plain export
+    rtc.stop()
 
 
-def test_an_aliased_plain_input_keeps_a_plain_export_that_runs_under_sync_and_not_rtc(tmp_path: Path) -> None:
+def test_an_aliased_plain_input_keeps_a_plain_export(tmp_path: Path) -> None:
     export_dir = _make_export_dir(tmp_path, rtc=False)
     _write_aliased_openvino_model(export_dir / "model.xml", rtc=False)
     model = InferenceModel(export_dir)
@@ -816,9 +856,29 @@ def test_an_aliased_plain_input_keeps_a_plain_export_that_runs_under_sync_and_no
 
     with pytest.raises(ExecutionModeError, match=re.escape(PLAIN_EXPORT_IN_RTC)):
         RTCExecution(chunk_size=CHUNK, execution_horizon=2).start(model, RTCActionQueue())
-    execution = SyncExecution()
-    execution.start(model, ChunkedActionQueue())
-    execution.warmup(_state(0.25))  # fed through its other name, "state"
+    SyncExecution().start(model, ChunkedActionQueue())
+
+
+def test_aliases_do_not_change_how_inputs_are_fed(tmp_path: Path) -> None:
+    """Aliases only tell an RTC export: inputs are fed under ``input_names`` as on main, never under another name."""
+    export_dir = _make_export_dir(tmp_path)
+    _write_aliased_openvino_model(export_dir / "model.xml", rtc=True)
+    model = InferenceModel(export_dir)
+
+    with pytest.raises(KeyError, match="Expected input 'aaa_weight' not found"):
+        model({**_state(0.0), **_rtc_sent(weight=5.0)})  # max_guidance_weight is not looked up for aaa_weight
+    sent = {name: value for name, value in _rtc_sent(weight=5.0).items() if name != "max_guidance_weight"}
+    with patch.object(model.adapter, "predict", wraps=model.adapter.predict) as predict:
+        outputs = model({**_state(0.0), **sent, "aaa_weight": np.array(5.0, dtype=np.float32)})
+
+    assert set(predict.call_args.args[0]) == {
+        "state",
+        "prev_chunk_left_over",
+        "inference_delay",
+        "aaa_weight",
+        "execution_horizon",
+    }
+    np.testing.assert_allclose(outputs["action"], 5.0)
 
 
 def test_onnx_inputs_have_no_aliases(tmp_path: Path) -> None:

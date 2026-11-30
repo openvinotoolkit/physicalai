@@ -111,20 +111,6 @@ def _input_aliases(adapter: object) -> dict[str, tuple[str, ...]]:
     return aliases if isinstance(aliases, dict) else {}
 
 
-def _missing_input(names: tuple[str, ...], available: list[str]) -> str:
-    """Say which graph input, known by ``names``, the inputs lack.
-
-    Returns:
-        The message: the input, its other names, and how to run an RTC export.
-    """
-    msg = f"Expected input '{names[0]}' not found in inputs.\nAvailable keys: {available}"
-    if len(names) > 1:
-        msg += f"\nIt is also named {', '.join(repr(name) for name in names[1:])}."
-    if any(name in RTC_INPUTS for name in names):
-        msg += f"\n{_RTC_EXPORT_HINT}"
-    return msg
-
-
 def _with_keys_in_order(mapping: dict[str, Any], keys: list[str]) -> dict[str, Any]:
     """Return a copy of *mapping* whose *keys* appear in the given order.
 
@@ -591,7 +577,6 @@ class InferenceModel:
         if expected:
             declared = getattr(self.adapter, "input_dtypes", None)
             dtypes: dict[str, np.dtype] = declared if isinstance(declared, dict) else {}
-            aliases = _input_aliases(self.adapter)
             flat_inputs: dict[str, np.ndarray] = {}
             for key, value in inputs.items():
                 if isinstance(value, dict):
@@ -612,16 +597,16 @@ class InferenceModel:
 
             filtered: dict[str, np.ndarray] = {}
             for k in expected:
-                # One feed per graph input, under its first name, from whichever of its names the inputs use.
-                names = (k, *aliases.get(k, ()))
-                key = next((name for name in names if name in flat_inputs), None)
-                if key is not None:
-                    value = flat_inputs[key]
-                    if any(name in RTC_INPUTS for name in names):
-                        value = _as_graph_input(key, value, dtypes.get(k), declares_dtypes=bool(dtypes))
+                if k in flat_inputs:
+                    value = flat_inputs[k]
+                    if k in RTC_INPUTS:
+                        value = _as_graph_input(k, value, dtypes.get(k), declares_dtypes=bool(dtypes))
                     filtered[k] = value
                 else:
-                    raise KeyError(_missing_input(names, list(flat_inputs.keys())))
+                    msg = f"Expected input '{k}' not found in inputs.\nAvailable keys: {list(flat_inputs.keys())}"
+                    if k in RTC_INPUTS:
+                        msg += f"\n{_RTC_EXPORT_HINT}"
+                    raise KeyError(msg)
 
             return filtered
         return inputs

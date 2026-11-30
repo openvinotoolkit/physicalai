@@ -98,6 +98,9 @@ class AsyncExecution(Execution):
                 one starts.
         """  # noqa: DOC502 — raised by the delegated _await_previous_worker(), but callers see it here.
         self._await_previous_worker()
+        # Unbound until the check passes: a refused start leaves nothing to warm up or infer into.
+        self._model = None
+        self._queue = None
         check_export_mode(model, type(self).__name__, rtc=False)
 
         self._model = model
