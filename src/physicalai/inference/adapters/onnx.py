@@ -55,7 +55,6 @@ class ONNXAdapter(RuntimeAdapter):
         self.session: onnxruntime.InferenceSession | None = None
         self._input_names: list[str] = []
         self._input_dtypes: dict[str, np.dtype] = {}
-        self._input_shapes: dict[str, tuple[int | None, ...]] = {}
         self._output_names: list[str] = []
 
     def load(self, model_path: Path) -> None:
@@ -90,11 +89,6 @@ class ONNXAdapter(RuntimeAdapter):
             input_meta.name: np.dtype(_ORT_TENSOR_TYPES[input_meta.type])
             for input_meta in self.session.get_inputs()
             if input_meta.type in _ORT_TENSOR_TYPES
-        }
-        self._input_shapes = {
-            input_meta.name: tuple(size if isinstance(size, int) else None for size in input_meta.shape)
-            for input_meta in self.session.get_inputs()
-            if isinstance(input_meta.shape, (list, tuple))
         }
         self._output_names = [output_meta.name for output_meta in self.session.get_outputs()]
 
@@ -162,15 +156,6 @@ class ONNXAdapter(RuntimeAdapter):
             Mapping from input name to NumPy dtype, for tensor types NumPy has.
         """
         return self._input_dtypes
-
-    @property
-    def input_shapes(self) -> dict[str, tuple[int | None, ...]]:
-        """Get the shape each model input declares; ``None`` marks a symbolic dimension.
-
-        Returns:
-            Mapping from input name to shape.
-        """
-        return self._input_shapes
 
     @property
     def output_names(self) -> list[str]:

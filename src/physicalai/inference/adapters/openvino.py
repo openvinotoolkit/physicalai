@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import platform
 from typing import TYPE_CHECKING, Any
 
@@ -80,7 +79,6 @@ class OpenVINOAdapter(RuntimeAdapter):
         self.compiled_model: openvino.CompiledModel | None = None
         self._input_names: list[str] = []
         self._input_dtypes: dict[str, np.dtype] = {}
-        self._input_shapes: dict[str, tuple[int | None, ...]] = {}
         self._output_names: list[str] = []
 
     def load(self, model_path: Path) -> None:
@@ -148,14 +146,6 @@ class OpenVINOAdapter(RuntimeAdapter):
             for input_node in model.inputs
             if input_node.get_element_type().get_type_name() in _NATIVE_ELEMENT_TYPES
         }
-        self._input_shapes = {}
-        for input_node in model.inputs:
-            shape = input_node.get_partial_shape()
-            if shape.rank.is_static:
-                with contextlib.suppress(TypeError, RuntimeError):  # a shape OpenVINO cannot list
-                    self._input_shapes[input_node.any_name] = tuple(
-                        dim.get_length() if dim.is_static else None for dim in shape
-                    )
 
     def predict(self, inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         """Run inference with OpenVINO.
@@ -206,15 +196,6 @@ class OpenVINOAdapter(RuntimeAdapter):
             Mapping from input name to NumPy dtype, for inputs with a static type.
         """
         return self._input_dtypes
-
-    @property
-    def input_shapes(self) -> dict[str, tuple[int | None, ...]]:
-        """Get the shape each model input declares; ``None`` marks a dynamic dimension.
-
-        Returns:
-            Mapping from input name to shape, for inputs with a static rank.
-        """
-        return self._input_shapes
 
     @property
     def output_names(self) -> list[str]:

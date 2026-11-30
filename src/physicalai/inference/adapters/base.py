@@ -92,17 +92,6 @@ class RuntimeAdapter(ABC):
         """
         return {}
 
-    @property
-    def input_shapes(self) -> dict[str, tuple[int | None, ...]]:
-        """Get the shape each named model input declares, where the backend reports one.
-
-        ``None`` marks a dimension the graph leaves open. The default declares none.
-
-        Returns:
-            Mapping from input name to shape.
-        """
-        return {}
-
     def close(self) -> None:  # noqa: B027  # Optional hook with a no-op default.
         """Release resources such as worker processes or device memory.
 

@@ -1,30 +1,31 @@
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""One RTC export serves sync, async and RTC execution; RTC refuses an export without RTC inputs."""
+"""An RTC export runs only under RTCExecution, a plain one only under sync or async; RTC inputs match graph dtypes."""
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
-from typing_extensions import override
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
-from loguru import logger
+from typing_extensions import override
 
 from physicalai.inference import InferenceModel
 from physicalai.inference.preprocessors import StatsNormalizer
 from physicalai.inference.preprocessors.base import Preprocessor
 from physicalai.runtime import (
     AsyncExecution,
-    PolicySource,
     ChunkedActionQueue,
+    ExecutionModeError,
+    PolicySource,
     RTCActionQueue,
     RTCExecution,
     SyncExecution,
@@ -208,20 +209,6 @@ def _wait(condition: Callable[[], bool], timeout_s: float = 10.0) -> None:
         time.sleep(0.005)
 
 
-class _Record(Preprocessor):
-    """Records what it sees and doubles the previous chunk, like a preprocessor that rescales the tail."""
-
-    def __init__(self) -> None:
-        self.seen: list[dict[str, Any]] = []
-
-    @override
-    def __call__(self, inputs: dict) -> dict:
-        self.seen.append(dict(inputs))
-        if "prev_chunk_left_over" not in inputs:
-            return inputs
-        return {**inputs, "prev_chunk_left_over": inputs["prev_chunk_left_over"] * 2}
-
-
 class _DropRtc(Preprocessor):
     """Builds a fresh dict without the RTC inputs, as XR0's preprocessor does."""
 
@@ -239,14 +226,6 @@ class _CastState(Preprocessor):
     @override
     def __call__(self, inputs: dict) -> dict:
         return {**inputs, "state": inputs["state"].astype(self.dtype)}
-
-
-class _SupplyRtcIfMissing(Preprocessor):
-    """Supplies the RTC inputs only when they are missing."""
-
-    @override
-    def __call__(self, inputs: dict) -> dict:
-        return inputs if "prev_chunk_left_over" in inputs else {**inputs, **_rtc_sent(weight=2.0)}
 
 
 class _SupplyRtc(Preprocessor):
@@ -286,105 +265,202 @@ def _refill(execution: SyncExecution | AsyncExecution | RTCExecution, queue: Any
     _wait(lambda: execution.inference_count > before)
 
 
-# Test 1
+RTC_EXPORT_IN_SYNC = (
+    "This model was exported with real-time chunking (RTC), so {mode} cannot run it: its graph takes the RTC inputs"
+    " (prev_chunk_left_over, inference_delay, max_guidance_weight, execution_horizon). Run it with RTCExecution, or"
+    " export it without RTC to use SyncExecution or AsyncExecution."
+)
+PLAIN_EXPORT_IN_RTC = (
+    "This model was exported without real-time chunking (RTC), so RTCExecution cannot run it: its graph takes none"
+    " of the RTC inputs (prev_chunk_left_over, inference_delay, max_guidance_weight, execution_horizon). Export it"
+    " with RTC enabled, or run it with SyncExecution or AsyncExecution."
+)
+UNKNOWN = (
+    "Cannot tell whether this model was exported with real-time chunking (RTC): it does not report its graph inputs"
+    " (a remote model, or an adapter that does not name them)."
+)
+EXECUTION_LOGGER = "physicalai.runtime.execution.base"
+
+
+def _write_toy_plain_openvino_model(path: Path) -> None:
+    import openvino as ov  # noqa: PLC0415
+    import openvino.opset13 as ops  # noqa: PLC0415
+
+    state = ops.parameter([1, DIM], np.float32, name="state")
+    state.output(0).set_names({"state"})
+    action = ops.result(
+        ops.add(
+            ops.unsqueeze(state, ops.constant(np.array([1], np.int64))),
+            ops.constant(np.zeros((1, CHUNK, DIM), np.float32)),
+        )
+    )
+    action.output(0).set_names({"action"})
+    ov.save_model(ov.Model([action], [state], "toy_plain"), path)  # pyrefly: ignore[no-matching-overload]
+
+
+def _thread_of(execution: SyncExecution | AsyncExecution | RTCExecution) -> object:
+    return getattr(execution, "_thread", None)
+
+
+# --- an RTC export under sync or async: refused at start, before any worker or inference ----------------------------
+
+
 @pytest.mark.parametrize("backend", ["onnx", "openvino"])
 @pytest.mark.parametrize("mode", [SyncExecution, AsyncExecution])
-def test_sync_and_async_run_an_rtc_export_with_a_refill(tmp_path: Path, backend: str, mode: type) -> None:
+def test_sync_and_async_refuse_an_rtc_export_at_start(tmp_path: Path, backend: str, mode: type) -> None:
     export_dir = _make_export_dir(tmp_path, backend=backend)
     _write_toy_model(export_dir, backend)
     model = InferenceModel(export_dir)
-    queue = ChunkedActionQueue()
     execution = mode()
-    execution.start(model, queue)
-    try:
-        execution.warmup(_state(0.5))
-        _refill(execution, queue, CHUNK // 2)
-    finally:
-        execution.stop()
 
-    # Guidance weight 1e-8 on a zero previous chunk leaves the state.
-    action = queue.pop()
-    assert action is not None
-    np.testing.assert_allclose(action, [0.25, 0.25])
+    with patch.object(model.adapter, "predict", wraps=model.adapter.predict) as predict:
+        with pytest.raises(ExecutionModeError) as refused:
+            execution.start(model, ChunkedActionQueue())
 
-
-# Test 2
-def test_feeds_match_rtc_first_chunk_through_every_preprocessor(tmp_path: Path, adapter: MagicMock) -> None:
-    sync_record, rtc_record = _Record(), _Record()
-    sync_model = InferenceModel(_make_export_dir(tmp_path), preprocessors=[sync_record])
-    rtc_model = InferenceModel(_make_export_dir(tmp_path), preprocessors=[rtc_record])
-
-    sync = SyncExecution()
-    sync.start(sync_model, ChunkedActionQueue())
-    sync.warmup(_state())
-    sync_feeds = _feeds(adapter)
-    rtc = RTCExecution(chunk_size=CHUNK, execution_horizon=2)
-    rtc.start(rtc_model, RTCActionQueue())
-    try:
-        rtc.warmup(_state())
-    finally:
-        rtc.stop()
-    rtc_feeds = _feeds(adapter)
-
-    for name in RTC_INPUTS:
-        seen_sync, seen_rtc = sync_record.seen[0][name], rtc_record.seen[0][name]
-        assert type(seen_sync) is type(seen_rtc), name
-        assert np.asarray(seen_sync).dtype == np.asarray(seen_rtc).dtype, name
-        np.testing.assert_array_equal(seen_sync, seen_rtc, err_msg=name)
-        assert np.asarray(sync_feeds[name]).dtype == np.asarray(rtc_feeds[name]).dtype, name
-        np.testing.assert_array_equal(sync_feeds[name], rtc_feeds[name], err_msg=name)
+    assert str(refused.value) == RTC_EXPORT_IN_SYNC.format(mode=mode.__name__)
+    assert isinstance(refused.value, ValueError)
+    predict.assert_not_called()
+    assert _thread_of(execution) is None
+    with pytest.raises(RuntimeError, match="start\\(\\) must be called"):
+        execution.warmup(_state())
 
 
-# Test 3
-def test_normalized_onnx_export_gets_float32(tmp_path: Path) -> None:
-    export_dir = _make_export_dir(tmp_path, backend="onnx", normalize=True)
-    _write_toy_model(export_dir, "onnx")
+@pytest.mark.parametrize("mode", [SyncExecution, AsyncExecution])
+def test_a_preprocessor_that_supplies_rtc_inputs_does_not_make_sync_run_an_rtc_export(
+    tmp_path: Path, adapter: MagicMock, mode: type
+) -> None:
+    # The graph decides: RTC inputs supplied by a hook do not make an RTC export a plain one.
+    model = InferenceModel(_make_export_dir(tmp_path), preprocessors=[_SupplyRtc()])
+
+    with pytest.raises(ExecutionModeError, match=re.escape("so " + mode.__name__ + " cannot run it")):
+        mode().start(model, ChunkedActionQueue())
+    adapter.predict.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "graph_rtc_inputs",
+    [["inference_delay"], ["prev_chunk_left_over", "max_guidance_weight"]],
+    ids=["delay-only", "tail-and-weight"],
+)
+def test_sync_refuses_a_graph_with_some_rtc_inputs_and_names_them(
+    tmp_path: Path, adapter: MagicMock, graph_rtc_inputs: list[str]
+) -> None:
+    adapter.input_names = ["state", *graph_rtc_inputs]
+    model = InferenceModel(_make_export_dir(tmp_path))
+
+    with pytest.raises(ExecutionModeError) as refused:
+        SyncExecution().start(model, ChunkedActionQueue())
+
+    assert f"its graph takes the RTC inputs ({', '.join(graph_rtc_inputs)})." in str(refused.value)
+
+
+@pytest.mark.parametrize("backend", ["onnx", "openvino"])
+def test_rtc_runs_an_rtc_export_with_a_guided_refill(tmp_path: Path, backend: str) -> None:
+    export_dir = _make_export_dir(tmp_path, backend=backend)
+    _write_toy_model(export_dir, backend)
     model = InferenceModel(export_dir)
+    queue = RTCActionQueue()
+    rtc = RTCExecution(chunk_size=CHUNK, execution_horizon=2, max_guidance_weight=5.0)
 
-    outputs = model(_state(0.0))
+    with patch.object(model.adapter, "predict", wraps=model.adapter.predict) as predict:
+        rtc.start(model, queue)
+        try:
+            rtc.warmup(_state())
+            _refill(rtc, queue, rtc.queue_threshold)
+        finally:
+            rtc.stop()
 
-    # The zero tail normalizes to (-0.25, -2.0) and is scaled by weight 1e-8; state 0 normalizes to 0.
-    assert outputs["action"].dtype == np.float32
-    np.testing.assert_allclose(outputs["action"], 0.0, atol=1e-7)
+    first, refill = predict.call_args_list[0].args[0], predict.call_args_list[-1].args[0]
+    assert set(first) == {"state", *RTC_INPUTS}
+    assert refill["max_guidance_weight"] == np.float32(5.0)
+    assert refill["execution_horizon"] == 2  # noqa: PLR2004
 
 
-# Test 4
+# --- an export without RTC inputs under RTC: refused at start; under sync and async it runs --------------------------
+
+
 @pytest.mark.parametrize("drop", [False, True], ids=["plain", "xr0-style-drop"])
 def test_rtc_refuses_an_export_without_rtc_inputs(tmp_path: Path, adapter: MagicMock, drop: bool) -> None:
     adapter.input_names = ["state"]
     preprocessors: list[Preprocessor] = [_DropRtc()] if drop else []
     model = InferenceModel(_make_export_dir(tmp_path, rtc=False), preprocessors=preprocessors)
     assert model.rtc_inputs == ()
+    rtc = RTCExecution(chunk_size=CHUNK, execution_horizon=2)
 
-    with pytest.raises(ValueError, match="takes no RTC inputs"):
+    with pytest.raises(ExecutionModeError) as refused:
+        rtc.start(model, RTCActionQueue())
+
+    assert str(refused.value) == PLAIN_EXPORT_IN_RTC
+    adapter.predict.assert_not_called()
+    assert _thread_of(rtc) is None
+
+
+def test_rtc_refuses_a_real_plain_openvino_export(tmp_path: Path) -> None:
+    export_dir = _make_export_dir(tmp_path, rtc=False)
+    _write_toy_plain_openvino_model(export_dir / "model.xml")
+    model = InferenceModel(export_dir)
+
+    with pytest.raises(ExecutionModeError, match=re.escape(PLAIN_EXPORT_IN_RTC)):
         RTCExecution(chunk_size=CHUNK, execution_horizon=2).start(model, RTCActionQueue())
 
-    adapter.predict.assert_not_called()
+
+@pytest.mark.parametrize("mode", [SyncExecution, AsyncExecution])
+def test_sync_and_async_run_a_plain_export_without_a_warning(
+    tmp_path: Path, mode: type, caplog: pytest.LogCaptureFixture
+) -> None:
+    export_dir = _make_export_dir(tmp_path, rtc=False)
+    _write_toy_plain_openvino_model(export_dir / "model.xml")
+    model = InferenceModel(export_dir)
+    queue = ChunkedActionQueue()
+    execution = mode()
+
+    with caplog.at_level(logging.WARNING, logger=EXECUTION_LOGGER):
+        execution.start(model, queue)
+    try:
+        execution.warmup(_state(0.5))
+        _refill(execution, queue, CHUNK // 2)
+    finally:
+        execution.stop()
+
+    assert not caplog.text
+    np.testing.assert_allclose(queue.pop(), [0.25, 0.25])  # type: ignore[arg-type]
 
 
-# Test 5
-def test_graph_with_only_inference_delay_behaves_as_before(tmp_path: Path, adapter: MagicMock) -> None:
-    adapter.input_names = ["state", "inference_delay"]
-    model = InferenceModel(_make_export_dir(tmp_path, rtc=False))
-    assert model.rtc_inputs == ("inference_delay",)
+def test_manifest_rtc_block_does_not_bypass_the_refusal(tmp_path: Path, adapter: MagicMock) -> None:
+    adapter.input_names = ["state"]
+    model = InferenceModel(_make_export_dir(tmp_path, rtc=False, rtc_block=True))
 
-    inputs: dict[str, Any] = {**_state(), "inference_delay": np.int64(3)}
-    model(inputs)
-
-    assert set(_feeds(adapter)) == {"state", "inference_delay"}
-    assert _feeds(adapter)["inference_delay"] == 3  # noqa: PLR2004
-    with pytest.raises(KeyError, match="inference_delay"):
-        model(_state())
+    with pytest.raises(ExecutionModeError, match=re.escape(PLAIN_EXPORT_IN_RTC)):
+        RTCExecution(chunk_size=CHUNK, execution_horizon=2).start(model, RTCActionQueue())
 
 
-def test_rtc_warns_and_starts_for_a_partial_rtc_signature(tmp_path: Path, adapter: MagicMock) -> None:
+def test_a_stale_manifest_listing_rtc_inputs_runs_its_plain_graph_under_sync(
+    tmp_path: Path, adapter: MagicMock
+) -> None:
+    # The graph decides, not the manifest: these input features list RTC inputs the graph does not take.
+    adapter.input_names = ["state"]
+    model = InferenceModel(_make_export_dir(tmp_path))
+
+    execution = SyncExecution()
+    execution.start(model, ChunkedActionQueue())
+    execution.warmup(_state())
+
+    assert set(_feeds(adapter)) == {"state"}
+
+
+# --- partial or unknown: a warning, and the run starts -------------------------------------------------------------
+
+
+def test_rtc_warns_and_starts_for_a_partial_rtc_signature(
+    tmp_path: Path, adapter: MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
     # A graph with fixed delay and horizon can still use the tail and the weight.
     adapter.input_names = ["state", "prev_chunk_left_over", "max_guidance_weight"]
     model = InferenceModel(_make_export_dir(tmp_path))
     assert model.rtc_inputs == ("prev_chunk_left_over", "max_guidance_weight")
     rtc = RTCExecution(chunk_size=CHUNK, execution_horizon=2, max_guidance_weight=5.0)
     queue = RTCActionQueue()
-    with patch("physicalai.runtime.execution.rtc.logger") as rtc_logger:
+    with caplog.at_level(logging.WARNING, logger=EXECUTION_LOGGER):
         rtc.start(model, queue)
     try:
         rtc.warmup(_state())
@@ -392,108 +468,46 @@ def test_rtc_warns_and_starts_for_a_partial_rtc_signature(tmp_path: Path, adapte
     finally:
         rtc.stop()
 
-    assert any("only some RTC inputs" in str(call) for call in rtc_logger.warning.call_args_list)
+    assert (
+        "This model's graph takes only some RTC inputs (prev_chunk_left_over, max_guidance_weight); RTCExecution"
+        " drops the others." in caplog.text
+    )
     assert _feeds(adapter)["max_guidance_weight"] == np.float32(5.0)
     assert set(_feeds(adapter)) == {"state", "prev_chunk_left_over", "max_guidance_weight"}
 
 
-# Test 6
-def test_manifest_rtc_block_does_not_bypass_the_refusal(tmp_path: Path, adapter: MagicMock) -> None:
-    adapter.input_names = ["state"]
-    model = InferenceModel(_make_export_dir(tmp_path, rtc=False, rtc_block=True))
-
-    with pytest.raises(ValueError, match="takes no RTC inputs"):
-        RTCExecution(chunk_size=CHUNK, execution_horizon=2).start(model, RTCActionQueue())
-
-
-# Test 7
-@pytest.mark.parametrize("declare_chunk_shape", [False, True], ids=["no-shape", "shape"])
-def test_preprocessor_that_always_supplies_rtc_inputs_wins(
-    tmp_path: Path, adapter: MagicMock, declare_chunk_shape: bool
+@pytest.mark.parametrize(
+    ("mode", "advice"),
+    [
+        (SyncExecution, "If it was, SyncExecution fails at the first inference; run it with RTCExecution."),
+        (AsyncExecution, "If it was, AsyncExecution fails at the first inference; run it with RTCExecution."),
+        (
+            RTCExecution,
+            "If it was exported without RTC, RTCExecution drops the RTC inputs and runs every chunk unguided.",
+        ),
+    ],
+)
+def test_every_mode_warns_and_starts_when_the_graph_inputs_are_unknown(
+    tmp_path: Path, adapter: MagicMock, caplog: pytest.LogCaptureFixture, mode: type, advice: str
 ) -> None:
-    model = InferenceModel(
-        _make_export_dir(tmp_path, declare_chunk_shape=declare_chunk_shape), preprocessors=[_SupplyRtc()]
-    )
-    sync = SyncExecution()
-    sync.start(model, ChunkedActionQueue())
-
-    sync.warmup(_state())
-
-    assert _feeds(adapter)["max_guidance_weight"] == np.float32(2.0)
-
-
-def test_preprocessor_that_supplies_only_missing_rtc_inputs_sees_the_fill(tmp_path: Path, adapter: MagicMock) -> None:
-    # The documented contract: the fill runs before the preprocessors, so they find the four keys present.
-    model = InferenceModel(_make_export_dir(tmp_path), preprocessors=[_SupplyRtcIfMissing()])
-
-    model(_state())
-
-    assert _feeds(adapter)["max_guidance_weight"] == np.float32(1e-8)
-    assert not _feeds(adapter)["prev_chunk_left_over"].any()
-
-
-def test_fill_opt_out_keeps_the_hook_contract(tmp_path: Path, adapter: MagicMock) -> None:
-    model = InferenceModel(_make_export_dir(tmp_path), preprocessors=[_SupplyRtcIfMissing()], fill_rtc_inputs=False)
-
-    outputs = model(_state(0.0))
-
-    assert _feeds(adapter)["max_guidance_weight"] == np.float32(2.0)
-    # The hook's guidance reaches the output: action = state + 2 * ones.
-    np.testing.assert_allclose(outputs["action"], 2.0)
-
-
-def test_fill_needs_a_positive_declared_shape(tmp_path: Path, adapter: MagicMock) -> None:
-    export_dir = _make_export_dir(tmp_path)
-    manifest = json.loads((export_dir / "manifest.json").read_text())
-    for feature in manifest["model"]["input_features"]:
-        if feature["init_args"]["name"] == "prev_chunk_left_over":
-            feature["init_args"]["shape"] = [-1, DIM]
-    (export_dir / "manifest.json").write_text(json.dumps(manifest))
-    model = InferenceModel(export_dir, preprocessors=[_SupplyRtcIfMissing()])
-
-    model(_state())
-
-    # Nothing was filled in, so the hook supplied its own values, as on main.
-    assert _feeds(adapter)["max_guidance_weight"] == np.float32(2.0)
-
-
-# Test 8
-def test_guided_rtc_refill_keeps_its_inputs(tmp_path: Path, adapter: MagicMock) -> None:
-    model = InferenceModel(_make_export_dir(tmp_path, normalize=True))
-    queue = RTCActionQueue()
-    rtc = RTCExecution(chunk_size=CHUNK, execution_horizon=2, max_guidance_weight=5.0)
-    rtc.start(model, queue)
-    try:
-        rtc.warmup(_state())
-        _refill(rtc, queue, rtc.queue_threshold)
-    finally:
-        rtc.stop()
-
-    first, refill = _feeds(adapter, 0), _feeds(adapter, -1)
-    assert first["max_guidance_weight"] == np.float32(1e-8)
-    assert refill["max_guidance_weight"] == np.float32(5.0)
-    assert refill["execution_horizon"] == 2  # noqa: PLR2004
-    assert not np.array_equal(refill["prev_chunk_left_over"], first["prev_chunk_left_over"])
-
-
-# Test 9
-def test_rtc_warns_and_starts_when_capability_is_unknown(tmp_path: Path, adapter: MagicMock) -> None:
     adapter.input_names = []
     model = InferenceModel(_make_export_dir(tmp_path))
     assert model.rtc_inputs is None
-    rtc = RTCExecution(chunk_size=CHUNK, execution_horizon=2)
-    with patch("physicalai.runtime.execution.rtc.logger") as rtc_logger:
-        rtc.start(model, RTCActionQueue())
-    try:
-        rtc.warmup(_state())
-    finally:
-        rtc.stop()
+    execution = mode(chunk_size=CHUNK, execution_horizon=2) if mode is RTCExecution else mode()
+    queue: Any = RTCActionQueue() if mode is RTCExecution else ChunkedActionQueue()
 
-    assert any("Cannot tell" in str(call) for call in rtc_logger.warning.call_args_list)
+    with caplog.at_level(logging.WARNING, logger=EXECUTION_LOGGER):
+        execution.start(model, queue)
+    try:
+        execution.warmup({**_state(), **(_rtc_sent() if mode is not RTCExecution else {})})
+    finally:
+        execution.stop()
+
+    assert f"{UNKNOWN} {advice}" in caplog.text
     assert adapter.predict.call_count == 1
 
 
-def test_remote_model_capability_is_unknown_without_connecting() -> None:
+def test_remote_model_is_unknown_and_starts_with_a_warning(caplog: pytest.LogCaptureFixture) -> None:
     pytest.importorskip("zenoh")
     pytest.importorskip("msgpack")
     from physicalai.inference.remote import RemoteInferenceModel  # noqa: PLC0415
@@ -501,22 +515,112 @@ def test_remote_model_capability_is_unknown_without_connecting() -> None:
     client = RemoteInferenceModel("cell1-toy", port=12345)
     with patch.object(RemoteInferenceModel, "connect") as connect:
         assert client.rtc_inputs is None
+        with caplog.at_level(logging.WARNING, logger=EXECUTION_LOGGER):
+            SyncExecution().start(client, ChunkedActionQueue())
     connect.assert_not_called()
+    assert UNKNOWN in caplog.text
 
 
-# Dtypes at the graph boundary: float64 from manifest stats meets a float32 graph input.
+def test_a_model_without_rtc_inputs_attribute_is_unknown(caplog: pytest.LogCaptureFixture) -> None:
+    class _Duck:
+        """A model object that is not an InferenceModel."""
+
+    with caplog.at_level(logging.WARNING, logger=EXECUTION_LOGGER):
+        SyncExecution().start(_Duck(), ChunkedActionQueue())  # type: ignore[arg-type]
+
+    assert UNKNOWN in caplog.text
+
+
+# --- calling an RTC export directly without RTC inputs ---------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("adapter")
+def test_direct_call_without_rtc_inputs_says_how_to_run_it(tmp_path: Path) -> None:
+    model = InferenceModel(_make_export_dir(tmp_path))
+
+    with pytest.raises(KeyError) as missing:
+        model(_state())
+
+    message = missing.value.args[0]
+    assert message.startswith("Expected input 'prev_chunk_left_over' not found in inputs.")
+    assert message.endswith(
+        "This model was exported with real-time chunking (RTC). Run it with RTCExecution, which sends the RTC inputs,"
+        " or export it without RTC to use SyncExecution or AsyncExecution."
+    )
+
+
+def test_a_missing_plain_input_gets_no_rtc_hint(tmp_path: Path, adapter: MagicMock) -> None:
+    adapter.input_names = ["state", "other"]
+    model = InferenceModel(_make_export_dir(tmp_path, rtc=False))
+
+    with pytest.raises(KeyError) as missing:
+        model(_state())
+
+    assert "RTC" not in missing.value.args[0]
+
+
+# --- PolicySource -----------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rtc_export", [True, False], ids=["rtc-export-sync", "plain-export-rtc"])
+def test_policy_source_closes_a_model_the_execution_refuses(
+    tmp_path: Path, adapter: MagicMock, rtc_export: bool
+) -> None:
+    if rtc_export:
+        model = InferenceModel(_make_export_dir(tmp_path))
+        source = PolicySource(model=model, execution=SyncExecution())
+    else:
+        adapter.input_names = ["state"]
+        model = InferenceModel(_make_export_dir(tmp_path, rtc=False))
+        source = PolicySource(model=model, execution=RTCExecution(chunk_size=CHUNK, execution_horizon=2))
+
+    with pytest.raises(ExecutionModeError):
+        source.connect(bus=MagicMock(), session_id="probe")
+    source.disconnect()
+
+    adapter.close.assert_called_once()
+    adapter.predict.assert_not_called()
+
+
+def test_policy_source_keeps_the_model_open_after_a_late_start_failure(tmp_path: Path, adapter: MagicMock) -> None:
+    class _StartsThenFails(SyncExecution):
+        """Stands in for an execution that has a worker inside the model when start() fails."""
+
+        @override
+        def start(self, model: InferenceModel, action_queue: Any) -> None:
+            super().start(model, action_queue)
+            msg = "late failure"
+            raise ValueError(msg)
+
+    adapter.input_names = ["state"]
+    model = InferenceModel(_make_export_dir(tmp_path, rtc=False))
+    source = PolicySource(model=model, execution=_StartsThenFails())
+
+    with pytest.raises(ValueError, match="late failure"):
+        source.connect(bus=MagicMock(), session_id="probe")
+
+    adapter.close.assert_not_called()
+
+
+def test_policy_source_closes_a_model_once_after_a_normal_run(tmp_path: Path, adapter: MagicMock) -> None:
+    adapter.input_names = ["state"]
+    model = InferenceModel(_make_export_dir(tmp_path, rtc=False))
+    source = PolicySource(model=model, execution=SyncExecution())
+
+    source.connect(bus=MagicMock(), session_id="probe")
+    source.disconnect()
+
+    adapter.close.assert_called_once()
+
+
+# --- dtypes at the graph boundary under RTC: float64 from manifest stats meets a float32 graph input ------------------
+
+
 @pytest.mark.parametrize("backend", ["onnx", "openvino"])
-def test_normalized_and_denormalized_export_runs_sync_and_a_guided_rtc_refill(tmp_path: Path, backend: str) -> None:
+def test_normalized_and_denormalized_export_runs_a_guided_rtc_refill(tmp_path: Path, backend: str) -> None:
     export_dir = _make_export_dir(tmp_path, backend=backend, normalize=True, denormalize=True)
     _write_toy_model(export_dir, backend)
     model = InferenceModel(export_dir)
-
-    sync_queue = ChunkedActionQueue()
-    sync = SyncExecution()
-    sync.start(model, sync_queue)
-    sync.warmup(_state())
-    _refill(sync, sync_queue, CHUNK // 2)
-    sync.stop()
 
     with patch.object(model.adapter, "predict", wraps=model.adapter.predict) as predict:
         rtc_queue = RTCActionQueue()
@@ -548,6 +652,31 @@ def test_normalized_and_denormalized_export_runs_sync_and_a_guided_rtc_refill(tm
     np.testing.assert_allclose(merged, expected, rtol=1e-6)
 
 
+@pytest.mark.parametrize(("onnx_type", "dtype"), [(10, np.float16), (11, np.float64)], ids=["f16", "f64"])
+def test_rtc_inputs_follow_the_graph_float_type(tmp_path: Path, onnx_type: int, dtype: type) -> None:
+    export_dir = _make_export_dir(tmp_path, backend="onnx")
+    (export_dir / "model.onnx").write_bytes(_toy_onnx_model(onnx_type))
+    # The pipeline brings the state (not an RTC input) to the graph's type; the RTC inputs are converted here.
+    normalizer = StatsNormalizer(stats=QUANTILE_STATS, mode="quantiles")
+    model = InferenceModel(export_dir, preprocessors=[normalizer, _CastState(np.dtype(dtype))])
+
+    with patch.object(model.adapter, "predict", wraps=model.adapter.predict) as predict:
+        rtc_queue = RTCActionQueue()
+        rtc = RTCExecution(chunk_size=CHUNK, execution_horizon=2, max_guidance_weight=5.0)
+        rtc.start(model, rtc_queue)
+        try:
+            rtc.warmup(_state())
+            _refill(rtc, rtc_queue, rtc.queue_threshold)
+        finally:
+            rtc.stop()
+
+    for call in predict.call_args_list:
+        feeds = call.args[0]
+        for name in ["state", "prev_chunk_left_over", "max_guidance_weight"]:
+            assert feeds[name].dtype == dtype, name
+    assert predict.call_args_list[-1].args[0]["max_guidance_weight"] == dtype(5.0)
+
+
 def test_bf16_input_is_left_to_openvino(tmp_path: Path) -> None:
     import openvino as ov  # noqa: PLC0415
     import openvino.opset13 as ops  # noqa: PLC0415
@@ -566,134 +695,8 @@ def test_bf16_input_is_left_to_openvino(tmp_path: Path) -> None:
     np.testing.assert_array_equal(outputs["action"], [1.0, 2.0])
 
 
-def test_partial_signature_warning_names_the_inputs(
-    tmp_path: Path, adapter: MagicMock, caplog: pytest.LogCaptureFixture
-) -> None:
-    adapter.input_names = ["state", "prev_chunk_left_over", "max_guidance_weight"]
-    model = InferenceModel(_make_export_dir(tmp_path))
-    rtc = RTCExecution(chunk_size=CHUNK, execution_horizon=2)
-    with caplog.at_level(logging.WARNING, logger="physicalai.runtime.execution.rtc"):
-        rtc.start(model, RTCActionQueue())
-    rtc.stop()
-
-    assert "only some RTC inputs (prev_chunk_left_over, max_guidance_weight)" in caplog.text
-
-
-def test_policy_source_closes_a_model_rtc_refuses(tmp_path: Path, adapter: MagicMock) -> None:
-    adapter.input_names = ["state"]
-    model = InferenceModel(_make_export_dir(tmp_path, rtc=False))
-    source = PolicySource(model=model, execution=RTCExecution(chunk_size=CHUNK, execution_horizon=2))
-
-    with pytest.raises(ValueError, match="takes no RTC inputs"):
-        source.connect(bus=MagicMock(), session_id="probe")
-    source.disconnect()
-
-    adapter.close.assert_called_once()
-
-
-def test_policy_source_keeps_the_model_open_after_a_late_start_failure(tmp_path: Path, adapter: MagicMock) -> None:
-    class _StartsThenFails(SyncExecution):
-        """Stands in for an execution that has a worker inside the model when start() fails."""
-
-        @override
-        def start(self, model: InferenceModel, action_queue: Any) -> None:  # noqa: ANN401
-            super().start(model, action_queue)
-            msg = "late failure"
-            raise ValueError(msg)
-
-    model = InferenceModel(_make_export_dir(tmp_path))
-    source = PolicySource(model=model, execution=_StartsThenFails())
-
-    with pytest.raises(ValueError, match="late failure"):
-        source.connect(bus=MagicMock(), session_id="probe")
-
-    adapter.close.assert_not_called()
-
-
-def test_policy_source_closes_a_model_once_after_a_normal_run(tmp_path: Path, adapter: MagicMock) -> None:
-    model = InferenceModel(_make_export_dir(tmp_path))
-    source = PolicySource(model=model, execution=SyncExecution())
-
-    source.connect(bus=MagicMock(), session_id="probe")
-    source.disconnect()
-
-    adapter.close.assert_called_once()
-
-
-@pytest.mark.parametrize(
-    ("graph_shapes", "manifest_shape", "reason"),
-    [
-        ({"prev_chunk_left_over": (1, CHUNK, DIM + 1)}, [CHUNK, DIM], "the graph declares prev_chunk_left_over"),
-        ({"max_guidance_weight": (1,)}, [CHUNK, DIM], "the graph declares max_guidance_weight"),
-        ({}, [4096, 4096], "larger than"),
-        ({}, [2**32, 2**32], "larger than"),  # wraps to 0 in fixed-width int64 arithmetic
-        ({}, [-1, DIM], "no fixed (chunk_size, action_dim) shape"),
-    ],
-    ids=["tail-mismatch", "scalar-mismatch", "too-large", "int64-overflow", "not-positive"],
-)
-def test_fill_is_skipped_when_it_would_not_fit_the_graph(
-    tmp_path: Path, adapter: MagicMock, graph_shapes: dict, manifest_shape: list[int], reason: str
-) -> None:
-    adapter.input_shapes = graph_shapes
-    export_dir = _make_export_dir(tmp_path)
-    manifest = json.loads((export_dir / "manifest.json").read_text())
-    for feature in manifest["model"]["input_features"]:
-        if feature["init_args"]["name"] == "prev_chunk_left_over":
-            feature["init_args"]["shape"] = manifest_shape
-    (export_dir / "manifest.json").write_text(json.dumps(manifest))
-    messages: list[str] = []
-    handler_id = logger.add(lambda message: messages.append(message.record["message"]), level="WARNING")
-    try:
-        model = InferenceModel(export_dir)
-    finally:
-        logger.remove(handler_id)
-
-    assert any(reason in message for message in messages)
-    with pytest.raises(KeyError, match="prev_chunk_left_over"):  # nothing filled in: main's error
-        model(_state())
-
-
-def test_fill_accepts_dynamic_graph_dimensions(tmp_path: Path, adapter: MagicMock) -> None:
-    adapter.input_shapes = {"prev_chunk_left_over": (None, None, DIM), "max_guidance_weight": ()}
-    model = InferenceModel(_make_export_dir(tmp_path))
-
-    model(_state())
-
-    assert _feeds(adapter)["prev_chunk_left_over"].shape == (1, CHUNK, DIM)
-
-
-@pytest.mark.parametrize(("onnx_type", "dtype"), [(10, np.float16), (11, np.float64)], ids=["f16", "f64"])
-def test_fill_and_rtc_follow_the_graph_float_type(tmp_path: Path, onnx_type: int, dtype: type) -> None:
-    export_dir = _make_export_dir(tmp_path, backend="onnx")
-    (export_dir / "model.onnx").write_bytes(_toy_onnx_model(onnx_type))
-    # The pipeline brings the state (not an RTC input) to the graph's type; the RTC inputs are this change's job.
-    normalizer = StatsNormalizer(stats=QUANTILE_STATS, mode="quantiles")
-    model = InferenceModel(export_dir, preprocessors=[normalizer, _CastState(np.dtype(dtype))])
-
-    with patch.object(model.adapter, "predict", wraps=model.adapter.predict) as predict:
-        sync_queue = ChunkedActionQueue()
-        sync = SyncExecution()
-        sync.start(model, sync_queue)
-        sync.warmup(_state())
-        _refill(sync, sync_queue, CHUNK // 2)
-        rtc_queue = RTCActionQueue()
-        rtc = RTCExecution(chunk_size=CHUNK, execution_horizon=2, max_guidance_weight=5.0)
-        rtc.start(model, rtc_queue)
-        try:
-            rtc.warmup(_state())
-            _refill(rtc, rtc_queue, rtc.queue_threshold)
-        finally:
-            rtc.stop()
-
-    for call in predict.call_args_list:
-        feeds = call.args[0]
-        for name in ["state", "prev_chunk_left_over", "max_guidance_weight"]:
-            assert feeds[name].dtype == dtype, name
-    assert predict.call_args_list[-1].args[0]["max_guidance_weight"] == dtype(5.0)
-
-
 class TestDirectCalls:
-    """Direct ``InferenceModel`` calls around the first-chunk fill."""
+    """Direct ``InferenceModel`` calls: which RTC inputs a graph takes, and their conversion at the graph boundary."""
 
     def test_rtc_inputs_is_a_graph_fact(self, tmp_path: Path, adapter: MagicMock) -> None:
         assert InferenceModel(_make_export_dir(tmp_path)).rtc_inputs == tuple(RTC_INPUTS)
@@ -702,29 +705,22 @@ class TestDirectCalls:
         adapter.input_names = []
         assert InferenceModel(_make_export_dir(tmp_path)).rtc_inputs is None
 
-    def test_fill_is_rtc_first_chunk_and_logged_once(self, tmp_path: Path, adapter: MagicMock) -> None:
+    def test_rtc_scalars_become_rank0_arrays_for_a_typed_adapter(self, tmp_path: Path, adapter: MagicMock) -> None:
         adapter.input_dtypes = {"inference_delay": np.dtype(np.int64)}  # a typed adapter, like OpenVINO and ORT
         model = InferenceModel(_make_export_dir(tmp_path))
-        messages: list[str] = []
-        handler_id = logger.add(lambda message: messages.append(message.record["message"]), level="INFO")
-        try:
-            for _ in range(3):
-                model(_state())
-        finally:
-            logger.remove(handler_id)
+
+        model({**_state(), **_rtc_sent()})
 
         feeds = _feeds(adapter)
-        assert feeds["prev_chunk_left_over"].shape == (1, CHUNK, DIM)
-        assert not feeds["prev_chunk_left_over"].any()
         for name, value, dtype in [
-            ("inference_delay", 0, np.int64),
-            ("max_guidance_weight", 1e-8, np.float32),
-            ("execution_horizon", 1, np.int64),
+            ("inference_delay", 1, np.int64),
+            ("max_guidance_weight", 5.0, np.float32),
+            ("execution_horizon", 2, np.int64),
         ]:
             assert isinstance(feeds[name], np.ndarray), name  # rank 0, which ONNX Runtime accepts
+            assert feeds[name].shape == (), name
             assert feeds[name].dtype == dtype, name
             assert feeds[name] == dtype(value), name
-        assert sum("takes RTC inputs and the observation has none" in m for m in messages) == 1
 
     def test_caller_rtc_inputs_are_kept(self, tmp_path: Path, adapter: MagicMock) -> None:
         model = InferenceModel(_make_export_dir(tmp_path))
@@ -780,13 +776,12 @@ class TestDirectCalls:
             model({**_state(), **_rtc_sent(), name: value})
         adapter.predict.assert_not_called()
 
-    @pytest.mark.parametrize("fill", [True, False], ids=["fill", "no-fill"])
-    def test_int32_non_rtc_input_behaves_as_on_main(self, tmp_path: Path, fill: bool) -> None:
+    def test_int32_non_rtc_input_behaves_as_on_main(self, tmp_path: Path) -> None:
         export_dir = _make_export_dir(tmp_path)
         _write_toy_openvino_model(export_dir / "model.xml", int32_input=True)
-        model = InferenceModel(export_dir, fill_rtc_inputs=fill)
+        model = InferenceModel(export_dir)
         count = np.array([7], dtype=np.int64)
-        inputs = {**_state(), "count": count} if fill else {**_state(), "count": count, **_rtc_sent()}
+        inputs = {**_state(), "count": count, **_rtc_sent()}
 
         with patch.object(model.adapter, "predict", wraps=model.adapter.predict) as predict:
             outputs = model(inputs)
@@ -803,7 +798,7 @@ class TestDirectCalls:
         (export_dir / "model.onnx").write_bytes(onnx_model)
         model = InferenceModel(export_dir)
 
-        with pytest.raises(Exception, match="(?i)type"):  # noqa: PT011  # ONNX Runtime's own error, as on main
+        with pytest.raises(Exception, match="(?i)type"):  # ONNX Runtime's own error, as on main
             model({"x": np.array([300.5, 1.0])})
 
     @pytest.mark.parametrize("backend", ["onnx", "openvino"])

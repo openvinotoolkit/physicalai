@@ -5,19 +5,88 @@
 
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
+
+from physicalai.inference.constants import RTC_INPUTS
 
 if TYPE_CHECKING:
     from physicalai.inference.model import InferenceModel
     from physicalai.runtime._callback_bus import _CallbackBus
     from physicalai.runtime.execution.queue import ActionQueue
 
+logger = logging.getLogger(__name__)
+
 NOT_STARTED = "start() must be called before this method"
+
+_UNKNOWN = (
+    "Cannot tell whether this model was exported with real-time chunking (RTC): it does not report its graph"
+    " inputs (a remote model, or an adapter that does not name them)."
+)
 
 
 class WorkerDiedError(RuntimeError):
     """Raised when the inference worker thread dies unexpectedly."""
+
+
+class ExecutionModeError(ValueError):
+    """``start()`` refused a model exported for another execution mode, before any worker started.
+
+    An export made with real-time chunking (RTC) takes the RTC inputs and runs
+    only under ``RTCExecution``. An export without them runs only under
+    ``SyncExecution`` or ``AsyncExecution``.
+    """
+
+
+def check_export_mode(model: object, execution: str, *, rtc: bool) -> None:
+    """Refuse a model whose export does not match the execution mode, or warn when that is unknown.
+
+    The graph decides, through ``InferenceModel.rtc_inputs``: an export whose
+    graph takes any RTC input is an RTC export. The manifest is not used, as it
+    can list RTC inputs the graph does not take. A model that cannot tell (a
+    remote model, or an adapter that does not name its inputs) gets a warning
+    and starts.
+
+    Args:
+        model: The model passed to ``start()``.
+        execution: The execution's name for the messages, such as ``"SyncExecution"``.
+        rtc: Whether the execution sends the RTC inputs (``RTCExecution``).
+
+    Raises:
+        ExecutionModeError: An RTC export under an execution without RTC, or an
+            export without RTC inputs under ``RTCExecution``.
+    """
+    rtc_inputs = getattr(model, "rtc_inputs", None)
+    if not isinstance(rtc_inputs, tuple):
+        if rtc:
+            logger.warning(
+                "%s If it was exported without RTC, RTCExecution drops the RTC inputs and runs every chunk unguided.",
+                _UNKNOWN,
+            )
+        else:
+            logger.warning(
+                "%s If it was, %s fails at the first inference; run it with RTCExecution.", _UNKNOWN, execution
+            )
+        return
+    if rtc and not rtc_inputs:
+        msg = (
+            "This model was exported without real-time chunking (RTC), so RTCExecution cannot run it: its graph"
+            f" takes none of the RTC inputs ({', '.join(RTC_INPUTS)}). Export it with RTC enabled, or run it with"
+            " SyncExecution or AsyncExecution."
+        )
+        raise ExecutionModeError(msg)
+    if not rtc and rtc_inputs:
+        msg = (
+            f"This model was exported with real-time chunking (RTC), so {execution} cannot run it: its graph takes"
+            f" the RTC inputs ({', '.join(rtc_inputs)}). Run it with RTCExecution, or export it without RTC to use"
+            " SyncExecution or AsyncExecution."
+        )
+        raise ExecutionModeError(msg)
+    if rtc and len(rtc_inputs) < len(RTC_INPUTS):
+        logger.warning(
+            "This model's graph takes only some RTC inputs (%s); RTCExecution drops the others.", ", ".join(rtc_inputs)
+        )
 
 
 class Execution(ABC):
@@ -33,7 +102,11 @@ class Execution(ABC):
 
     @abstractmethod
     def start(self, model: InferenceModel, action_queue: ActionQueue) -> None:
-        """Bind to model and queue. Called once before the loop."""
+        """Bind to model and queue. Called once before the loop.
+
+        Implementations call :func:`check_export_mode` before they start a
+        worker, so a model exported for another mode is refused early.
+        """
         ...
 
     @abstractmethod

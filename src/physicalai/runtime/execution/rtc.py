@@ -28,7 +28,7 @@ from physicalai.inference.constants import (
     RTC_MAX_GUIDANCE_WEIGHT,
     STATE,
 )
-from physicalai.runtime.execution.base import Execution, WorkerDiedError
+from physicalai.runtime.execution.base import Execution, WorkerDiedError, check_export_mode
 
 if TYPE_CHECKING:
     from physicalai.inference.callbacks.rtc_latency import RTCLatencyTracker
@@ -37,11 +37,6 @@ if TYPE_CHECKING:
     from physicalai.runtime.execution.rtc_queue import RTCActionQueue
 
 logger = logging.getLogger(__name__)
-
-
-class RTCCapabilityError(ValueError):
-    """``RTCExecution.start()`` refused the model before any worker started: its graph takes no RTC inputs."""
-
 
 _NOT_STARTED = "start() must be called before this method"
 _IDLE_SLEEP_S: float = 0.005
@@ -237,7 +232,7 @@ class RTCExecution(Execution):
             RuntimeError: If the previous worker is still inside the model after
                 a short grace period. Running anyway would put two threads
                 through one ``InferenceModel``, which is not synchronised.
-            RTCCapabilityError: If the model's graph takes none of the RTC inputs.
+            ExecutionModeError: If the model's graph takes none of the RTC inputs.
                 Raised before any worker starts.
             ValueError: If the resolved chunk size does not admit the configured
                 execution horizon.
@@ -254,17 +249,7 @@ class RTCExecution(Execution):
         self._await_previous_worker()
 
         # A graph without RTC inputs would drop them and run every chunk unguided.
-        rtc_inputs = getattr(model, "rtc_inputs", None)
-        if rtc_inputs == ():
-            msg = (
-                "This export takes no RTC inputs, so RTC guidance would be dropped. Re-export it with RTC"
-                " enabled, or run it with SyncExecution or AsyncExecution."
-            )
-            raise RTCCapabilityError(msg)
-        if rtc_inputs is None:
-            logger.warning("Cannot tell whether this model takes RTC inputs; RTC guidance may be dropped.")
-        elif isinstance(rtc_inputs, tuple) and len(rtc_inputs) < 4:  # noqa: PLR2004
-            logger.warning("This model takes only some RTC inputs (%s); the others are dropped.", ", ".join(rtc_inputs))
+        check_export_mode(model, type(self).__name__, rtc=True)
 
         self._model = model
         self._rtc_queue = action_queue

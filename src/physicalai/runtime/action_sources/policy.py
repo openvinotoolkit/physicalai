@@ -16,9 +16,8 @@ from physicalai.inference.constants import IMAGES, STATE, TASK
 from physicalai.inference.manifest import ObservationHistorySpec
 from physicalai.runtime.action_sources.base import ActionSource
 from physicalai.runtime.events import MetricsEvent
-from physicalai.runtime.execution.base import Execution
+from physicalai.runtime.execution.base import Execution, ExecutionModeError
 from physicalai.runtime.execution.queue import ChunkedActionQueue
-from physicalai.runtime.execution.rtc import RTCCapabilityError
 from physicalai.runtime.execution.sync import SyncExecution
 from physicalai.runtime.smoothers import LerpSmoother
 
@@ -100,8 +99,8 @@ class PolicySource(ActionSource):
             self._execution.set_bus(bus, session_id)
             try:
                 self._execution.start(self._model, self._action_queue)
-            except RTCCapabilityError as rejected:
-                # RTC refused this model before any worker ran, so release it as disconnect() would.
+            except ExecutionModeError as rejected:
+                # The execution refused this model before any worker ran, so release it as disconnect() would.
                 # Other failures may leave a worker inside the model, so they leave it alone, as before.
                 try:
                     self._close_model()
