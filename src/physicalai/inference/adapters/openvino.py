@@ -141,7 +141,8 @@ class OpenVINOAdapter(RuntimeAdapter):
         # It's important to use the original model here, since compilation step adds extra auto-generated names
         self._input_names = [input_node.any_name for input_node in model.inputs]
         self._output_names = [output_node.any_name for output_node in self.compiled_model.outputs]
-        # A tensor can have several names; any_name is one of them. Keep the others so inputs may use any.
+        # A tensor can have several names; any_name is one of them. The others are recorded only to tell an RTC
+        # export (InferenceModel.rtc_inputs); inputs are fed under any_name.
         self._input_aliases = {}
         for input_node in model.inputs:
             names = input_node.get_names()

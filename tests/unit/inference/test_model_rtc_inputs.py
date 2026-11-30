@@ -829,6 +829,53 @@ def test_a_refused_restart_leaves_a_reused_execution_stopped(tmp_path: Path, mod
     assert again.remaining > 0
 
 
+def test_a_warmup_that_overlaps_a_refused_rtc_restart_fails_at_once(tmp_path: Path) -> None:
+    """Interleaving: warmup() is entered on the old bindings, a restart with a plain export is refused, then the
+    warmup registers. It must fail at once, not wait 120 s for a worker the refused start never ran."""
+    from physicalai.runtime.execution import rtc as rtc_module  # noqa: PLC0415
+
+    (tmp_path / "fits").mkdir()
+    (tmp_path / "plain").mkdir()
+    fits = _real_model(tmp_path / "fits", "openvino", rtc=True)
+    plain = _real_model(tmp_path / "plain", "openvino", rtc=False)
+    execution = RTCExecution(chunk_size=CHUNK, execution_horizon=2)
+    execution.start(fits, RTCActionQueue())
+    execution.warmup(_state())
+    execution.stop()
+    entered, go = threading.Event(), threading.Event()
+    real_signal = rtc_module._WarmupSignal  # noqa: SLF001
+
+    def paused_signal() -> Any:  # noqa: ANN401
+        # warmup() builds its signal before it registers: pause it there until the refusal is done.
+        entered.set()
+        go.wait(10)
+        return real_signal()
+
+    outcome: list[BaseException] = []
+
+    def overlapping_warmup() -> None:
+        try:
+            execution.warmup(_state())
+        except BaseException as error:  # noqa: BLE001  # recorded for the assertion
+            outcome.append(error)
+
+    with patch.object(rtc_module, "_WarmupSignal", paused_signal):
+        worker = threading.Thread(target=overlapping_warmup, daemon=True)
+        worker.start()
+        assert entered.wait(5)
+        with pytest.raises(ExecutionModeError):
+            execution.start(plain, RTCActionQueue())
+        started = time.monotonic()
+        go.set()
+        worker.join(timeout=5)
+
+    assert not worker.is_alive(), "the overlapping warmup waits for a worker the refused start never ran"
+    assert time.monotonic() - started < 1.0
+    assert len(outcome) == 1
+    assert isinstance(outcome[0], RuntimeError)
+    assert "start() must be called" in str(outcome[0])
+
+
 # --- OpenVINO tensors with several names ------------------------------------------------------------------------------
 
 

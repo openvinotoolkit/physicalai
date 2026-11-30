@@ -28,7 +28,7 @@ from physicalai.inference.constants import (
     RTC_MAX_GUIDANCE_WEIGHT,
     STATE,
 )
-from physicalai.runtime.execution.base import Execution, WorkerDiedError, check_export_mode
+from physicalai.runtime.execution.base import Execution, ExecutionModeError, WorkerDiedError, check_export_mode
 
 if TYPE_CHECKING:
     from physicalai.inference.callbacks.rtc_latency import RTCLatencyTracker
@@ -248,11 +248,16 @@ class RTCExecution(Execution):
         # through the same unsynchronised model.
         self._await_previous_worker()
 
-        # A graph without RTC inputs would drop them and run every chunk unguided. Unbound until the check passes:
-        # a refused start leaves nothing to warm up or infer into.
-        self._model = None
-        self._rtc_queue = None
-        check_export_mode(model, type(self).__name__, rtc=True)
+        # A graph without RTC inputs would drop them and run every chunk unguided.
+        try:
+            check_export_mode(model, type(self).__name__, rtc=True)
+        except ExecutionModeError:
+            # Leave nothing to warm up or infer into, and fail a warmup that registered against the old bindings.
+            with self._obs_lock:
+                self._model = None
+                self._rtc_queue = None
+                self._cancel_warmup_locked("RTCExecution warmup cancelled: the restart was refused")
+            raise
 
         self._model = model
         self._rtc_queue = action_queue
@@ -308,11 +313,11 @@ class RTCExecution(Execution):
                 stop(), a restart or a failed inference.
             WorkerDiedError: If the RTC thread died before or during warmup.
         """
-        if self._model is None or self._rtc_queue is None:
-            raise RuntimeError(_NOT_STARTED)
-
         signal = _WarmupSignal()
         with self._obs_lock:
+            # Checked with the registration, under the lock a refused start() unbinds under.
+            if self._model is None or self._rtc_queue is None:
+                raise RuntimeError(_NOT_STARTED)
             if self._death_cause is not None:
                 msg = f"RTC thread died before warmup: {self._death_cause}"
                 raise WorkerDiedError(msg) from self._death_cause

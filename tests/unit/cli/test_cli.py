@@ -352,31 +352,40 @@ class TestRunDispatcher:
         fake.__enter__.assert_called_once()
         fake.__exit__.assert_called_once()
 
-    @pytest.mark.parametrize(
-        ("error", "closes"),
-        [(ExecutionModeError("refused"), 1), (RuntimeError("robot lost"), 0)],
-        ids=["mode-refused", "other-failure"],
-    )
-    def test_a_refused_start_closes_the_model_built_from_the_config(self, error: Exception, closes: int) -> None:
-        """A refused PolicySource never connects, so only the command that built its model can close it."""
+    @pytest.mark.parametrize("refused", [True, False], ids=["start-refused", "hook-raises-after-connect"])
+    def test_the_model_built_from_the_config_is_closed_once(self, refused: bool) -> None:
+        """Through the real RobotRuntime: a refused start never connects, so the command closes the model; an
+        ExecutionModeError from an action-ready hook comes after connect, and disconnect() alone closes it."""
 
         class _Model:
-            closed = 0
+            closes = 0
+            rtc_inputs: tuple[str, ...] = ("prev_chunk_left_over",) if refused else ()
+
+            def predict_action_chunk(self, _observation: dict) -> np.ndarray:
+                return np.zeros((4, 2), dtype=np.float32)
+
+            def reset(self) -> None: ...
 
             def close(self) -> None:
-                type(self).closed += 1
+                type(self).closes += 1
 
+        class _RaisingHook:
+            def on_action_ready(self, *, action: np.ndarray, step: int) -> np.ndarray:  # noqa: ARG002
+                msg = "raised by a hook, not by the policy source's start"
+                raise ExecutionModeError(msg)
+
+        source = PolicySource(model=_Model(), execution=SyncExecution())  # type: ignore[arg-type]
+        runtime = RobotRuntime(robot=FakeRobot(), action_source=source, fps=30, callbacks=[_RaisingHook()])
         parser = run_module.build_parser()
         cfg = parser.parse_args(list(_MINIMAL_ARGV))
-        fake = self._fake_runtime(0)
-        fake.action_source = PolicySource(model=_Model(), execution=SyncExecution())  # type: ignore[arg-type]
-        fake.run.side_effect = error
 
-        with patch.object(parser, "instantiate") as inst, pytest.raises(type(error)):
-            inst.return_value = MagicMock(runtime=fake)
+        with patch.object(parser, "instantiate") as inst, pytest.raises(ExecutionModeError) as raised:
+            inst.return_value = MagicMock(runtime=runtime)
             run_module.run(parser, cfg)
 
-        assert _Model.closed == closes
+        assert ("graph takes the RTC inputs" in str(raised.value)) is refused
+        assert (source.refusal is raised.value) is refused
+        assert _Model.closes == 1
 
     def test_defaults_to_none_duration(self) -> None:
         parser = run_module.build_parser()
