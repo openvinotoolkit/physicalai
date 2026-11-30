@@ -44,10 +44,13 @@ jobs:
             test:
               - src/**
               - tests/**
-              - packages/**/src/**
-              - packages/**/tests/**
-              - packages/**/urdf/**
-              - packages/**/pyproject.toml
+              - plugins/physicalai-studio-plugin/src/**
+              - plugins/physicalai-studio-plugin/tests/**
+              - plugins/physicalai-studio-plugin/pyproject.toml
+              - plugins/robots/**/src/**
+              - plugins/robots/**/tests/**
+              - plugins/robots/**/urdf/**
+              - plugins/robots/**/pyproject.toml
               - .gitattributes
               - pyproject.toml
               - uv.lock
@@ -75,7 +78,7 @@ jobs:
       - name: Run prek
         uses: j178/prek-action@44924fe9ef4a6f88253c4b6b1bf11c689d3ce53d # v3.1.0
         with:
-          prek-version: "v0.5.7"
+          prek-version: "v0.5.10"
           extra-args: --all-files
 
   unit-tests:
@@ -94,7 +97,7 @@ jobs:
       - *set-up-python
 
       - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: "0.8.8"
 
@@ -104,11 +107,12 @@ jobs:
           # The LeRobot plugin is intentionally excluded from the default UV
           # workspace in pyproject.toml so regular `uv sync` does not pull in
           # heavy torch/CUDA dependencies. This test job still runs
-          # `packages/*/tests`, so we install LeRobot + the plugin explicitly.
+          # `plugins/robots/*/tests`, so we install LeRobot + the plugin explicitly.
           # `--no-deps` keeps the workspace's editable studio plugin instead of
-          # replacing it with an older published SDK.
-          uv pip install --python .venv/bin/python lerobot pytest-anyio
-          uv pip install --python .venv/bin/python --no-deps -e packages/physicalai-lerobot-plugin
+          # replacing it with an older published SDK. LeRobot is pinned so a new
+          # release cannot break main between commits; bump it with the plugin.
+          uv pip install --python .venv/bin/python "lerobot==0.7.0" pytest-anyio
+          uv pip install --python .venv/bin/python --no-deps -e plugins/robots/physicalai-lerobot-plugin
 
       # The MuJoCo plugin downloads its robot models from MuJoCo Menagerie. The
       # plugin pins the mujoco-menagerie version, which fixes every model file,
@@ -117,7 +121,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/menagerie-cache
-          key: menagerie-${{ runner.os }}-${{ hashFiles('packages/physicalai-mujoco-plugin/pyproject.toml', 'packages/physicalai-mujoco-plugin/src/physicalai_mujoco_plugin/profiles/*.py') }}
+          key: menagerie-${{ runner.os }}-${{ hashFiles('plugins/robots/physicalai-mujoco-plugin/pyproject.toml', 'plugins/robots/physicalai-mujoco-plugin/src/physicalai_mujoco_plugin/profiles/*.py') }}
           restore-keys: |
             menagerie-${{ runner.os }}-
 
@@ -129,13 +133,13 @@ jobs:
       - name: Run python unit tests
         env:
           MENAGERIE_CACHE_DIR: ${{ runner.temp }}/menagerie-cache
-        run: uv run pytest --import-mode=importlib tests/unit packages/*/tests
+        run: uv run pytest --import-mode=importlib tests/unit plugins/physicalai-studio-plugin/tests plugins/robots/*/tests
 
       # Every supported MuJoCo robot profile in its default scene, and every arm's reach (no rendering), on the cached models.
       - name: Run MuJoCo profile smoke matrix and reachability checks
         env:
           MENAGERIE_CACHE_DIR: ${{ runner.temp }}/menagerie-cache
-        run: uv run pytest --import-mode=importlib -m mujoco_smoke packages/physicalai-mujoco-plugin/tests
+        run: uv run pytest --import-mode=importlib -m mujoco_smoke plugins/robots/physicalai-mujoco-plugin/tests
 
   required-check:
     name: Required Check library
