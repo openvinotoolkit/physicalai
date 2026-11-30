@@ -45,24 +45,43 @@ class BimanualWidowXAI(BimanualRobot[WidowXAI, WidowXAI]):
         return self._left.role
 
     def send_action(self, action: np.ndarray, *, goal_time: float = 0.1) -> None:
-        """Send the first 14 action values to both arms; each refuses them with torque off.
+        """Send the first 14 action values to both arms.
 
         Trossen policy outputs can include trailing values such as predicted
         velocities, which this hardware driver intentionally ignores.
 
         Raises:
+            RuntimeError: If either arm has torque off; neither arm is moved.
             ValueError: If action does not contain both arm joint vectors.
         """
+        if not self.torque_enabled:
+            msg = "Cannot send actions with torque off on an arm; call set_torque(enabled=True) first."
+            raise RuntimeError(msg)
+
         joint_count = len(self.joint_names)
         if action.ndim != 1 or action.shape[0] < joint_count:
             msg = f"Expected at least {joint_count} action dims, got {action.shape}"
             raise ValueError(msg)
         super().send_action(action[:joint_count], goal_time=goal_time)
 
+    @property
+    def torque_enabled(self) -> bool:
+        """Whether both arms have torque on, so that :meth:`send_action` is accepted."""
+        return self._left.torque_enabled and self._right.torque_enabled
+
     def set_torque(self, *, enabled: bool) -> None:
-        """Switch torque on or off on both arms; see :meth:`WidowXAI.set_torque`."""
-        self._left.set_torque(enabled=enabled)
-        self._right.set_torque(enabled=enabled)
+        """Switch torque on or off on both arms; see :meth:`WidowXAI.set_torque`.
+
+        Both arms are switched even if the first one fails; the first error is then re-raised.
+        """
+        errors: list[Exception] = []
+        for arm in (self._left, self._right):
+            try:
+                arm.set_torque(enabled=enabled)
+            except Exception as exc:  # ruff: ignore[blind-except] - re-raised below once both arms were tried
+                errors.append(exc)
+        if errors:
+            raise errors[0]
 
     def set_external_efforts(self, efforts: np.ndarray, gain: float = 1.0) -> None:
         """Apply force feedback to each leader arm.

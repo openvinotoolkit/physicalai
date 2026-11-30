@@ -250,8 +250,6 @@ class WidowXAI(Robot):
     def send_action(self, action: np.ndarray, *, goal_time: float = 0.1) -> None:
         """Send a joint position command; needs torque on (a follower, or a leader after ``set_torque``).
 
-        Goal time is multiplied to prevent jitter and grinding.
-
         Args:
             action: Array of shape ``(N,)`` where N >= 7. Only the first 7
                 elements (joint positions) are used; extra dimensions
@@ -281,7 +279,7 @@ class WidowXAI(Robot):
         present_positions = np.asarray(driver.get_all_positions(), dtype=np.float32)
         safe_action = self._ensure_safe_goal_position(target_radians, present_positions, self.MAX_RELATIVE_TARGET)
 
-        driver.set_all_positions(trossen_arm.VectorDouble(safe_action.tolist()), goal_time * 2, False)
+        driver.set_all_positions(trossen_arm.VectorDouble(safe_action.tolist()), goal_time, False)
 
     def set_torque(self, *, enabled: bool) -> None:
         """Hold the current position under position control, or release into gravity-compensated free motion.
@@ -290,6 +288,8 @@ class WidowXAI(Robot):
         does for teleoperation: it floats where it is put.
         """
         driver = self._require_driver()
+        if not enabled:
+            self._torque_enabled = False  # refuse actions from now on, even if the release below fails
         if enabled:
             present = list(driver.get_all_positions())
             driver.set_all_modes(trossen_arm.Mode.position)
@@ -299,6 +299,11 @@ class WidowXAI(Robot):
             driver.set_all_modes(trossen_arm.Mode.external_effort)
             driver.set_all_external_efforts(trossen_arm.VectorDouble([0.0] * self.NUM_JOINTS), 0.0, False)
         self._torque_enabled = enabled
+
+    @property
+    def torque_enabled(self) -> bool:
+        """Whether torque is on, so that :meth:`send_action` is accepted (a follower, by default)."""
+        return self._torque_enabled
 
     def is_connected(self) -> bool:
         """Return True when the SDK driver is configured."""

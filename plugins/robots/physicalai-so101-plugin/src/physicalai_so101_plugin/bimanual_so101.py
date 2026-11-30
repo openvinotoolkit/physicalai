@@ -52,11 +52,32 @@ class BimanualSO101(BimanualRobot[SO101, SO101]):
         """Shared role of both arms."""
         return self._left.role
 
+    @property
+    def torque_enabled(self) -> bool:
+        """Whether both arms have torque on, so that :meth:`send_action` is accepted."""
+        return self._left.torque_enabled and self._right.torque_enabled
+
     def send_action(self, action: np.ndarray, *, goal_time: float = 0.1) -> None:
-        """Send an exact 12-dimensional action to the two arms; each refuses it with torque off."""
+        """Send an exact 12-dimensional action to the two arms.
+
+        Raises:
+            RuntimeError: If either arm has torque off; neither arm is moved.
+        """
+        if not self.torque_enabled:
+            msg = "Cannot send actions with torque off on an arm; call set_torque(enabled=True) first."
+            raise RuntimeError(msg)
         super().send_action(action, goal_time=goal_time)
 
     def set_torque(self, *, enabled: bool) -> None:
-        """Switch torque on or off on both arms; see :meth:`SO101.set_torque`."""
-        self._left.set_torque(enabled=enabled)
-        self._right.set_torque(enabled=enabled)
+        """Switch torque on or off on both arms; see :meth:`SO101.set_torque`.
+
+        Both arms are switched even if the first one fails; the first error is then re-raised.
+        """
+        errors: list[Exception] = []
+        for arm in (self._left, self._right):
+            try:
+                arm.set_torque(enabled=enabled)
+            except Exception as exc:  # ruff: ignore[blind-except] - re-raised below once both arms were tried
+                errors.append(exc)
+        if errors:
+            raise errors[0]

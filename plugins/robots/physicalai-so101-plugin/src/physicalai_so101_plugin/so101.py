@@ -194,6 +194,10 @@ class SO101(Robot):
         # Last torque value written on this connection. ``None`` means unknown,
         # which forces the next ``send_action`` to re-enable torque.
         self._torque_enabled: bool | None = None
+        # Torque state requested through ``set_torque``; ``None`` means the role
+        # default (on for a follower, off for a leader). ``send_action`` refuses
+        # actions while it is off, whatever was last written to the servos.
+        self._torque_requested: bool | None = None
 
         # Torque ON/OFF behavior on disconnect (default: True for follower, False for leader)
         self._torque_on_disconnect: bool = role == "follower"
@@ -380,6 +384,7 @@ class SO101(Robot):
             return  # already connected
 
         self._torque_enabled = None
+        self._torque_requested = None
 
         # Open port ---------------------------------------------------------
         port_handler = PortHandler(self.port)
@@ -484,8 +489,9 @@ class SO101(Robot):
     def disconnect(self) -> None:
         """Disconnect from the robot, leaving it in a safe state.
 
-        * **Follower**: torque remains enabled (arm holds position).
-        * **Leader**: torque stays disabled.
+        * With :attr:`torque_on_disconnect` (follower default): the arm holds its position.
+        * Otherwise torque is switched off, unless it is known to be off already:
+          a leader driven through ``set_torque`` is left free again, and a follower drops.
 
         Idempotent: calling ``disconnect()`` when not connected is a no-op.
         """
@@ -496,8 +502,9 @@ class SO101(Robot):
         try:
             if self._torque_on_disconnect:
                 self._hold_position()
-            elif self._torque_enabled:
-                self._set_torque(enabled=False)  # a leader driven by software is left free again
+            elif self._torque_enabled is not False:
+                # Release torque that is on, or whose state is unknown after a failed write.
+                self._set_torque(enabled=False)
         except (OSError, RuntimeError):
             logger.exception(
                 "Failed to hold position while disconnecting SO-101; proceeding to close port.",
@@ -505,6 +512,7 @@ class SO101(Robot):
         finally:
             self._connection = None
             self._torque_enabled = None
+            self._torque_requested = None
             try:
                 conn.port_handler.closePort()
             except (OSError, RuntimeError):
@@ -561,12 +569,13 @@ class SO101(Robot):
                 SO101 currently ignores this value.
 
         Raises:
-            RuntimeError: On a leader whose torque is off, until ``set_torque(enabled=True)``.
+            RuntimeError: If torque is off (a leader by default, or after ``set_torque(enabled=False)``),
+                until ``set_torque(enabled=True)``.
             ValueError: If the action shape does not match ``(6,)``.
         """
         _ = goal_time
-        if self.role == "leader" and self._torque_enabled is not True:
-            msg = "Cannot send actions to a leader with torque off; call set_torque(enabled=True) first."
+        if not self.torque_enabled:
+            msg = "Cannot send actions with torque off; call set_torque(enabled=True) first."
             raise RuntimeError(msg)
 
         expected_shape = (self.NUM_JOINTS,)
@@ -760,15 +769,36 @@ class SO101(Robot):
             failed = True
         self._torque_enabled = None if failed else enabled
 
+    @property
+    def torque_enabled(self) -> bool:
+        """Whether torque is requested on, so that :meth:`send_action` is accepted.
+
+        On by default for a follower and off for a leader, until :meth:`set_torque`.
+        """
+        if self._torque_requested is None:
+            return self.role == "follower"
+        return self._torque_requested
+
     def set_torque(self, *, enabled: bool) -> None:
         """Enable torque holding the current position, or disable it on all servos.
 
-        Works in either role: a leader with torque on accepts :meth:`send_action`.
+        Works in either role: a leader with torque on accepts :meth:`send_action`,
+        and a follower with torque off refuses it.
+
+        Raises:
+            ConnectionError: If the torque write did not reach every servo.
         """
         if enabled:
             self._hold_position()
         else:
+            # Refuse actions from now on, even if the release below fails.
+            self._torque_requested = False
             self._set_torque(enabled=False)
+        if self._torque_enabled is not enabled:
+            state = "on" if enabled else "off"
+            msg = f"Failed to switch SO-101 torque {state} on {self.port}."
+            raise ConnectionError(msg)
+        self._torque_requested = enabled
 
     def _hold_position(self) -> None:
         """Command all servos to hold their current position.

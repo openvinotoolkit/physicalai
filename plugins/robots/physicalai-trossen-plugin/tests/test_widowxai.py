@@ -278,6 +278,15 @@ class TestWidowXAIAction:
         robot.send_action(np.zeros(7, dtype=np.float32))  # type: ignore[union-attr]
         assert driver.set_all_positions.call_count == 2
 
+    def test_send_action_passes_goal_time_through(self, mock_trossen_arm: MagicMock) -> None:
+        """The caller's goal_time reaches the driver unchanged."""
+        driver = mock_trossen_arm.TrossenArmDriver.return_value
+        robot = _create_robot(mock_trossen_arm, role="follower")
+        driver.get_all_positions.return_value = [0.0] * 7
+
+        robot.send_action(np.zeros(7, dtype=np.float32), goal_time=0.25)  # type: ignore[union-attr]
+        assert driver.set_all_positions.call_args.args[1] == 0.25
+
     def test_torque_off_releases_into_zero_external_effort(self, mock_trossen_arm: MagicMock) -> None:
         """set_torque(enabled=False) floats the arm and refuses further actions."""
         driver = mock_trossen_arm.TrossenArmDriver.return_value
