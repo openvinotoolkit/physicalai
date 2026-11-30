@@ -90,14 +90,15 @@ class AsyncExecution(Execution):
         it into this run's queue.
 
         Raises:
-            ExecutionModeError: If the model was exported with real-time chunking
-                (RTC). Raised before any worker starts.
             RuntimeError: If the previous worker is still inside the model after
                 a short grace period. Running anyway would put two threads
                 through one ``InferenceModel``, which is not synchronised.
+            ExecutionModeError: If the model was exported with real-time chunking
+                (RTC). Checked after the previous worker is gone, before a new
+                one starts.
         """  # noqa: DOC502 — raised by the delegated _await_previous_worker(), but callers see it here.
-        check_export_mode(model, type(self).__name__, rtc=False)
         self._await_previous_worker()
+        check_export_mode(model, type(self).__name__, rtc=False)
 
         self._model = model
         self._queue = cast("ChunkedActionQueue", action_queue)

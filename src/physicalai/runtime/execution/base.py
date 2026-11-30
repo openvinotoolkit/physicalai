@@ -20,11 +20,6 @@ logger = logging.getLogger(__name__)
 
 NOT_STARTED = "start() must be called before this method"
 
-_UNKNOWN = (
-    "Cannot tell whether this model was exported with real-time chunking (RTC): it does not report its graph"
-    " inputs (a remote model, or an adapter that does not name them)."
-)
-
 
 class WorkerDiedError(RuntimeError):
     """Raised when the inference worker thread dies unexpectedly."""
@@ -43,10 +38,10 @@ def check_export_mode(model: object, execution: str, *, rtc: bool) -> None:
     """Refuse a model whose export does not match the execution mode, or warn when that is unknown.
 
     The graph decides, through ``InferenceModel.rtc_inputs``: an export whose
-    graph takes any RTC input is an RTC export. The manifest is not used, as it
-    can list RTC inputs the graph does not take. A model that cannot tell (a
-    remote model, or an adapter that does not name its inputs) gets a warning
-    and starts.
+    graph takes any RTC input, under any of its names, is an RTC export. The
+    manifest is not used, as it can list RTC inputs the graph does not take. A
+    model that cannot tell (a remote model, or an adapter that does not name its
+    inputs) gets a warning and starts.
 
     Args:
         model: The model passed to ``start()``.
@@ -61,12 +56,17 @@ def check_export_mode(model: object, execution: str, *, rtc: bool) -> None:
     if not isinstance(rtc_inputs, tuple):
         if rtc:
             logger.warning(
-                "%s If it was exported without RTC, RTCExecution drops the RTC inputs and runs every chunk unguided.",
-                _UNKNOWN,
+                "Could not verify that this model was exported with real-time chunking (RTC): it does not report its"
+                " graph inputs (a remote model, or an adapter that does not name them). RTCExecution sends the RTC"
+                " inputs; a model exported without RTC may ignore them and run unguided, or reject them."
             )
         else:
             logger.warning(
-                "%s If it was, %s fails at the first inference; run it with RTCExecution.", _UNKNOWN, execution
+                "Could not verify that this model was exported without real-time chunking (RTC): it does not report"
+                " its graph inputs (a remote model, or an adapter that does not name them). %s does not send the RTC"
+                " inputs, so an RTC export runs only if the caller or a hook supplies them. Run an RTC export with"
+                " RTCExecution.",
+                execution,
             )
         return
     if rtc and not rtc_inputs:

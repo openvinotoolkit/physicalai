@@ -79,6 +79,7 @@ class OpenVINOAdapter(RuntimeAdapter):
         self.compiled_model: openvino.CompiledModel | None = None
         self._input_names: list[str] = []
         self._input_dtypes: dict[str, np.dtype] = {}
+        self._input_aliases: dict[str, tuple[str, ...]] = {}
         self._output_names: list[str] = []
 
     def load(self, model_path: Path) -> None:
@@ -140,6 +141,12 @@ class OpenVINOAdapter(RuntimeAdapter):
         # It's important to use the original model here, since compilation step adds extra auto-generated names
         self._input_names = [input_node.any_name for input_node in model.inputs]
         self._output_names = [output_node.any_name for output_node in self.compiled_model.outputs]
+        # A tensor can have several names; any_name is one of them. Keep the others so inputs may use any.
+        self._input_aliases = {}
+        for input_node in model.inputs:
+            names = input_node.get_names()
+            if isinstance(names, (set, frozenset, list, tuple)) and len(names) > 1:
+                self._input_aliases[input_node.any_name] = tuple(sorted(set(names) - {input_node.any_name}))
         # Only element types NumPy holds natively: OpenVINO reports BF16 as float16 storage, for example.
         self._input_dtypes = {
             input_node.any_name: np.dtype(_NATIVE_ELEMENT_TYPES[input_node.get_element_type().get_type_name()])
@@ -196,6 +203,15 @@ class OpenVINOAdapter(RuntimeAdapter):
             Mapping from input name to NumPy dtype, for inputs with a static type.
         """
         return self._input_dtypes
+
+    @property
+    def input_aliases(self) -> dict[str, tuple[str, ...]]:
+        """Get the other tensor names of each model input that has several.
+
+        Returns:
+            Mapping from input name to its other names.
+        """
+        return self._input_aliases
 
     @property
     def output_names(self) -> list[str]:

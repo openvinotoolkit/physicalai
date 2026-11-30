@@ -59,16 +59,16 @@ Use this mode for exports that expect real-time chunking inputs (`prev_chunk_lef
 
 An export made with real-time chunking (RTC) runs only under `RTCExecution`. An export without RTC runs only under `SyncExecution` or `AsyncExecution`. To run a policy both ways, export it twice: once with RTC and once without.
 
-The graph decides which kind an export is: if `InferenceModel.rtc_inputs` lists any RTC input, it is an RTC export. The manifest is not consulted, because it can list RTC inputs that the graph does not take.
+The graph decides which kind an export is: if `InferenceModel.rtc_inputs` lists any RTC input, it is an RTC export. Every name of a graph input counts, so an OpenVINO tensor named both `w` and `max_guidance_weight` takes `max_guidance_weight`. The manifest is not consulted, because it can list RTC inputs that the graph does not take.
 
 Each mode checks this in `start()`, before any worker thread starts or any inference runs, and raises `ExecutionModeError` (a `ValueError`) on a mismatch:
 
 - An RTC export under `SyncExecution` or `AsyncExecution`: `This model was exported with real-time chunking (RTC), so SyncExecution cannot run it: its graph takes the RTC inputs (prev_chunk_left_over, inference_delay, max_guidance_weight, execution_horizon). Run it with RTCExecution, or export it without RTC to use SyncExecution or AsyncExecution.`
 - An export without RTC inputs under `RTCExecution`: `This model was exported without real-time chunking (RTC), so RTCExecution cannot run it: its graph takes none of the RTC inputs (...). Export it with RTC enabled, or run it with SyncExecution or AsyncExecution.`
 
-`PolicySource.connect()` closes the model when `start()` refuses it.
+A refused `PolicySource.connect()` leaves the model open, so the same model can run with the mode it was exported for. `AsyncExecution` and `RTCExecution` first wait for a worker of a previous run to leave the model, and refuse the restart while it is still inside, before they check the new model.
 
-When a model does not report its graph inputs, as with `RemoteInferenceModel` or an adapter that does not name them, every mode logs a warning that it cannot tell, and starts. `RTCExecution` also warns, and starts, for a graph that takes only some of the RTC inputs; it drops the others.
+When a model does not report its graph inputs, as with `RemoteInferenceModel` or an adapter that does not name them, every mode logs a warning that it could not verify the export, and starts. `RTCExecution` also warns, and starts, for a graph that takes only some of the RTC inputs; it drops the others.
 
 Calling an RTC export directly without the RTC inputs, for example `model(observation)`, raises `KeyError` for the missing input, with the same advice.
 

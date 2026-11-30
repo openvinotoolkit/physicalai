@@ -101,6 +101,30 @@ def _as_graph_input(name: str, value: Any, dtype: np.dtype | None, *, declares_d
     return value
 
 
+def _input_aliases(adapter: object) -> dict[str, tuple[str, ...]]:
+    """Get the adapter's other names for each named input.
+
+    Returns:
+        Mapping from input name to its other names; empty when the adapter reports none.
+    """
+    aliases = getattr(adapter, "input_aliases", None)
+    return aliases if isinstance(aliases, dict) else {}
+
+
+def _missing_input(names: tuple[str, ...], available: list[str]) -> str:
+    """Say which graph input, known by ``names``, the inputs lack.
+
+    Returns:
+        The message: the input, its other names, and how to run an RTC export.
+    """
+    msg = f"Expected input '{names[0]}' not found in inputs.\nAvailable keys: {available}"
+    if len(names) > 1:
+        msg += f"\nIt is also named {', '.join(repr(name) for name in names[1:])}."
+    if any(name in RTC_INPUTS for name in names):
+        msg += f"\n{_RTC_EXPORT_HINT}"
+    return msg
+
+
 def _with_keys_in_order(mapping: dict[str, Any], keys: list[str]) -> dict[str, Any]:
     """Return a copy of *mapping* whose *keys* appear in the given order.
 
@@ -266,13 +290,17 @@ class InferenceModel:
         An export that takes any of them was exported with real-time chunking
         (RTC) and runs only under ``RTCExecution``; one that takes none runs
         only under ``SyncExecution`` or ``AsyncExecution``. Each refuses the
-        other kind in ``start()``. Unknown when the adapter does not name its
+        other kind in ``start()``. Every name of a graph input counts, so an
+        input whose tensor is named both ``w`` and ``max_guidance_weight`` takes
+        ``max_guidance_weight``. Unknown when the adapter does not name its
         inputs or there is no local adapter (a remote model).
         """
         graph_inputs = getattr(getattr(self, "adapter", None), "input_names", None)
         if not graph_inputs:
             return None
-        return tuple(name for name in RTC_INPUTS if name in graph_inputs)
+        aliases = _input_aliases(self.adapter)
+        names = {alias for name in graph_inputs for alias in (name, *aliases.get(name, ()))}
+        return tuple(name for name in RTC_INPUTS if name in names)
 
     @property
     def chunk_size(self) -> int:
@@ -563,6 +591,7 @@ class InferenceModel:
         if expected:
             declared = getattr(self.adapter, "input_dtypes", None)
             dtypes: dict[str, np.dtype] = declared if isinstance(declared, dict) else {}
+            aliases = _input_aliases(self.adapter)
             flat_inputs: dict[str, np.ndarray] = {}
             for key, value in inputs.items():
                 if isinstance(value, dict):
@@ -583,16 +612,16 @@ class InferenceModel:
 
             filtered: dict[str, np.ndarray] = {}
             for k in expected:
-                if k in flat_inputs:
-                    value = flat_inputs[k]
-                    if k in RTC_INPUTS:
-                        value = _as_graph_input(k, value, dtypes.get(k), declares_dtypes=bool(dtypes))
+                # One feed per graph input, under its first name, from whichever of its names the inputs use.
+                names = (k, *aliases.get(k, ()))
+                key = next((name for name in names if name in flat_inputs), None)
+                if key is not None:
+                    value = flat_inputs[key]
+                    if any(name in RTC_INPUTS for name in names):
+                        value = _as_graph_input(key, value, dtypes.get(k), declares_dtypes=bool(dtypes))
                     filtered[k] = value
                 else:
-                    msg = f"Expected input '{k}' not found in inputs.\nAvailable keys: {list(flat_inputs.keys())}"
-                    if k in RTC_INPUTS:
-                        msg += f"\n{_RTC_EXPORT_HINT}"
-                    raise KeyError(msg)
+                    raise KeyError(_missing_input(names, list(flat_inputs.keys())))
 
             return filtered
         return inputs
