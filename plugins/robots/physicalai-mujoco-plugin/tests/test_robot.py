@@ -693,7 +693,7 @@ class TestStatus:
         assert status["connected"] is False
         assert status["scene"] == "single_pick_place"
         assert status["profile"] == "so101"
-        assert set(status["scenes"]) == {"single_pick_place", "yahtzee", "conveyor_sort", "bucket_sort", "openarm_cell", "floor_flat"}
+        assert set(status["scenes"]) == {"single_pick_place", "multiple_pick_place", "yahtzee", "conveyor_sort", "bucket_sort", "openarm_cell", "floor_flat"}
         assert "floor_flat" not in status["compatible_scenes"]
         assert "openarm_cell" not in status["compatible_scenes"]
         assert status["objects"] == []
@@ -710,7 +710,9 @@ class TestStatus:
             },
         ]
         tabletop = ["conveyor_sort", "single_pick_place", "yahtzee"]
-        assert status["compatible_scenes"] == ["bucket_sort", *tabletop]
+        assert status["compatible_scenes"] == [
+            "bucket_sort", "conveyor_sort", "multiple_pick_place", "single_pick_place", "yahtzee"
+        ]
         assert MuJoCoRobot(scene="conveyor_sort", bimanual=True)._http_status()["compatible_scenes"] == tabletop  # noqa: SLF001
 
     def test_status_after_connect(self, robot) -> None:

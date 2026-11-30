@@ -204,7 +204,7 @@ The same controls are available over HTTP (see [REST control API](#rest-control-
 
 #### Record the conveyor or bucket_sort autopilot automatically
 
-In `conveyor_sort` and `bucket_sort`, Physical AI Studio can record what the scripted demonstrator does, with no one teleoperating and no one pressing **Start episode**. Start the simulation from Studio, open the dataset's recording page and use the **Automatic recording** panel. Studio drives the episodes over the simulation's autopilot protocol (see [Autopilot episodes](#autopilot-episodes-autopilotv1)):
+In `conveyor_sort`, `bucket_sort` and `multiple_pick_place`, Physical AI Studio can record what the scripted demonstrator does, with no one teleoperating and no one pressing **Start episode**. Start the simulation from Studio, open the dataset's recording page and use the **Automatic recording** panel. Studio drives the episodes over the simulation's autopilot protocol (see [Autopilot episodes](#autopilot-episodes-autopilotv1)):
 
 - For each episode the simulation lays the scene out (a cleared belt; a reset bucket_sort layout, optionally with a stuck start) with the belt feed held, and reports the episode ready with its instruction. Studio starts recording with that instruction as the task and begins the episode. From then on the demonstrator leads Studio's follower as a virtual leader: it only publishes targets on `GET /leader`, and Studio writes them to the arm. The recorded actions are the demonstrator's commands, so a grasp records the gripper closing past the object, which is what makes a position-controlled gripper squeeze.
 - The simulation decides how each episode ended. A conveyor episode succeeds with no wrong or missed item; a bucket_sort episode once the object has stayed in its bucket for 1 s of simulated time (a success after a retry reports `clean` false). An episode that runs too long (300 s of simulated time on the conveyor, 120 s in bucket_sort) is `stalled`. Studio keeps the successes.
@@ -590,6 +590,7 @@ The plugin ships with built-in scenes that provide different environments for th
 | Scene ID                      | Description                              | Free objects | Target      | Arms |
 | ----------------------------- | ---------------------------------------- | ------------ | ----------- | ---- |
 | `single_pick_place` (default) | One block and a target disc              | 1 cube       | target disc | 1, 2 |
+| `multiple_pick_place`         | Match a red or green cube to its circle  | 1 cube       | 2 circles   | 1    |
 | `yahtzee`                     | Six dice and a cup                       | 6 dice       | cup         | 1, 2 |
 | `conveyor_sort`               | Sort items off a moving belt into bins   | 24-item pool | 4 bins      | 1, 2 |
 | `bucket_sort` (arms)          | Put the named object in the named bucket | 3 objects    | 3 buckets   | 1, 2 |
@@ -600,6 +601,38 @@ Start with a specific scene:
 ```bash
 physicalai-mujoco start --scene yahtzee
 ```
+
+### Multiple Pick & Place
+
+`multiple_pick_place` runs with one SO-101:
+
+```bash
+physicalai-mujoco start --profile so101 --scene multiple_pick_place
+```
+
+Each reset places one **3 cm cube**, randomly red or green, at a random position and heading in
+front of the arm. A red circle and a green circle, both 9 cm across, remain present throughout
+every episode. Their left/right assignments swap randomly at reset, so the task is colour matching,
+not choosing a fixed side. A fixed `--seed` repeats the cube colour, pose and circle assignments.
+
+The instruction is **“Place the red cube on the red circle.”** or its green counterpart. Success
+requires the whole cube to rest inside the matching circle at floor height, moving slowly and no
+longer touching the robot. The wrong circle never counts. `/health` reports `episode.color`,
+`episode.instruction.text`, `episode.on_target` and `episode.success`. The viewer's **Auto-reset**
+and **Success dwell** controls start the next randomized episode after a successful placement.
+
+The **Autopilot** control supports **Drive the arm** and **Virtual leader (manual teleop)**. Its
+SO-101 demonstrator grasps, lifts, carries, releases and retreats using contacts and gravity;
+it never attaches or teleports the cube during an attempt. A failed attempt reports its reason
+and requests a fresh layout; an arm that does not follow the leader reports `stalled`.
+
+For unattended data collection, select **Multiple Pick & Place** when starting the SO-101
+simulation in Studio, then use the recording page's **Automatic recording** panel. The existing
+`/autopilot/v1` protocol prepares one randomized layout, publishes its colour-specific instruction,
+and waits for Studio to begin recording before moving. Studio follows the virtual leader's
+normalized joint targets, including the gripper's squeezing command. An episode succeeds after
+the demonstrator finishes and the cube stays correctly placed for 1 s; it times out after 60 s
+of simulated time. This scene takes no per-episode options and supports one arm only.
 
 ### Conveyor sort
 

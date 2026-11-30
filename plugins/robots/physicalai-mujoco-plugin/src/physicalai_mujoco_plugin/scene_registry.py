@@ -37,6 +37,8 @@ from physicalai_mujoco_plugin.compose import (
     robot_layout,
 )
 from physicalai_mujoco_plugin.conveyor import park_items, pool_item_names
+from physicalai_mujoco_plugin.multiple_pick_place import HOME as MULTIPLE_PICK_PLACE_HOME
+from physicalai_mujoco_plugin.multiple_pick_place import MultiplePickPlaceTask
 from physicalai_mujoco_plugin.profiles import SO101_PROFILE
 from physicalai_mujoco_plugin.spawn import (
     ARM_CLEARANCE,
@@ -707,6 +709,17 @@ _SCENES: dict[str, SceneConfig] = {
             "kinova_gen3",
         ),
     ),
+    "multiple_pick_place": SceneConfig(
+        scene_id="multiple_pick_place",
+        display_name="Multiple Pick & Place",
+        description="Match a randomized red or green cube to its circle; both circles are always present",
+        scene_xml_relpath="scenes/multiple_pick_place/scene.xml",
+        free_joints=("block1:joint",),
+        target_bodies=("target_red", "target_green"),
+        arm_counts=(1,),
+        home_qpos=MULTIPLE_PICK_PLACE_HOME,
+        front_view=FrontView(distance=0.75, aim=(0.24, 0.0, 0.04)),
+    ),
     "yahtzee": SceneConfig(
         scene_id="yahtzee",
         display_name="Yahtzee",
@@ -831,6 +844,9 @@ _FREEJOINT_SPAWN_SCENES = ("single_pick_place", "openarm_cell")
 """Scenes whose reset respawns their free objects in the spawn arc laid out for the robot."""
 
 _RESET_FUNCTIONS: dict[str, Callable[[SceneConfig, RobotProfile, int, tuple[int, ...]], ResetFn]] = {
+    "multiple_pick_place": lambda scene, profile, arms, _roots: MultiplePickPlaceTask(
+        place_home=lambda model, data: _set_arm_pose(model, data, scene.home_pose(arms, profile))
+    ),
     "yahtzee": lambda _scene, _profile, _arms, roots: _yahtzee_reset(roots),
     "conveyor_sort": lambda scene, profile, arms, _roots: _conveyor_sort_reset(scene.home_pose(arms, profile)),
     "bucket_sort": lambda scene, profile, arms, roots: _bucket_sort_reset(
