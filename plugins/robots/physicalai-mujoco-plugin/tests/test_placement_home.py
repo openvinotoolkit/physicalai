@@ -11,7 +11,6 @@ import numpy as np
 import pytest
 from physicalai_studio_plugin.autopilot import EpisodeRequest
 
-from physicalai_mujoco_plugin.conveyor_automation import SUCCESS_HOLD_S
 from physicalai_mujoco_plugin.conveyor_demo import ARM_JOINTS
 from physicalai_mujoco_plugin.profiles import SO101_PROFILE
 from physicalai_mujoco_plugin.robot import MuJoCoRobot
@@ -37,7 +36,7 @@ def test_return_home_then_wait_before_reset_or_recording_end(scene_id: str, mode
         addresses = np.array([int(model.jnt_qposadr[model.joint(name).id]) for name in ARM_JOINTS])
         helper = robot._episode_auto_reset
         assert helper.dwell_s == 5.0
-        helper.set_dwell(0.5)
+        helper.set_dwell(2.0 if mode == "studio" else 0.5)
         book = robot._automation.book
         record = book.create(EpisodeRequest()) if mode == "studio" else None
         if record is None:
@@ -63,7 +62,8 @@ def test_return_home_then_wait_before_reset_or_recording_end(scene_id: str, mode
                 if episode.phase == "ended":
                     assert episode.outcome == "success", episode
                     assert returned_at is not None
-                    assert before - returned_at >= max(SUCCESS_HOLD_S, helper.dwell_s) - 0.04
+                    held = before - returned_at
+                    assert held < 0.5  # the recording ends as soon as the arm is home, not after a dwell
                     np.testing.assert_allclose(data.qpos[addresses], home, atol=0.02)
                     assert task.reset_count == generation
                     break

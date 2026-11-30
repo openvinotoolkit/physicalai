@@ -58,11 +58,9 @@ STUCK_REST_SPEED = 0.005
 STUCK_REST_TIMEOUT_S = 3.0
 PREPARE_TIMEOUT_S = 15.0
 """Wall seconds a scene reset, or the move to a stuck pose once planned, may take while preparing an episode."""
-SUCCESS_HOLD_S = 1.0
-"""Minimum simulated seconds a placement success holds at home before recording ends.
-The scene's configured success dwell takes precedence when it is longer (five seconds by default)."""
 SUCCESS_HOLD_TIMEOUT_S = 4.0
-"""Extra simulated seconds beyond the home hold to settle the object; then it is a failure."""
+"""Simulated seconds the object may take to settle at its destination once the demonstrator is home;
+then the episode is a failure."""
 EPISODE_LIMIT_S = {"conveyor": 300.0, "bucket_sort": 120.0, "multiple_pick_place": 60.0}
 """Simulated seconds an episode may run; then it ends as ``stalled``."""
 
@@ -113,7 +111,6 @@ class _Applied:
     base_count: int = 0
     """The conveyor's episode count at ``begin``."""
     success_at: float | None = None
-    placed_since: float | None = None
 
 
 class ConveyorAutomation:
@@ -565,7 +562,7 @@ class ConveyorAutomation:
             applied.base_count = int(conveyor.status()["episode_count"])  # pyrefly: ignore [bad-argument-type]
         applied.stage = "running"
         applied.started_at = float(data.time)  # type: ignore[attr-defined]
-        applied.success_at = applied.placed_since = None
+        applied.success_at = None
 
     def _evaluate(
         self, model: object, data: object, episode: _Applied
@@ -600,7 +597,7 @@ class ConveyorAutomation:
     def _bucket_outcome(
         self, model: object, data: object, episode: _Applied, now: float
     ) -> tuple[Outcome, bool | None, str | None] | None:
-        """Read the placement demonstrator's outcome; success counts once the object stays at its destination.
+        """Read the placement demonstrator's outcome; success counts as soon as it is home at its destination.
 
         Returns:
             The outcome, whether it was clean, and why; ``None`` while the episode goes on.
@@ -616,18 +613,11 @@ class ConveyorAutomation:
         if outcome != "success":
             return None
         task = self._pick_place_task or self._bucket_task
-        placed = task is not None and task.evaluate(model, data).success
+        if task is not None and task.evaluate(model, data).success:
+            return "success", clean, None if clean is not False else "Succeeded after a retry."
         if episode.success_at is None:
             episode.success_at = now
-        if not placed:
-            episode.placed_since = None
-        elif episode.placed_since is None:
-            episode.placed_since = now
-        helper = self._pick_place_episode or self._bucket_episode
-        hold_s = max(SUCCESS_HOLD_S, helper.dwell_s) if helper is not None else SUCCESS_HOLD_S
-        if episode.placed_since is not None and now - episode.placed_since >= hold_s:
-            return "success", clean, None if clean is not False else "Succeeded after a retry."
-        if now - episode.success_at > hold_s + SUCCESS_HOLD_TIMEOUT_S:
+        if now - episode.success_at > SUCCESS_HOLD_TIMEOUT_S:
             destination = "on its matching circle" if self._pick_place_task is not None else "in its bucket"
             return "failure", clean, f"The object did not stay {destination}."
         return None
