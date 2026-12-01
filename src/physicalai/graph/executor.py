@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Self
 
 from physicalai.graph.compiler import NANOSECONDS_PER_SECOND
 
-from .trace import Trace
+from .trace import RunTrace
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from physicalai.graph.compiler import ExecutionPlan, NodePlan
     from physicalai.graph.types import PortAddress
 
-    from .trace import TraceLane
+    from .trace import ThreadTrace
 
 
 @dataclass
@@ -73,7 +73,7 @@ class _RunWindow:
     start: int
     end: int
     mailboxes: Mapping[PortAddress, _Mailbox]
-    trace: Trace | None = None
+    trace: RunTrace | None = None
     cancelled: Event = field(default_factory=Event)
 
 
@@ -105,7 +105,7 @@ class GraphExecutor:
         self._cleanup: ExitStack | None = None
         self._owner: Thread | None = None
         self._running = False
-        self._trace: Trace | None = None
+        self._trace: RunTrace | None = None
         self.stats: dict[str, NodeStats] = {}
 
     def __enter__(self) -> Self:
@@ -265,7 +265,7 @@ class GraphExecutor:
         self.stats = {}
         mailboxes = {edge.destination.address: _Mailbox() for edge in self._plan.cross_thread_edges}
         start = monotonic_ns()
-        self._trace = Trace(start) if trace else None
+        self._trace = RunTrace(start) if trace else None
         window = _RunWindow(start, start + round(duration_ns), mailboxes, trace=self._trace)
         self._running = True
         try:
@@ -329,7 +329,7 @@ class GraphExecutor:
         if not entries:
             return stats
 
-        lane = window.trace.add_lane(thread_name) if window.trace is not None else None
+        thread_trace = window.trace.register_thread(thread_name) if window.trace is not None else None
         inputs: dict[str, dict[str, object]] = {entry.node.name: {} for entry in entries}
         next_due = dict.fromkeys(inputs, window.start)
         end = window.end
@@ -349,7 +349,7 @@ class GraphExecutor:
                 if now < scheduled:
                     continue
 
-                next_deadline = self._run_tick(entry, scheduled, window, inputs, stats[name], lane)
+                next_deadline = self._run_tick(entry, scheduled, window, inputs, stats[name], thread_trace)
                 if next_deadline is None:
                     break
                 next_due[name] = next_deadline
@@ -361,8 +361,8 @@ class GraphExecutor:
             if scheduled < end:
                 missed = (end - 1 - scheduled) // entry.period_ns + 1
                 stats[name].missed_periods += missed
-                if lane is not None:
-                    lane.missed(name, scheduled, missed)
+                if thread_trace is not None:
+                    thread_trace.record_missed_ticks(name, scheduled, missed)
         return stats
 
     def _run_tick(
@@ -372,7 +372,7 @@ class GraphExecutor:
         window: _RunWindow,
         inputs: dict[str, dict[str, object]],
         stats: NodeStats,
-        lane: TraceLane | None,
+        thread_trace: ThreadTrace | None,
     ) -> int | None:
         """Attempt one tick for a due node.
 
@@ -386,8 +386,8 @@ class GraphExecutor:
                 mailbox.read_into(values, destination.name)
         if not all(edge.destination.name in values for edge in entry.incoming):
             stats.missing_input_skips += 1
-            if lane is not None:
-                lane.missing_input(entry.node.name, scheduled, monotonic_ns())
+            if thread_trace is not None:
+                thread_trace.record_missing_input(entry.node.name, scheduled, monotonic_ns())
         else:
             started = monotonic_ns()
             if started >= window.end or window.cancelled.is_set():
@@ -396,8 +396,8 @@ class GraphExecutor:
             stats.max_start_lateness_ns = max(stats.max_start_lateness_ns, started - scheduled)
             outputs = entry.node.step(**values)
             step_finished = monotonic_ns()
-            if lane is not None:
-                lane.step(entry.node.name, scheduled, started, step_finished)
+            if thread_trace is not None:
+                thread_trace.record_step(entry.node.name, scheduled, started, step_finished)
             stats.steps += 1
             if step_finished - started > entry.period_ns:
                 stats.overruns += 1
@@ -407,8 +407,8 @@ class GraphExecutor:
         finished = min(monotonic_ns(), window.end - 1)
         missed = (finished - scheduled) // entry.period_ns
         stats.missed_periods += missed
-        if lane is not None and missed:
-            lane.missed(entry.node.name, scheduled + entry.period_ns, missed)
+        if thread_trace is not None and missed:
+            thread_trace.record_missed_ticks(entry.node.name, scheduled + entry.period_ns, missed)
         return scheduled + (missed + 1) * entry.period_ns
 
     @staticmethod

@@ -6,119 +6,93 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from os import getpid
 from threading import Lock, get_native_id
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
-_MAX_EVENTS_PER_LANE = 50_000
+_MAX_EVENTS_PER_THREAD = 50_000
 _NS_PER_US = 1_000
 
 
-class TraceLane:
-    """A trace buffer written only by its schedule thread."""
+@dataclass(frozen=True, slots=True)
+class _Step:
+    node: str
+    timestamp_ns: int
+    scheduled_ns: int
+    finished_ns: int
 
-    def __init__(self, name: str, origin_ns: int) -> None:
-        """Record events against the run's common clock origin."""
-        self._pid = getpid()
-        self._tid = get_native_id()
-        self._name = name
-        self._origin = origin_ns
-        self._events: list[dict[str, object]] = []
-        self._dropped = 0
 
-    def _us(self, timestamp_ns: int) -> float:
-        return (timestamp_ns - self._origin) / _NS_PER_US
+@dataclass(frozen=True, slots=True)
+class _MissingInput:
+    node: str
+    timestamp_ns: int
+    scheduled_ns: int
 
-    def _record(
-        self,
-        name: str,
-        category: str,
-        at_ns: int,
-        args: dict[str, object],
-        *,
-        duration_ns: int | None = None,
-    ) -> None:
-        if len(self._events) >= _MAX_EVENTS_PER_LANE:
-            self._dropped += 1
-            return
-        event: dict[str, object] = {
-            "name": name,
-            "cat": category,
-            "pid": self._pid,
-            "tid": self._tid,
-            "ts": self._us(at_ns),
-            "args": args,
-        }
-        if duration_ns is None:
-            event.update(ph="i", s="t")
+
+@dataclass(frozen=True, slots=True)
+class _MissedTicks:
+    node: str
+    timestamp_ns: int
+    count: int
+
+
+_Event = _Step | _MissingInput | _MissedTicks
+
+
+class ThreadTrace:
+    """A bounded buffer of scheduler events written by one thread."""
+
+    def __init__(self, name: str) -> None:
+        """Start recording on the current thread."""
+        self.name = name
+        self.thread_id = get_native_id()
+        self.events: list[_Event] = []
+        self.dropped_events = 0
+
+    def _record(self, event: _Event) -> None:
+        if len(self.events) >= _MAX_EVENTS_PER_THREAD:
+            self.dropped_events += 1
         else:
-            event.update(ph="X", dur=duration_ns / _NS_PER_US)
-        self._events.append(event)
+            self.events.append(event)
 
-    def step(self, node: str, scheduled_ns: int, started_ns: int, finished_ns: int) -> None:
+    def record_step(self, node: str, scheduled_ns: int, started_ns: int, finished_ns: int) -> None:
         """Record the time spent inside a completed step."""
-        self._record(
-            node,
-            "graph.step",
-            started_ns,
-            {"scheduled_us": self._us(scheduled_ns), "lateness_us": (started_ns - scheduled_ns) / _NS_PER_US},
-            duration_ns=finished_ns - started_ns,
-        )
+        self._record(_Step(node, started_ns, scheduled_ns, finished_ns))
 
-    def missing_input(self, node: str, scheduled_ns: int, at_ns: int) -> None:
+    def record_missing_input(self, node: str, scheduled_ns: int, observed_ns: int) -> None:
         """Record a tick skipped because required inputs were missing."""
-        self._record(f"{node}: missing input", "graph.skip", at_ns, {"scheduled_us": self._us(scheduled_ns)})
+        self._record(_MissingInput(node, observed_ns, scheduled_ns))
 
-    def missed(self, node: str, first_due_ns: int, count: int) -> None:
+    def record_missed_ticks(self, node: str, first_due_ns: int, count: int) -> None:
         """Mark a batch of missed periods at the first missed deadline."""
-        self._record(f"{node}: missed ticks", "graph.skip", first_due_ns, {"count": count})
-
-    def events(self) -> list[dict[str, object]]:
-        """Collect this lane's metadata and timeline after the run.
-
-        Returns:
-            Trace Event records for this lane.
-        """
-        events: list[dict[str, object]] = [
-            {"name": "thread_name", "ph": "M", "pid": self._pid, "tid": self._tid, "args": {"name": self._name}},
-            *self._events,
-        ]
-        if self._dropped:
-            events.append({
-                "name": "Trace buffer full",
-                "cat": "graph.trace",
-                "ph": "i",
-                "s": "t",
-                "pid": self._pid,
-                "tid": self._tid,
-                "ts": self._events[-1]["ts"],
-                "args": {"dropped_events": self._dropped},
-            })
-        return events
+        self._record(_MissedTicks(node, first_due_ns, count))
 
 
-class Trace:
+class RunTrace:
     """A run's trace, exported after all its schedules finish."""
 
     def __init__(self, origin_ns: int) -> None:
-        """Use a common monotonic clock origin for all lanes."""
+        """Use a common monotonic clock origin for all threads."""
         self._origin = origin_ns
-        self._lanes: list[TraceLane] = []
+        self._pid = getpid()
+        self._threads: list[ThreadTrace] = []
         self._lock = Lock()
 
-    def add_lane(self, name: str) -> TraceLane:
+    def register_thread(self, name: str) -> ThreadTrace:
         """Register a buffer from the thread that will write it.
 
         Returns:
             The schedule thread's trace buffer.
         """
-        lane = TraceLane(name, self._origin)
+        thread_trace = ThreadTrace(name)
         with self._lock:
-            self._lanes.append(lane)
-        return lane
+            self._threads.append(thread_trace)
+        return thread_trace
 
     def export(self, path: Path) -> Path:
         """Write the completed run to a Perfetto-compatible JSON file.
@@ -126,7 +100,58 @@ class Trace:
         Returns:
             The written path.
         """
-        events = [event for lane in self._lanes for event in lane.events()]
+        events = [
+            event for thread_trace in self._threads for event in _perfetto_events(thread_trace, self._pid, self._origin)
+        ]
         with path.open("w", encoding="utf-8") as file:
             json.dump({"traceEvents": events}, file, separators=(",", ":"))
         return path
+
+
+def _perfetto_events(thread_trace: ThreadTrace, pid: int, origin_ns: int) -> Iterator[dict[str, object]]:
+    thread = {"pid": pid, "tid": thread_trace.thread_id}
+    yield {**thread, "name": "thread_name", "ph": "M", "args": {"name": thread_trace.name}}
+
+    for event in thread_trace.events:
+        timed = {**thread, "ts": (event.timestamp_ns - origin_ns) / _NS_PER_US}
+        if isinstance(event, _Step):
+            yield {
+                **timed,
+                "name": event.node,
+                "cat": "graph.step",
+                "ph": "X",
+                "dur": (event.finished_ns - event.timestamp_ns) / _NS_PER_US,
+                "args": {
+                    "scheduled_us": (event.scheduled_ns - origin_ns) / _NS_PER_US,
+                    "lateness_us": (event.timestamp_ns - event.scheduled_ns) / _NS_PER_US,
+                },
+            }
+        elif isinstance(event, _MissingInput):
+            yield {
+                **timed,
+                "name": f"{event.node}: missing input",
+                "cat": "graph.skip",
+                "ph": "i",
+                "s": "t",
+                "args": {"scheduled_us": (event.scheduled_ns - origin_ns) / _NS_PER_US},
+            }
+        else:
+            yield {
+                **timed,
+                "name": f"{event.node}: missed ticks",
+                "cat": "graph.skip",
+                "ph": "i",
+                "s": "t",
+                "args": {"count": event.count},
+            }
+
+    if thread_trace.dropped_events:
+        yield {
+            **thread,
+            "name": "Trace buffer full",
+            "cat": "graph.trace",
+            "ph": "i",
+            "s": "t",
+            "ts": (thread_trace.events[-1].timestamp_ns - origin_ns) / _NS_PER_US,
+            "args": {"dropped_events": thread_trace.dropped_events},
+        }
