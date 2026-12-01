@@ -721,7 +721,11 @@ def test_without_graph_input_names_the_manifest_decides(tmp_path: Path, adapter:
 
 @pytest.mark.parametrize("mode", [SyncExecution, AsyncExecution, RTCExecution])
 def test_a_refused_start_leaves_the_execution_exactly_as_it_was(tmp_path: Path, mode: type) -> None:
-    """Refused while running and again once stopped: the same bindings, queue and worker, then a matching start runs."""
+    """Refused while running and again once stopped: the same bindings, queue and worker, then a matching start runs.
+
+    While running, the old execution must still work afterwards: its stop event is not set, its worker is alive,
+    and a refill it is asked for runs through the old model and lands in the old queue.
+    """
     rtc = mode is RTCExecution
     (tmp_path / "fits").mkdir()
     (tmp_path / "other").mkdir()
@@ -730,21 +734,49 @@ def test_a_refused_start_leaves_the_execution_exactly_as_it_was(tmp_path: Path, 
     execution, first = _execution_for(mode)
     execution.start(fits, first)
     execution.warmup(_state())
-    pushed = first.remaining
 
     def refused_start_changes_nothing() -> None:
         before = dict(vars(execution))
+        left = first.remaining
         with pytest.raises(ExecutionModeError):
             execution.start(other, _execution_for(mode)[1])
         after = vars(execution)
         assert after.keys() == before.keys()
         assert [name for name in before if after[name] is not before[name]] == []
-        assert first.remaining == pushed
+        assert first.remaining == left
+
+    old_predict = fits.adapter.predict
+    chunks: list[np.ndarray] = []
+
+    def recording_predict(feeds: dict[str, Any]) -> dict[str, np.ndarray]:
+        outputs = old_predict(feeds)
+        chunks.append(np.array(outputs["action"][0]))
+        return outputs
 
     try:
         refused_start_changes_nothing()
         assert execution._model is fits  # noqa: SLF001
+        stop_event = getattr(execution, "_stop_event", None)
+        assert stop_event is None or not stop_event.is_set()
         worker = getattr(execution, "_thread", None)
+        assert worker is None or worker.is_alive()
+
+        # The running execution still refills: through the old model, into the old queue.
+        threshold = execution.queue_threshold if rtc else execution._threshold_count  # noqa: SLF001
+        with (
+            patch.object(fits.adapter, "predict", side_effect=recording_predict) as fits_predict,
+            patch.object(other.adapter, "predict") as other_predict,
+        ):
+            while not first.below_threshold(threshold):
+                first.pop()
+            execution.maybe_request(_state(0.125))
+            _wait(lambda: fits_predict.called and first.remaining == CHUNK)
+            refill = np.stack([first.pop() for _ in range(CHUNK)])  # type: ignore[arg-type]
+        other_predict.assert_not_called()
+        assert fits_predict.call_count == 1
+        np.testing.assert_array_equal(fits_predict.call_args.args[0]["state"], _state(0.125)["state"])
+        np.testing.assert_allclose(refill, chunks[-1], rtol=1e-6)
+        assert stop_event is None or not stop_event.is_set()
         assert worker is None or worker.is_alive()
     finally:
         execution.stop()
