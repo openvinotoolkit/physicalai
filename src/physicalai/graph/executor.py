@@ -1,21 +1,27 @@
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run a compiled graph synchronously with latest-value delivery."""
+"""Run a compiled graph on its assigned threads with latest-value delivery."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from concurrent.futures import Future, wait
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
-from time import monotonic_ns, sleep
+from queue import Queue
+from threading import Event, Lock, Thread, current_thread
+from time import monotonic_ns
 from typing import TYPE_CHECKING, Self
 
-from physicalai.graph.compiler import NANOSECONDS_PER_SECOND, ExecutionPlan, NodePlan
+from physicalai.graph.compiler import NANOSECONDS_PER_SECOND
 
 if TYPE_CHECKING:
     from types import TracebackType
+
+    from physicalai.graph.compiler import ExecutionPlan, NodePlan
+    from physicalai.graph.types import PortAddress
 
 
 @dataclass
@@ -34,35 +40,102 @@ class NodeStats:
     max_start_lateness_ns: int = 0
 
 
+class _Mailbox:
+    """One latest-value slot; an empty slot is distinct from a None payload."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._present = False
+        self._value: object = None
+
+    def publish(self, value: object) -> None:
+        """Replace the current value without copying it."""
+        with self._lock:
+            self._value = value
+            self._present = True
+
+    def read_into(self, values: dict[str, object], name: str) -> None:
+        """Read the current value without consuming it."""
+        with self._lock:
+            if self._present:
+                values[name] = self._value
+
+
+@dataclass(frozen=True)
+class _RunWindow:
+    """Timing, cancellation, and mailboxes shared by all schedules for one run."""
+
+    start: int
+    end: int
+    mailboxes: Mapping[PortAddress, _Mailbox]
+    cancelled: Event = field(default_factory=Event)
+
+
+@dataclass(frozen=True)
+class _RunRequest:
+    """One run request and its eventual result from a dedicated thread."""
+
+    window: _RunWindow
+    result: Future[dict[str, NodeStats]] = field(default_factory=Future)
+
+
+@dataclass
+class _ThreadState:
+    """Coordination for a dedicated thread from setup through shutdown."""
+
+    requests: Queue[_RunRequest | None] = field(default_factory=Queue)
+    ready: Future[None] = field(default_factory=Future)
+    stopped: Future[None] = field(default_factory=Future)
+
+
 class GraphExecutor:
-    """Run one scheduling loop on the calling thread."""
+    """Run the graph between setup and shutdown, with one schedule per thread."""
 
     def __init__(self, plan: ExecutionPlan) -> None:
-        """Store the plan without starting any nodes."""
+        """Store the plan without starting threads or running node hooks."""
         self._plan = plan
+        self._caller = next((thread for thread in plan.threads if thread.name is None), None)
+        self._threads: list[tuple[Thread, _ThreadState]] = []
         self._cleanup: ExitStack | None = None
+        self._owner: Thread | None = None
+        self._running = False
         self.stats: dict[str, NodeStats] = {}
 
     def __enter__(self) -> Self:
-        """Set up nodes in plan order.
+        """Set up the graph for one or more runs.
 
         Returns:
             Self: The active executor instance.
+        """
+        self.setup()
+        return self
+
+    def setup(self) -> None:
+        """Start dedicated threads and initialize nodes on their assigned threads.
+
+        No node steps before all setup hooks succeed. If setup fails, stop
+        successfully initialized nodes and join the dedicated threads before raising.
 
         Raises:
-            RuntimeError: If the executor is already active.
+            RuntimeError: If the executor is already active or setting up.
         """
-        if self._cleanup is not None:
+        if self._owner is not None:
             msg = "GraphExecutor is already active"
             raise RuntimeError(msg)
 
-        with ExitStack() as cleanup:
-            for entry in self._plan.nodes:
-                entry.node.setup()
-                cleanup.callback(entry.node.stop)
-            self._cleanup = cleanup.pop_all()
-
-        return self
+        self._owner = current_thread()
+        try:
+            with ExitStack() as cleanup:
+                cleanup.callback(self._stop_threads)
+                self._start_threads()
+                if self._caller is not None:
+                    self._setup_nodes(self._caller.nodes, cleanup)
+                for _, state in self._threads:
+                    state.ready.result()
+                self._cleanup = cleanup.pop_all()
+        finally:
+            if self._cleanup is None:
+                self._owner = None
 
     def __exit__(
         self,
@@ -70,56 +143,181 @@ class GraphExecutor:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        """Stop successfully set-up nodes in reverse order."""
+        """Shut down the graph and join the dedicated threads."""
+        self.shutdown()
+
+    def shutdown(self) -> None:
+        """Stop nodes on their assigned threads and join all dedicated threads.
+
+        Do nothing if the executor is already shut down.
+
+        Raises:
+            RuntimeError: If a run is active or an OnCaller plan is driven from another thread.
+        """
+        if self._cleanup is None:
+            return
+        self._check_caller_thread()
+        if self._running:
+            msg = "Cannot shut down GraphExecutor during a run"
+            raise RuntimeError(msg)
+
         cleanup, self._cleanup = self._cleanup, None
-        if cleanup is not None:
-            cleanup.__exit__(exc_type, exc, traceback)
+        try:
+            cleanup.close()
+        finally:
+            self._owner = None
+
+    def _check_caller_thread(self) -> None:
+        """Enforce thread affinity for caller nodes.
+
+        Raises:
+            RuntimeError: A caller-thread plan is being driven from the wrong thread.
+        """
+        if self._caller is not None and current_thread() is not self._owner:
+            msg = "GraphExecutor setup, run, and shutdown must use the same thread for OnCaller nodes"
+            raise RuntimeError(msg)
+
+    @staticmethod
+    def _setup_nodes(entries: tuple[NodePlan, ...], cleanup: ExitStack) -> None:
+        """Set up nodes and register reverse-order cleanup on this thread."""
+        for entry in entries:
+            entry.node.setup()
+            cleanup.callback(entry.node.stop)
+
+    def _start_threads(self) -> None:
+        """Start each dedicated thread and retain its coordination state."""
+        for plan in self._plan.threads:
+            if plan.name is not None:
+                state = _ThreadState()
+                thread = Thread(target=self._thread_main, name=plan.name, args=(plan.nodes, state))
+                thread.start()
+                self._threads.append((thread, state))
+
+    def _stop_threads(self) -> None:
+        """Ask every dedicated thread to exit, join them, and surface cleanup failures."""
+        threads, self._threads = self._threads, []
+        for _, state in threads:
+            state.requests.put_nowait(None)
+        for thread, _ in threads:
+            thread.join()
+        for _, state in threads:
+            state.stopped.result()
+
+    def _thread_main(self, entries: tuple[NodePlan, ...], state: _ThreadState) -> None:
+        """Own this thread's node lifecycle and service one schedule per run request."""
+        try:
+            with ExitStack() as cleanup:
+                self._setup_nodes(entries, cleanup)
+                state.ready.set_result(None)
+                while (request := state.requests.get()) is not None:
+                    self._run_request(entries, request)
+        except BaseException as exc:  # noqa: BLE001  # Report even SystemExit to the waiting caller.
+            if state.ready.done():
+                state.stopped.set_exception(exc)
+                return
+            state.ready.set_exception(exc)
+        state.stopped.set_result(None)
+
+    def _run_request(self, entries: tuple[NodePlan, ...], request: _RunRequest) -> None:
+        """Run a dedicated-thread schedule and report its result to the caller."""
+        try:
+            stats = self._run_schedule(entries, request.window)
+        except BaseException as exc:  # noqa: BLE001  # Always resolve the pending run result.
+            request.window.cancelled.set()
+            request.result.set_exception(exc)
+        else:
+            request.result.set_result(stats)
 
     def run(self, duration_s: float) -> None:
         """Start due steps until the run cutoff, without replaying missed ticks.
 
         Each call starts with empty input buffers and fresh deadlines and
-        stats. A step that is already running is not interrupted at the cutoff.
+        stats. Set up the graph first. A step that is already running is not
+        interrupted at the cutoff.
 
         Raises:
-            RuntimeError: If the executor is not active.
+            RuntimeError: If setup is missing, a run is active, or an OnCaller
+                plan is driven from another thread.
             ValueError: If the duration is invalid.
         """
-        if self._cleanup is None:
-            msg = "Use GraphExecutor as a context manager before running it"
+        if self._cleanup is None or self._running:
+            msg = "GraphExecutor.run() requires setup and no other active run"
             raise RuntimeError(msg)
+        self._check_caller_thread()
 
         duration_ns = duration_s * float(NANOSECONDS_PER_SECOND)
         if not isfinite(duration_ns) or duration_ns < 0:
             msg = "duration_s must be finite, non-negative, and representable in nanoseconds"
             raise ValueError(msg)
 
-        entries = self._plan.nodes
-        self.stats = {entry.node.name: NodeStats() for entry in entries}
+        self.stats = {}
+        mailboxes = {edge.destination.address: _Mailbox() for edge in self._plan.cross_thread_edges}
+        start = monotonic_ns()
+        window = _RunWindow(start, start + round(duration_ns), mailboxes)
+        self._running = True
+        try:
+            self.stats = self._run_threads(window)
+        finally:
+            self._running = False
+
+    def _run_threads(self, window: _RunWindow) -> dict[str, NodeStats]:
+        """Run every thread plan against the same window and collect its stats.
+
+        Returns:
+            The combined stats, after all schedules finish.
+        """
+        pending: list[Future[dict[str, NodeStats]]] = []
+        caller_entries = self._caller.nodes if self._caller is not None else ()
+        try:
+            for _, state in self._threads:
+                request = _RunRequest(window)
+                state.requests.put_nowait(request)
+                pending.append(request.result)
+            stats = self._run_schedule(caller_entries, window)
+            wait(pending)
+        except BaseException:
+            window.cancelled.set()
+            wait(pending)
+            raise
+
+        for result in pending:
+            stats.update(result.result())
+        return stats
+
+    def _run_schedule(
+        self,
+        entries: tuple[NodePlan, ...],
+        window: _RunWindow,
+    ) -> dict[str, NodeStats]:
+        """Run one thread's schedule within the shared run window.
+
+        Returns:
+            The stats for this thread's nodes.
+        """
+        stats = {entry.node.name: NodeStats() for entry in entries}
         if not entries:
-            return
+            return stats
 
         inputs: dict[str, dict[str, object]] = {entry.node.name: {} for entry in entries}
-        start = monotonic_ns()
-        end = start + round(duration_ns)
-        next_due = {entry.node.name: start for entry in entries}
+        next_due = dict.fromkeys(inputs, window.start)
+        end = window.end
 
-        while (now := monotonic_ns()) < end:
+        while not window.cancelled.is_set() and (now := monotonic_ns()) < end:
             wake_at = min(next_due.values())
             if now < wake_at:
-                sleep((min(wake_at, end) - now) / NANOSECONDS_PER_SECOND)
+                window.cancelled.wait((min(wake_at, end) - now) / NANOSECONDS_PER_SECOND)
                 continue
 
             for entry in entries:
                 name = entry.node.name
                 scheduled = next_due[name]
                 now = monotonic_ns()
-                if now >= end:
+                if now >= end or window.cancelled.is_set():
                     break
                 if now < scheduled:
                     continue
 
-                next_deadline = self._run_tick(entry, scheduled, end, inputs)
+                next_deadline = self._run_tick(entry, scheduled, window, inputs, stats[name])
                 if next_deadline is None:
                     break
                 next_due[name] = next_deadline
@@ -129,28 +327,32 @@ class GraphExecutor:
             name = entry.node.name
             scheduled = next_due[name]
             if scheduled < end:
-                self.stats[name].missed_periods += (end - 1 - scheduled) // entry.period_ns + 1
+                stats[name].missed_periods += (end - 1 - scheduled) // entry.period_ns + 1
+        return stats
 
     def _run_tick(
         self,
         entry: NodePlan,
         scheduled: int,
-        end: int,
+        window: _RunWindow,
         inputs: dict[str, dict[str, object]],
+        stats: NodeStats,
     ) -> int | None:
         """Attempt one tick for a due node.
 
         Returns:
-            The next deadline, or None if the cutoff prevented the attempt.
+            The next deadline, or None if cancellation or the cutoff prevented the attempt.
         """
-        name = entry.node.name
-        stats = self.stats[name]
-        values = inputs[name]
+        values = inputs[entry.node.name]
+        for edge in entry.incoming:
+            destination = edge.destination
+            if (mailbox := window.mailboxes.get(destination.address)) is not None:
+                mailbox.read_into(values, destination.name)
         if not all(edge.destination.name in values for edge in entry.incoming):
             stats.missing_input_skips += 1
         else:
             started = monotonic_ns()
-            if started >= end:
+            if started >= window.end or window.cancelled.is_set():
                 return None
 
             stats.max_start_lateness_ns = max(stats.max_start_lateness_ns, started - scheduled)
@@ -159,10 +361,10 @@ class GraphExecutor:
             stats.steps += 1
             if step_finished - started > entry.period_ns:
                 stats.overruns += 1
-            self._route(entry, outputs, inputs)
+            self._route(entry, outputs, inputs, window.mailboxes)
 
         # Skip ticks at or before completion, but not outside the run window.
-        finished = min(monotonic_ns(), end - 1)
+        finished = min(monotonic_ns(), window.end - 1)
         missed = (finished - scheduled) // entry.period_ns
         stats.missed_periods += missed
         return scheduled + (missed + 1) * entry.period_ns
@@ -172,6 +374,7 @@ class GraphExecutor:
         entry: NodePlan,
         outputs: Mapping[str, object] | None,
         inputs: dict[str, dict[str, object]],
+        mailboxes: Mapping[PortAddress, _Mailbox],
     ) -> None:
         """Validate emitted values, then store them by reference at each input.
 
@@ -200,4 +403,8 @@ class GraphExecutor:
         for edge in entry.outgoing:
             if edge.source.name in outputs:
                 destination = edge.destination
-                inputs[destination.node.name][destination.name] = outputs[edge.source.name]
+                value = outputs[edge.source.name]
+                if (mailbox := mailboxes.get(destination.address)) is not None:
+                    mailbox.publish(value)
+                else:
+                    inputs[destination.node.name][destination.name] = value

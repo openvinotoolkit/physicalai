@@ -16,6 +16,21 @@ PortAddress = tuple[str, str]
 
 
 @dataclass(frozen=True)
+class OnThread:
+    """Place nodes on a named, dedicated thread."""
+
+    name: str
+    nodes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class OnCaller:
+    """Place nodes on the thread driving the executor."""
+
+    nodes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Port:
     """A declared input or output socket of a node."""
 

@@ -3,11 +3,18 @@
 
 """Build and compile graphs with named nodes and ports."""
 
+from __future__ import annotations
+
 from pathlib import Path
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 from physicalai.graph.compiler import ExecutionPlan, compile_graph
 from physicalai.graph.types import Edge, Node, Port, PortAddress
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from physicalai.graph.types import OnCaller, OnThread
 
 # Type variable for nodes, to preserve the specific node type.
 NodeT = TypeVar("NodeT", bound=Node)
@@ -101,14 +108,22 @@ class Graph:
         """
         return self._add_edge(Edge(source, destination))
 
-    def compile(self) -> ExecutionPlan:
-        """Compile the graph into a node plan.
+    def compile(
+        self,
+        *,
+        placement: Sequence[OnThread | OnCaller] | None = None,
+    ) -> ExecutionPlan:
+        """Compile the graph without starting threads or running node hooks.
+
+        Args:
+            placement: Thread assignments for the graph's nodes. If None, all
+                nodes run on the calling thread. Explicit placement must assign
+                each node exactly once.
 
         Returns:
-            An ExecutionPlan representing the compiled graph.
+            The execution plan for the requested placement.
         """
-        # Placeholder implementation
-        return compile_graph(self.nodes, self.edges, self._rates_hz)
+        return compile_graph(self.nodes, self.edges, self._rates_hz, placement=placement)
 
     def __str__(self) -> str:
         """Summarize the registered nodes and connections.

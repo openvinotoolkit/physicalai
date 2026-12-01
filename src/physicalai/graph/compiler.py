@@ -1,15 +1,22 @@
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Compile validated graph wiring into an ordered execution plan."""
+"""Compile validated graph wiring into ordered thread plans."""
 
-from collections.abc import Mapping
+from __future__ import annotations
+
 from dataclasses import dataclass
 from heapq import heapify, heappop, heappush
 from inspect import Parameter, signature
 from math import isfinite
+from typing import TYPE_CHECKING
 
-from physicalai.graph.types import Edge, Node
+from physicalai.graph.types import OnCaller, OnThread
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from physicalai.graph.types import Edge, Node
 
 NANOSECONDS_PER_SECOND = 1_000_000_000
 
@@ -25,25 +32,36 @@ class NodePlan:
 
 
 @dataclass(frozen=True)
-class ExecutionPlan:
-    """Node plans in producer-before-consumer order."""
+class ThreadPlan:
+    """Ordered nodes for a dedicated thread, or the caller if name is None."""
 
+    name: str | None
     nodes: tuple[NodePlan, ...]
+
+
+@dataclass(frozen=True)
+class ExecutionPlan:
+    """Thread assignments and the edges that require a cross-thread handoff."""
+
+    threads: tuple[ThreadPlan, ...]
+    cross_thread_edges: tuple[Edge, ...]
 
 
 def compile_graph(
     nodes: tuple[Node, ...],
     edges: tuple[Edge, ...],
     rates_hz: Mapping[str, float],
+    *,
+    placement: Sequence[OnThread | OnCaller] | None = None,
 ) -> ExecutionPlan:
     """Compile nodes and edges already validated by the graph builder.
 
     Returns:
-        ExecutionPlan: The compiled execution plan with nodes in producer-before-consumer order.
+        An execution plan with producer-before-consumer order within each thread.
 
     Raises:
-        ValueError: A rate is invalid, an input is unwired, a step
-            signature does not match its inputs, or the graph has a cycle.
+        ValueError: A rate, step signature, or placement is invalid, an input is
+            unwired, or the graph has a cycle.
     """
     index = {node.name: i for i, node in enumerate(nodes)}
     incoming: list[list[Edge]] = [[] for _ in nodes]
@@ -76,10 +94,8 @@ def compile_graph(
             )
         )
 
-    # Count producers not yet placed.
     remaining = [len(plan.incoming) for plan in plans]
     ready = [i for i, count in enumerate(remaining) if count == 0]
-    # Use a heap to always select the next ready node with the smallest index.
     heapify(ready)
 
     ordered: list[NodePlan] = []
@@ -98,7 +114,87 @@ def compile_graph(
         msg = f"Graph contains a cycle; blocked nodes: {', '.join(blocked)}"
         raise ValueError(msg)
 
-    return ExecutionPlan(nodes=tuple(ordered))
+    return _partition_threads(ordered, edges, placement)
+
+
+def _partition_threads(
+    ordered: list[NodePlan],
+    edges: tuple[Edge, ...],
+    placement: Sequence[OnThread | OnCaller] | None,
+) -> ExecutionPlan:
+    """Assign sorted node plans to threads and identify cross-thread edges.
+
+    Returns:
+        The partitioned execution plan.
+
+    Raises:
+        ValueError: A thread declaration is invalid or a node is unknown,
+            assigned more than once, or left unassigned.
+    """
+    if placement is None:
+        return ExecutionPlan(
+            threads=(ThreadPlan(name=None, nodes=tuple(ordered)),),
+            cross_thread_edges=(),
+        )
+
+    node_names = {plan.node.name for plan in ordered}
+    assignments: dict[str, str | None] = {}
+    groups: dict[str | None, list[NodePlan]] = {}
+
+    for declaration in placement:
+        name = _thread_name(declaration)
+        if name in groups:
+            msg = "Only one OnCaller is allowed" if name is None else f"Duplicate thread name: {name!r}"
+            raise ValueError(msg)
+        if not declaration.nodes:
+            msg = f"Thread {name!r} has no assigned nodes" if name is not None else "OnCaller has no assigned nodes"
+            raise ValueError(msg)
+
+        groups[name] = []
+        for node_name in declaration.nodes:
+            if node_name not in node_names:
+                msg = f"Unknown node in placement: {node_name!r}"
+                raise ValueError(msg)
+            if node_name in assignments:
+                msg = f"Node assigned more than once: {node_name!r}"
+                raise ValueError(msg)
+            assignments[node_name] = name
+
+    if missing := node_names - assignments.keys():
+        msg = f"Nodes missing from placement: {sorted(missing)}"
+        raise ValueError(msg)
+
+    # Fill groups from the topological order, not the declaration's nodes tuple.
+    for plan in ordered:
+        groups[assignments[plan.node.name]].append(plan)
+
+    return ExecutionPlan(
+        threads=tuple(ThreadPlan(name=name, nodes=tuple(plans)) for name, plans in groups.items()),
+        cross_thread_edges=tuple(
+            edge for edge in edges if assignments[edge.source.node.name] != assignments[edge.destination.node.name]
+        ),
+    )
+
+
+def _thread_name(declaration: OnThread | OnCaller) -> str | None:
+    """Resolve the thread identifier used in the plan.
+
+    Returns:
+        The dedicated thread name, or None for the calling thread.
+
+    Raises:
+        TypeError: The declaration is not OnCaller or OnThread.
+        ValueError: A dedicated thread has no valid name.
+    """
+    if isinstance(declaration, OnCaller):
+        return None
+    if not isinstance(declaration, OnThread):
+        msg = "Placement entries must be OnThread or OnCaller declarations"
+        raise TypeError(msg)
+    if not isinstance(declaration.name, str) or not declaration.name.strip():
+        msg = "OnThread requires a nonempty thread name"
+        raise ValueError(msg)
+    return declaration.name
 
 
 def _validate_inputs(node: Node, incoming: list[Edge]) -> None:
