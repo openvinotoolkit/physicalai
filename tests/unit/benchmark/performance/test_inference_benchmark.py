@@ -11,12 +11,13 @@ import numpy as np
 import pytest
 
 from physicalai.benchmark.performance.inference_benchmark import InferenceLatencyBenchmark
+from physicalai.benchmark.performance.input_sources import RandomInputSource
+from physicalai.inference import InferenceModel
 from physicalai.inference.data.features import (
     InferenceFeature,
     InferenceFeatureDtype,
     InferenceFeatureType,
 )
-from physicalai.inference import InferenceModel
 
 
 class FakeModel(InferenceModel):
@@ -165,3 +166,48 @@ class TestInferenceLatencyBenchmark:
         warmup_only = [{"observation.state": np.zeros((1, 6), dtype=np.float32)}]
         with pytest.raises(ValueError, match="no inference iterations were executed"):
             benchmark.run(model, iter(warmup_only))
+
+    def test_run_with_uint8_visual_features(self) -> None:
+        model = FakeModel(
+            input_features=[
+                InferenceFeature(InferenceFeatureType.VISUAL, (16, 20, 3), "images.front", InferenceFeatureDtype.UINT8),
+                InferenceFeature(InferenceFeatureType.STATE, (7,), "state", InferenceFeatureDtype.FLOAT32),
+            ],
+        )
+        metrics = InferenceLatencyBenchmark(max_iters=2, warmup_iters=1, max_duration=None).run(model)
+
+        assert metrics["num_iters"] == 2
+        image = model.calls[0]["images.front"]
+        assert isinstance(image, np.ndarray)
+        assert image.shape == (1, 16, 20, 3)
+        assert image.dtype == np.uint8
+
+
+@pytest.mark.parametrize(
+    ("feature", "expected_dtype", "bounds"),
+    [
+        (InferenceFeature(InferenceFeatureType.VISUAL, (16, 16, 3), "img", InferenceFeatureDtype.UINT8), np.uint8, (0, 255)),
+        (InferenceFeature(InferenceFeatureType.VISUAL, (3, 16, 16), "img", InferenceFeatureDtype.FLOAT32), np.float32, (0.0, 1.0)),
+        (InferenceFeature(InferenceFeatureType.VISUAL, (3, 16, 16), "img", InferenceFeatureDtype.FLOAT16), np.float16, (0.0, 1.0)),
+        (InferenceFeature(InferenceFeatureType.STATE, (8,), "state", InferenceFeatureDtype.FLOAT16), np.float16, None),
+        (InferenceFeature(InferenceFeatureType.COMMON, (4,), "ids", InferenceFeatureDtype.INT64), np.int64, (0, 1)),
+        (InferenceFeature(InferenceFeatureType.COMMON, (4,), "mask", InferenceFeatureDtype.BOOL), np.bool_, None),
+    ],
+)
+def test_random_input_source_dtypes_and_ranges(
+    feature: InferenceFeature,
+    expected_dtype: type[np.generic],
+    bounds: tuple[float, float] | None,
+) -> None:
+    sample = next(iter(RandomInputSource([feature], seed=0, num_samples=1)))[feature.name]
+    assert isinstance(sample, np.ndarray)
+    assert sample.shape == (1, *feature.shape)
+    assert sample.dtype == expected_dtype
+    if bounds is not None:
+        low, high = bounds
+        assert float(sample.min()) >= low
+        assert float(sample.max()) <= high
+        if feature.dtype == InferenceFeatureDtype.UINT8:
+            assert int(sample.max()) > 1
+        elif feature.dtype == InferenceFeatureDtype.FLOAT32 and feature.ftype == InferenceFeatureType.VISUAL:
+            assert float(sample.max()) < high

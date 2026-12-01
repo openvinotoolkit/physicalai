@@ -375,7 +375,7 @@ class InferenceModel:
     def reset(self) -> None:
         """Reset policy state for new episode.
 
-        Clears runner internal state (e.g. action queues) and
+        Clears runner internal state, action buffer, adapter episode state, and
         notifies all callbacks.
         Call this at the start of each episode.
 
@@ -390,6 +390,7 @@ class InferenceModel:
         """
         self.runner.reset()
         self._action_buffer.clear()
+        self.adapter.reset()
         for callback in self.callbacks:
             callback.on_reset()
 

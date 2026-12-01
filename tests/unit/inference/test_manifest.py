@@ -136,6 +136,11 @@ class TestCameraSpec:
         assert spec.name == "wrist"
         assert spec.shape == [3, 480, 640]
 
+    @pytest.mark.parametrize("bad_shape", [[0, 480, 640], [3, -1, 640]])
+    def test_rejects_nonpositive_shape(self, bad_shape: list[int]) -> None:
+        with pytest.raises(ValidationError, match="positive integers"):
+            CameraSpec(name="front", shape=bad_shape)
+
 
 class TestPolicySource:
     def test_defaults(self) -> None:
@@ -236,6 +241,18 @@ class TestInstantiateComponent:
             shape=(3,),
             name="state",
             dtype=InferenceFeatureDtype.FLOAT32,
+        )
+
+    def test_instantiate_uint8_visual_feature(self) -> None:
+        spec = ComponentSpec.model_validate({
+            "class_path": "physicalai.inference.data.features.InferenceFeature",
+            "init_args": {"ftype": "VISUAL", "shape": [224, 224, 3], "name": "images.front", "dtype": "uint8"},
+        })
+        assert instantiate_component(InferenceFeature, spec) == InferenceFeature(
+            ftype=InferenceFeatureType.VISUAL,
+            shape=(224, 224, 3),
+            name="images.front",
+            dtype=InferenceFeatureDtype.UINT8,
         )
 
     def test_instantiate_rejects_invalid_flat_params(self) -> None:
