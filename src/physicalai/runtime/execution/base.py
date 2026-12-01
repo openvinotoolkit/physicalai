@@ -128,8 +128,9 @@ class Execution(ABC):
     def start(self, model: InferenceModel, action_queue: ActionQueue) -> None:
         """Bind to model and queue. Called once before the loop.
 
-        Implementations call :func:`check_export_mode` before they start a
-        worker, so a model exported for another mode is refused early.
+        Implementations call :func:`check_export_mode` first, before they read
+        or change any state: a refused start() raises before changing anything,
+        so the execution stays exactly as it was.
         """
         ...
 

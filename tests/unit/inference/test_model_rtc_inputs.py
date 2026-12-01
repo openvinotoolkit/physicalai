@@ -582,55 +582,6 @@ def test_a_refused_policy_source_leaves_the_caller_s_model_open_for_the_matching
     adapter.close.assert_called_once()
 
 
-def test_an_async_restart_with_a_worker_still_inside_the_model_closes_nothing(
-    tmp_path: Path, adapter: MagicMock
-) -> None:
-    """The mode is checked first: an RTC export is refused without touching the old worker. A matching model still
-    meets the previous-worker guard, as on main. Nothing closes the model."""
-    adapter.input_names = ["state"]
-    model = InferenceModel(_make_export_dir(tmp_path, rtc=False))
-    inside, release = threading.Event(), threading.Event()
-    plain_predict = adapter.predict.side_effect
-
-    def held_predict(inputs: dict[str, Any]) -> dict[str, Any]:
-        if threading.current_thread().name == "InferenceThread":
-            inside.set()
-            release.wait(10)
-        return plain_predict(inputs)
-
-    adapter.predict.side_effect = held_predict
-    execution = AsyncExecution()
-    source = PolicySource(model=model, execution=execution)
-    source.connect(bus=MagicMock(), session_id="first")
-    source.update(_robot_obs(), {}, 0)  # warmup on this thread
-    queue = source.action_queue
-    while not queue.below_threshold(max(1, CHUNK // 2)):
-        queue.pop()
-    execution.maybe_request(_state())
-    assert inside.wait(5)
-    try:
-        with (
-            patch("physicalai.runtime.execution.async_execution._JOIN_TIMEOUT_S", 0.05),
-            patch("physicalai.runtime.execution.async_execution._STRAGGLER_GRACE_S", 0.05),
-        ):
-            execution.stop()
-            straggler = execution._thread  # noqa: SLF001
-            (tmp_path / "rtc").mkdir()
-            adapter.input_names = ["state", *RTC_INPUTS]
-            rtc_model = InferenceModel(_make_export_dir(tmp_path / "rtc"))
-            with pytest.raises(ExecutionModeError):
-                execution.start(rtc_model, ChunkedActionQueue())
-            assert execution._thread is straggler  # noqa: SLF001
-            assert straggler is not None
-            assert straggler.is_alive()
-            adapter.input_names = ["state"]
-            with pytest.raises(RuntimeError, match="still inside the model"):
-                execution.start(model, ChunkedActionQueue())
-    finally:
-        release.set()
-    adapter.close.assert_not_called()
-
-
 def test_policy_source_closes_a_model_once_after_a_normal_run(tmp_path: Path, adapter: MagicMock) -> None:
     adapter.input_names = ["state"]
     model = InferenceModel(_make_export_dir(tmp_path, rtc=False))
@@ -679,103 +630,6 @@ def test_normalized_and_denormalized_export_runs_a_guided_rtc_refill(tmp_path: P
     raw = feeds["state"][:, np.newaxis] + feeds["max_guidance_weight"] * feeds["prev_chunk_left_over"]
     expected = model.postprocessors[0]({"action": raw})["action"][0]
     np.testing.assert_allclose(merged, expected, rtol=1e-6)
-
-
-# --- a refused start on a reused execution leaves it stopped -----------------------------------------------------------
-
-
-@pytest.mark.parametrize("mode", [SyncExecution, AsyncExecution, RTCExecution])
-def test_a_refused_restart_leaves_a_reused_execution_stopped(tmp_path: Path, mode: type) -> None:
-    rtc = mode is RTCExecution
-    (tmp_path / "fits").mkdir()
-    (tmp_path / "other").mkdir()
-    fits = _real_model(tmp_path / "fits", "openvino", rtc=rtc)
-    other = _real_model(tmp_path / "other", "openvino", rtc=not rtc)
-    execution = mode(chunk_size=CHUNK, execution_horizon=2) if rtc else mode()
-
-    def queue() -> Any:  # noqa: ANN401
-        return RTCActionQueue() if rtc else ChunkedActionQueue()
-
-    obs = _state()
-    first = queue()
-    execution.start(fits, first)
-    execution.warmup(obs)
-    execution.stop()
-    pushed = first.remaining
-
-    with pytest.raises(ExecutionModeError):
-        execution.start(other, queue())
-    with (
-        patch.object(fits.adapter, "predict", wraps=fits.adapter.predict) as old_predict,
-        patch.object(other.adapter, "predict", wraps=other.adapter.predict) as new_predict,
-    ):
-        started = time.monotonic()
-        with pytest.raises(RuntimeError, match="start\\(\\) must be called"):
-            execution.warmup(obs)
-        assert time.monotonic() - started < 1.0  # refused at once, not after a warmup timeout
-        if rtc:
-            execution.maybe_request(obs)  # RTC ignores a request before start, as on main
-        else:
-            with pytest.raises(RuntimeError, match="start\\(\\) must be called"):
-                execution.maybe_request(obs)
-    old_predict.assert_not_called()
-    new_predict.assert_not_called()
-    assert first.remaining == pushed  # nothing reached the old run's queue
-
-    again = queue()
-    execution.start(fits, again)  # a matching model starts as usual
-    try:
-        execution.warmup(obs)
-    finally:
-        execution.stop()
-    assert again.remaining > 0
-
-
-def test_a_warmup_that_overlaps_a_refused_rtc_restart_fails_at_once(tmp_path: Path) -> None:
-    """Interleaving: warmup() is entered on the old bindings, a restart with a plain export is refused, then the
-    warmup registers. It must fail at once, not wait 120 s for a worker the refused start never ran."""
-    from physicalai.runtime.execution import rtc as rtc_module  # noqa: PLC0415
-
-    (tmp_path / "fits").mkdir()
-    (tmp_path / "plain").mkdir()
-    fits = _real_model(tmp_path / "fits", "openvino", rtc=True)
-    plain = _real_model(tmp_path / "plain", "openvino", rtc=False)
-    execution = RTCExecution(chunk_size=CHUNK, execution_horizon=2)
-    execution.start(fits, RTCActionQueue())
-    execution.warmup(_state())
-    execution.stop()
-    entered, go = threading.Event(), threading.Event()
-    real_signal = rtc_module._WarmupSignal  # noqa: SLF001
-
-    def paused_signal() -> Any:  # noqa: ANN401
-        # warmup() builds its signal before it registers: pause it there until the refusal is done.
-        entered.set()
-        go.wait(10)
-        return real_signal()
-
-    outcome: list[BaseException] = []
-
-    def overlapping_warmup() -> None:
-        try:
-            execution.warmup(_state())
-        except BaseException as error:  # noqa: BLE001  # recorded for the assertion
-            outcome.append(error)
-
-    with patch.object(rtc_module, "_WarmupSignal", paused_signal):
-        worker = threading.Thread(target=overlapping_warmup, daemon=True)
-        worker.start()
-        assert entered.wait(5)
-        with pytest.raises(ExecutionModeError):
-            execution.start(plain, RTCActionQueue())
-        started = time.monotonic()
-        go.set()
-        worker.join(timeout=5)
-
-    assert not worker.is_alive(), "the overlapping warmup waits for a worker the refused start never ran"
-    assert time.monotonic() - started < 1.0
-    assert len(outcome) == 1
-    assert isinstance(outcome[0], RuntimeError)
-    assert "start() must be called" in str(outcome[0])
 
 
 # --- a manifest that disagrees with the graph: a broken export, refused in every mode --------------------------------
@@ -862,96 +716,47 @@ def test_without_graph_input_names_the_manifest_decides(tmp_path: Path, adapter:
     rtc.stop()
 
 
-# --- a refused restart changes nothing that a running warmup or request uses -----------------------------------------
+# --- a refused start raises before changing anything ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("mode", [SyncExecution, AsyncExecution])
-def test_a_warmup_inside_the_model_finishes_after_a_refused_restart(tmp_path: Path, mode: type) -> None:
-    """Interleaving: warmup() on the caller's thread is inside the model when a restart with an RTC export is
-    refused. The warmup finishes on the bindings it started with instead of pushing into a cleared queue."""
+@pytest.mark.parametrize("mode", [SyncExecution, AsyncExecution, RTCExecution])
+def test_a_refused_start_leaves_the_execution_exactly_as_it_was(tmp_path: Path, mode: type) -> None:
+    """Refused while running and again once stopped: the same bindings, queue and worker, then a matching start runs."""
+    rtc = mode is RTCExecution
     (tmp_path / "fits").mkdir()
-    (tmp_path / "rtc").mkdir()
-    fits = _real_model(tmp_path / "fits", "openvino", rtc=False)
-    rtc_export = _real_model(tmp_path / "rtc", "openvino", rtc=True)
-    execution = mode()
-    queue = ChunkedActionQueue()
-    execution.start(fits, queue)
-    execution.stop()
-    inside, release = threading.Event(), threading.Event()
-    real_predict = fits.adapter.predict
-
-    def held_predict(inputs: dict[str, Any]) -> dict[str, Any]:
-        inside.set()
-        release.wait(10)
-        return real_predict(inputs)
-
-    outcome: list[BaseException] = []
-
-    def warmup() -> None:
-        try:
-            execution.warmup(_state())
-        except BaseException as error:  # noqa: BLE001  # recorded for the assertion
-            outcome.append(error)
-
-    with patch.object(fits.adapter, "predict", side_effect=held_predict):
-        caller = threading.Thread(target=warmup, daemon=True)
-        caller.start()
-        try:
-            assert inside.wait(5)
-            with pytest.raises(ExecutionModeError):
-                execution.start(rtc_export, ChunkedActionQueue())
-        finally:
-            release.set()
-            caller.join(timeout=5)
-
-    assert not caller.is_alive()
-    assert outcome == []
-    assert queue.remaining == CHUNK
-    with pytest.raises(RuntimeError, match="start\\(\\) must be called"):
-        execution.warmup(_state())  # a later warmup is refused until a start succeeds
-
-
-def test_an_rtc_request_between_its_threshold_checks_survives_a_refused_restart(tmp_path: Path) -> None:
-    """Interleaving: maybe_request() has passed its first threshold check when a restart with a plain export is
-    refused. Its second check still finds the queue it started with."""
-    (tmp_path / "fits").mkdir()
-    (tmp_path / "plain").mkdir()
-    fits = _real_model(tmp_path / "fits", "openvino", rtc=True)
-    plain = _real_model(tmp_path / "plain", "openvino", rtc=False)
-    execution = RTCExecution(chunk_size=CHUNK, execution_horizon=2)
-    queue = RTCActionQueue()
-    execution.start(fits, queue)
+    (tmp_path / "other").mkdir()
+    fits = _real_model(tmp_path / "fits", "openvino", rtc=rtc)
+    other = _real_model(tmp_path / "other", "openvino", rtc=not rtc)
+    execution, first = _execution_for(mode)
+    execution.start(fits, first)
     execution.warmup(_state())
-    execution.stop()
-    entered, go = threading.Event(), threading.Event()
+    pushed = first.remaining
 
-    def paused_below_threshold(_threshold: int) -> bool:
-        if threading.current_thread().name == "request":
-            entered.set()
-            go.wait(10)
-        return True
+    def refused_start_changes_nothing() -> None:
+        before = dict(vars(execution))
+        with pytest.raises(ExecutionModeError):
+            execution.start(other, _execution_for(mode)[1])
+        after = vars(execution)
+        assert after.keys() == before.keys()
+        assert [name for name in before if after[name] is not before[name]] == []
+        assert first.remaining == pushed
 
-    outcome: list[BaseException] = []
+    try:
+        refused_start_changes_nothing()
+        assert execution._model is fits  # noqa: SLF001
+        worker = getattr(execution, "_thread", None)
+        assert worker is None or worker.is_alive()
+    finally:
+        execution.stop()
+    refused_start_changes_nothing()
 
-    def request() -> None:
-        try:
-            execution.maybe_request(_state())
-        except BaseException as error:  # noqa: BLE001  # recorded for the assertion
-            outcome.append(error)
-
-    with patch.object(queue, "below_threshold", side_effect=paused_below_threshold):
-        caller = threading.Thread(target=request, name="request", daemon=True)
-        caller.start()
-        try:
-            assert entered.wait(5)
-            with pytest.raises(ExecutionModeError):
-                execution.start(plain, RTCActionQueue())
-        finally:
-            go.set()
-            caller.join(timeout=5)
-
-    assert not caller.is_alive()
-    assert outcome == []
+    again = _execution_for(mode)[1]
+    execution.start(fits, again)
+    try:
+        execution.warmup(_state())
+    finally:
+        execution.stop()
+    assert again.remaining > 0
 
 
 def test_a_refused_policy_source_keeps_no_reference_to_the_refusal(tmp_path: Path, adapter: MagicMock) -> None:

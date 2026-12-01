@@ -10,7 +10,7 @@ import time
 from typing import TYPE_CHECKING, Any, cast
 
 from physicalai.config import export_config
-from physicalai.runtime.execution.base import NOT_STARTED, Execution, ExecutionModeError, check_export_mode
+from physicalai.runtime.execution.base import NOT_STARTED, Execution, check_export_mode
 
 if TYPE_CHECKING:
     from physicalai.inference.model import InferenceModel
@@ -41,8 +41,6 @@ class SyncExecution(Execution):
         self._threshold_frac = request_threshold
         self._threshold_count: int = 0
         self._inference_count: int = 0
-        # Set by a refused start(): warmup() and maybe_request() refuse until a start() succeeds.
-        self._refused = False
         self._model_lock = threading.Lock()
         self._bus: _CallbackBus | None = None
         self._session_id: str = ""
@@ -53,15 +51,10 @@ class SyncExecution(Execution):
         Raises:
             ExecutionModeError: If the model was exported with real-time chunking (RTC), its manifest
                 lists only some of the RTC inputs, or its graph takes other RTC inputs than its manifest
-                lists.
-        """
-        # Checked before anything changes: a warmup or refill already running keeps the bindings it uses.
-        try:
-            check_export_mode(model, type(self).__name__, rtc=False)
-        except ExecutionModeError:
-            self._refused = True
-            raise
-        self._refused = False
+                lists. A refused start() raises before changing anything, so the execution stays exactly as
+                it was.
+        """  # noqa: DOC502 — raised by check_export_mode(), but callers see it here.
+        check_export_mode(model, type(self).__name__, rtc=False)
         self._model = model
         self._queue = cast("ChunkedActionQueue", action_queue)
         self._inference_count = 0
@@ -70,9 +63,9 @@ class SyncExecution(Execution):
         """Run one inference, seed queue, discover chunk_size.
 
         Raises:
-            RuntimeError: If start() has not been called, or the last start() was refused.
+            RuntimeError: If start() has not been called.
         """
-        if self._refused or self._model is None or self._queue is None:
+        if self._model is None or self._queue is None:
             raise RuntimeError(NOT_STARTED)
         with self._model_lock:
             actions = self._model.predict_action_chunk(sample_observation)
@@ -84,9 +77,9 @@ class SyncExecution(Execution):
         """Refill queue synchronously when below threshold.
 
         Raises:
-            RuntimeError: If start() has not been called, or the last start() was refused.
+            RuntimeError: If start() has not been called.
         """
-        if self._refused or self._model is None or self._queue is None:
+        if self._model is None or self._queue is None:
             raise RuntimeError(NOT_STARTED)
         if self._queue.below_threshold(self._threshold_count):
             t0 = time.perf_counter()

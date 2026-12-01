@@ -28,7 +28,7 @@ from physicalai.inference.constants import (
     RTC_MAX_GUIDANCE_WEIGHT,
     STATE,
 )
-from physicalai.runtime.execution.base import Execution, ExecutionModeError, WorkerDiedError, check_export_mode
+from physicalai.runtime.execution.base import Execution, WorkerDiedError, check_export_mode
 
 if TYPE_CHECKING:
     from physicalai.inference.callbacks.rtc_latency import RTCLatencyTracker
@@ -143,8 +143,6 @@ class RTCExecution(Execution):
         self._thread: threading.Thread | None = None
         self._death_cause: BaseException | None = None
         self._inference_count: int = 0
-        # Set under _obs_lock by a refused start(): warmup() refuses until a start() succeeds.
-        self._refused = False
         # Incarnation counter bumped by start()/reset(). Each observation handed
         # to the worker carries the current value; if reset() lands while
         # inference is in flight, the worker's incarnation no longer matches
@@ -236,27 +234,17 @@ class RTCExecution(Execution):
                 through one ``InferenceModel``, which is not synchronised.
             ExecutionModeError: If the model's manifest lists none or only some
                 of the RTC inputs, or its graph takes other RTC inputs than its
-                manifest lists. Checked first, so a refused start leaves the
-                bindings that a running warmup, request or worker uses.
+                manifest lists. A refused start() raises before changing
+                anything, so the execution stays exactly as it was.
             ValueError: If the resolved chunk size does not admit the configured
                 execution horizon.
-        """  # noqa: DOC502 — raised by the delegated _await_previous_worker(), but callers see it here.
+        """  # noqa: DOC502 — raised by the delegated helpers, but callers see it here.
         # An export without RTC inputs would drop them and run every chunk unguided.
-        try:
-            check_export_mode(model, type(self).__name__, rtc=True)
-        except ExecutionModeError:
-            # Wake a warmup waiting on these bindings, as a restart does, and refuse later ones.
-            with self._obs_lock:
-                self._refused = True
-                self._incarnation += 1
-                self._obs_slot = None
-                self._cancel_warmup_locked("RTCExecution warmup cancelled: the restart was refused")
-            raise
+        check_export_mode(model, type(self).__name__, rtc=True)
 
         # Wake direct warmup callers before waiting on or refusing an active
         # worker. Otherwise they can remain blocked until the 120 s timeout.
         with self._obs_lock:
-            self._refused = False
             self._incarnation += 1
             self._obs_slot = None
             self._cancel_warmup_locked("RTCExecution warmup cancelled by restart")
@@ -314,16 +302,16 @@ class RTCExecution(Execution):
         thread (or timeout).
 
         Raises:
-            RuntimeError: If start() was not called or the last start() was
-                refused, another warmup is in progress, the warmup times out, or
-                it is cancelled by reset(), stop(), a restart or a failed inference.
+            RuntimeError: If start() was not called, another warmup is in
+                progress, the warmup times out, or it is cancelled by reset(),
+                stop(), a restart or a failed inference.
             WorkerDiedError: If the RTC thread died before or during warmup.
         """
+        if self._model is None or self._rtc_queue is None:
+            raise RuntimeError(_NOT_STARTED)
+
         signal = _WarmupSignal()
         with self._obs_lock:
-            # Checked with the registration, under the lock a refused start() refuses under.
-            if self._refused or self._model is None or self._rtc_queue is None:
-                raise RuntimeError(_NOT_STARTED)
             if self._death_cause is not None:
                 msg = f"RTC thread died before warmup: {self._death_cause}"
                 raise WorkerDiedError(msg) from self._death_cause
