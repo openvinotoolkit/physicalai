@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12, <3.14"
 
 [manifest]
@@ -1772,21 +1772,21 @@ wheels = [
 
 [[package]]
 name = "openvino"
-version = "2026.4.1"
+version = "2026.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "openvino-telemetry" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b3/4e/865889882a3be23beaf9808f93069c05e2eb8c8ff4e9b913568fc0383ce4/openvino-2026.4.1-22982-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:726ac547b8474a5e7b145bc1ae5a8bb6fbcbb60b79bd9a611c67eec2c74b7a5f", size = 33341733, upload-time = "2026-10-01T09:58:47.515Z" },
-    { url = "https://files.pythonhosted.org/packages/ec/3a/2a173ac1ad749ff0b041788eefc1ade0d410231fedfc43f77474f3b806cc/openvino-2026.4.1-22982-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:6b4375c17ddcac83a5180349e2e2bb811185c261066e2a920659892d58ef0e3b", size = 59144434, upload-time = "2026-10-01T09:58:51.34Z" },
-    { url = "https://files.pythonhosted.org/packages/b2/d7/390c0ec5b81b6e089b012aaba6a2dc14f3ac7c52bfd78d10f074e72616ab/openvino-2026.4.1-22982-cp312-cp312-manylinux_2_35_aarch64.whl", hash = "sha256:82efccb2f9f1bdc7e5a1996e05a3b719ebff9232dd54b44150d6d2e983a86b7d", size = 30332437, upload-time = "2026-10-01T09:58:54.385Z" },
-    { url = "https://files.pythonhosted.org/packages/d0/44/66a61b7cfccea1dfa20e95a04b4157f07a0e4dc3f7e894b22a92abb8822b/openvino-2026.4.1-22982-cp312-cp312-win_amd64.whl", hash = "sha256:4e04316abff1b99e29b8cbd38deaef9bde4739eba216d982d4b3981e456ecd87", size = 84964415, upload-time = "2026-10-01T09:58:59.18Z" },
-    { url = "https://files.pythonhosted.org/packages/3e/75/66fc1f74a4c9cdc7bf2d4773dd7e199589ec87884d10b9e58b4eca1e3a50/openvino-2026.4.1-22982-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:60496e3153122913c8a2fa69d86b3a77ccc4e2469db87d76eb8acb49a5d22d63", size = 33341974, upload-time = "2026-10-01T09:59:03.149Z" },
-    { url = "https://files.pythonhosted.org/packages/7f/8b/d2fb2611cd8160cb4c0e5401b9d87312961d77891eade431381e396a8d83/openvino-2026.4.1-22982-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:a9b637846c579d7b81b17b6585e0c7b1947574e8d13cf83d7307ce50cd2c352e", size = 59142703, upload-time = "2026-10-01T09:59:06.972Z" },
-    { url = "https://files.pythonhosted.org/packages/4f/2b/e3b9cb3870cfeb0f9b2ad0f9adba18e06e0168e0c72ed14a11adb66982e1/openvino-2026.4.1-22982-cp313-cp313-manylinux_2_35_aarch64.whl", hash = "sha256:fc45339ff7d539de76e6d7b04135c120504c797cfc8c2a0dde3d2d616b30c758", size = 30333747, upload-time = "2026-10-01T09:59:10.03Z" },
-    { url = "https://files.pythonhosted.org/packages/35/e2/917952cd8d21351d10bf0ce694421de92a2b14a6269f0ba13d2504fcf6a9/openvino-2026.4.1-22982-cp313-cp313-win_amd64.whl", hash = "sha256:37c270c99d6de23439965e97cb5106389d3c8985f3b8bb90909a6ea0270db3f2", size = 84964362, upload-time = "2026-10-01T09:59:15.467Z" },
+    { url = "https://files.pythonhosted.org/packages/f0/e6/70a1968be1dc55eac846553615f7e934ad1cfd53c63d95cbdbef2e5724c7/openvino-2026.5.0-23836-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:5610695f573834690d0ffe519dad048b10bf5a2ac482c24d0185fdaf534f2a5b", size = 34583934, upload-time = "2026-11-30T09:51:10.93Z" },
+    { url = "https://files.pythonhosted.org/packages/bf/8e/5e8e7909ba473e5f1af07d0027daa903e7d81706a2cfac3acb8b070e884e/openvino-2026.5.0-23836-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:8b179ce58daa77b753e9fd50ca3029c9bbdf0bda073362bdd572bbaab39f6b68", size = 59645207, upload-time = "2026-11-30T09:51:14.816Z" },
+    { url = "https://files.pythonhosted.org/packages/c3/c8/8bc63f8637a9e76874f48faa4177d0a98740ff5d6b4247c36b06481ed359/openvino-2026.5.0-23836-cp312-cp312-manylinux_2_35_aarch64.whl", hash = "sha256:2e4f8d51b009ee5a363037399bf443b7297781a471435c1a1866c83ef4886d9c", size = 31389896, upload-time = "2026-11-30T09:51:17.981Z" },
+    { url = "https://files.pythonhosted.org/packages/80/1d/8f02b1cbe13ba4b6479db1f7c2658bb55507d7f0afde616ded73eee71023/openvino-2026.5.0-23836-cp312-cp312-win_amd64.whl", hash = "sha256:230875c405c223e425bf979db09637f37e44cefe2897f5909c75a1a07b6a5c36", size = 86806678, upload-time = "2026-11-30T09:51:22.585Z" },
+    { url = "https://files.pythonhosted.org/packages/5b/dc/95a4f76b23deebc7e37711514c46ea7dec4ed8d62d1c5b3679289a3d9f4e/openvino-2026.5.0-23836-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:d1748fff5d834a0dcdb6a716b3987bef7bdf6feee41d6ef64a558e60450c5b5e", size = 34584421, upload-time = "2026-11-30T09:51:26.334Z" },
+    { url = "https://files.pythonhosted.org/packages/98/e8/6cc822c1bd39c5dae7c3f64adda3bc2ebaf835570dbac674bba19ac4772a/openvino-2026.5.0-23836-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:97be34dd945786fba643ed3497adc881dff2bbe9d4777d4d02e8eae3f2357684", size = 59646007, upload-time = "2026-11-30T09:51:30.095Z" },
+    { url = "https://files.pythonhosted.org/packages/45/4e/14f72d4137fd4ec8b6b7051ef58345efb25f066b7b9d47c5c349a0ed8ed1/openvino-2026.5.0-23836-cp313-cp313-manylinux_2_35_aarch64.whl", hash = "sha256:4b13b0c311ce2958b7a74629ffab219fb6a24e8e1d4a991e47eafac3c2d5bcc7", size = 31390245, upload-time = "2026-11-30T09:51:33.897Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/40/16fb49e27db79ce58606c896f399fbe180afa477c4ae98b818595a733250/openvino-2026.5.0-23836-cp313-cp313-win_amd64.whl", hash = "sha256:c1880df70f8ed3cd03b7daf5f6e5c7c7b4cc88f087fc6c0578111c43d35bdaa1", size = 86806710, upload-time = "2026-11-30T09:51:38.615Z" },
 ]
 
 [[package]]
@@ -1800,16 +1800,16 @@ wheels = [
 
 [[package]]
 name = "openvino-tokenizers"
-version = "2026.4.1.0"
+version = "2026.5.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "openvino" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d7/1e/95206bde53f46bca17e3d9e04e6d8ed4bbf6be56a866d6805ab2bda325c8/openvino_tokenizers-2026.4.1.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:ebdf1c297aa12abc15b1cccf13c1c47c46308d4b7527d4f05e68cd3e7743ec53", size = 1620236, upload-time = "2026-10-01T10:00:39.741Z" },
-    { url = "https://files.pythonhosted.org/packages/8d/63/03b056370f6fa951256a1190b56e582b9315cab559e5338b3133b6eb87b1/openvino_tokenizers-2026.4.1.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:f30dc9d6dd9e485b10495bcf72fc257f33bf35938da783fbb8f17c98c5ab517f", size = 1857119, upload-time = "2026-10-01T10:00:41.15Z" },
-    { url = "https://files.pythonhosted.org/packages/f0/8b/8ec5330aec4934c56f99959a03c73e45cd64da64182a50fbe86861a468fc/openvino_tokenizers-2026.4.1.0-py3-none-manylinux_2_31_aarch64.whl", hash = "sha256:3281bb8ba2347b3be23b77ac1c9d8ea93b52b66a4ae781d9e0e4ee2b71dea313", size = 1764145, upload-time = "2026-10-01T10:00:42.326Z" },
-    { url = "https://files.pythonhosted.org/packages/7a/8f/3d8386a8ad50a02e51320028730aa8e65814c28d3bd9d20d6ecb01636421/openvino_tokenizers-2026.4.1.0-py3-none-win_amd64.whl", hash = "sha256:e6250eae9d00704249d21bfd8ad1600de2e49635aa2dcbb6e54a6aa9087f052d", size = 1560547, upload-time = "2026-10-01T10:00:43.782Z" },
+    { url = "https://files.pythonhosted.org/packages/2e/af/eb0bc546b70855f7c60e19116fa80ee7aaa20999c8fccd53bdd8019a0ed4/openvino_tokenizers-2026.5.0.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:8172be4a68f41c1f8d0200e7dd35e798decf226cec030f820b22625a6549b948", size = 1620644, upload-time = "2026-11-30T11:13:33.874Z" },
+    { url = "https://files.pythonhosted.org/packages/83/b7/6fa297cf8bb8cf2e08af8f02222d73b399aa7264d19819192f497c7ff075/openvino_tokenizers-2026.5.0.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:1ee33d81c67272b21bbb7146142cb1d5d7b69ab58ff30240927cc4d245503d46", size = 1858092, upload-time = "2026-11-30T11:13:35.292Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/b8/5e76500510143b748099bedc88b0ad0ebb309d262e4ea869bc57d25ee58c/openvino_tokenizers-2026.5.0.0-py3-none-manylinux_2_31_aarch64.whl", hash = "sha256:1a96dad22ca9688f455ce6b9dbc953011a5b83bf3403fa6fb8b8a363e58e3869", size = 1764187, upload-time = "2026-11-30T11:13:36.451Z" },
+    { url = "https://files.pythonhosted.org/packages/a4/16/f2819007b5db945f5ca59269fe885eb425431f6f88bf0752433c9f3457b9/openvino_tokenizers-2026.5.0.0-py3-none-win_amd64.whl", hash = "sha256:020adbc841f65cb52b396a84a2dc62a816fd06a4c928ef2e1ecc3e3c91c6d19c", size = 1560950, upload-time = "2026-11-30T11:13:37.82Z" },
 ]
 
 [[package]]
@@ -1992,17 +1992,17 @@ requires-dist = [
     { name = "opencv-python-headless" },
     { name = "opencv-python-headless", marker = "extra == 'basler'" },
     { name = "opencv-python-headless", marker = "extra == 'capture'" },
-    { name = "openvino", specifier = ">=2026.4.0" },
-    { name = "openvino-tokenizers", specifier = ">=2026.4.0.0" },
+    { name = "openvino", specifier = ">=2026.5.0" },
+    { name = "openvino-tokenizers", specifier = ">=2026.5.0.0" },
     { name = "physicalai-mujoco-plugin", marker = "python_full_version >= '3.12' and extra == 'plugin-mujoco'", editable = "plugins/robots/physicalai-mujoco-plugin" },
     { name = "physicalai-rebot-b601-plugin", marker = "python_full_version >= '3.12' and extra == 'plugin-rebot-b601'", editable = "plugins/robots/physicalai-rebot-b601-plugin" },
     { name = "physicalai-so101-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and extra == 'plugin-so101'", editable = "plugins/robots/physicalai-so101-plugin" },
     { name = "physicalai-so101-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and extra == 'robots'", editable = "plugins/robots/physicalai-so101-plugin" },
     { name = "physicalai-so101-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and extra == 'so101'", editable = "plugins/robots/physicalai-so101-plugin" },
     { name = "physicalai-stararm-plugin", marker = "python_full_version >= '3.12' and extra == 'plugin-stararm'", editable = "plugins/robots/physicalai-stararm-plugin" },
-    { name = "physicalai-trossen-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and ((sys_platform == 'darwin' and extra == 'plugin-trossen') or (sys_platform == 'linux' and extra == 'plugin-trossen'))", editable = "plugins/robots/physicalai-trossen-plugin" },
-    { name = "physicalai-trossen-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and ((sys_platform == 'darwin' and extra == 'robots') or (sys_platform == 'linux' and extra == 'robots'))", editable = "plugins/robots/physicalai-trossen-plugin" },
-    { name = "physicalai-trossen-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and ((sys_platform == 'darwin' and extra == 'trossen') or (sys_platform == 'linux' and extra == 'trossen'))", editable = "plugins/robots/physicalai-trossen-plugin" },
+    { name = "physicalai-trossen-plugin", marker = "(python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin' and extra == 'plugin-trossen') or (python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'linux' and extra == 'plugin-trossen')", editable = "plugins/robots/physicalai-trossen-plugin" },
+    { name = "physicalai-trossen-plugin", marker = "(python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin' and extra == 'robots') or (python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'linux' and extra == 'robots')", editable = "plugins/robots/physicalai-trossen-plugin" },
+    { name = "physicalai-trossen-plugin", marker = "(python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'darwin' and extra == 'trossen') or (python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'linux' and extra == 'trossen')", editable = "plugins/robots/physicalai-trossen-plugin" },
     { name = "psutil", marker = "extra == 'observer-rerun'", specifier = ">=5.9" },
     { name = "pydantic", specifier = ">=2.5" },
     { name = "pynokhwa", specifier = "==0.1.4" },
