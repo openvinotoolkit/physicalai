@@ -68,7 +68,6 @@ class PolicySource(ActionSource):
         self._bus: _CallbackBus | None = None
         self._session_id: str = ""
         self._connected = False
-        self._refusal: ExecutionModeError | None = None
         self._state_lock = threading.RLock()
         self._history = (
             ObservationHistory(ObservationHistorySpec.model_validate(observation_history))
@@ -91,17 +90,6 @@ class PolicySource(ActionSource):
         return self._model
 
     @property
-    def refusal(self) -> ExecutionModeError | None:
-        """The error the execution refused this model with in the last ``connect()``, or ``None``.
-
-        A refused source never connects, so ``disconnect()`` leaves the model open for its owner.
-
-        Returns:
-            The refusal, or ``None`` when the last ``connect()`` was not refused.
-        """
-        return self._refusal
-
-    @property
     def action_queue(self) -> ActionQueue:
         """Underlying action queue, exposed for end-of-run stats access.
 
@@ -114,7 +102,8 @@ class PolicySource(ActionSource):
         """Inject bus/session into execution and start it.
 
         Raises:
-            ExecutionModeError: The execution refused the model; kept as :attr:`refusal`. The model stays open.
+            ExecutionModeError: The execution refused the model, with this source as its ``source``. A refused
+                source never connects, so ``disconnect()`` leaves the model open for its owner.
         """
         with self._state_lock:
             if self._connected:
@@ -122,11 +111,11 @@ class PolicySource(ActionSource):
             self._bus = bus
             self._session_id = session_id
             self._execution.set_bus(bus, session_id)
-            self._refusal = None
             try:
                 self._execution.start(self._model, self._action_queue)
             except ExecutionModeError as refusal:
-                self._refusal = refusal
+                # Marks the error, not this source: keeping the error here would keep its traceback's frames alive.
+                refusal.source = self
                 raise
             try:
                 if self._supports_reset:

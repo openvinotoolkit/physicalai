@@ -389,7 +389,7 @@ class TestRunDispatcher:
             run_module.run(parser, cfg)
 
         assert ("manifest lists the RTC inputs" in str(raised.value)) is refused
-        assert (source.refusal is raised.value) is refused
+        assert (raised.value.source is source) is refused
         assert _Model.closes == 1
 
     def test_defaults_to_none_duration(self) -> None:

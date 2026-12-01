@@ -181,10 +181,10 @@ def _close_refused_model(runtime: RobotRuntime, error: Exception) -> None:
     Here that is this command, which built it, so it closes it here, once. Only that refusal counts: any other
     error, even another ``ExecutionModeError``, came after a connect whose ``disconnect()`` closes the model.
     """
-    from physicalai.runtime import PolicySource  # noqa: PLC0415  # keep `run --help` fast
+    from physicalai.runtime import ExecutionModeError, PolicySource  # noqa: PLC0415  # keep `run --help` fast
 
     source = runtime.action_source
-    if not isinstance(source, PolicySource) or source.refusal is None or error is not source.refusal:
+    if not isinstance(source, PolicySource) or not isinstance(error, ExecutionModeError) or error.source is not source:
         return
     close = getattr(type(source.model), "close", None)
     if close is None:

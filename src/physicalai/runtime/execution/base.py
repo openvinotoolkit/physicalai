@@ -33,15 +33,19 @@ class ExecutionModeError(ValueError):
     ``SyncExecution`` or ``AsyncExecution``.
     """
 
+    source: object | None = None
+    """The action source whose ``connect()`` was refused, set by ``PolicySource``; ``None`` otherwise."""
+
 
 def check_export_mode(model: object, execution: str, *, rtc: bool) -> None:
     """Refuse a model whose export does not match the execution mode, or warn when that is unknown.
 
     The manifest's ``input_features`` decide: Studio lists the RTC inputs there
     exactly when it traces them into the graph, so an export that lists them is
-    an RTC export. One that lists only some of them is refused in every mode. A
-    model without input features (an older export or a remote model) gets a
-    warning and starts.
+    an RTC export. One that lists only some of them is refused in every mode,
+    and so is one whose graph takes other RTC inputs than it lists, when the
+    adapter reports the graph's ``input_names``. A model without input features
+    (an older export or a remote model) gets a warning and starts.
 
     Args:
         model: The model passed to ``start()``.
@@ -50,8 +54,9 @@ def check_export_mode(model: object, execution: str, *, rtc: bool) -> None:
 
     Raises:
         ExecutionModeError: An RTC export under an execution without RTC, an
-            export without RTC inputs under ``RTCExecution``, or an export that
-            lists only some of the RTC inputs.
+            export without RTC inputs under ``RTCExecution``, an export that
+            lists only some of the RTC inputs, or one whose graph does not take
+            the RTC inputs its manifest lists.
     """
     features = getattr(model, "input_features", None)
     if not isinstance(features, list) or not features:
@@ -71,6 +76,16 @@ def check_export_mode(model: object, execution: str, *, rtc: bool) -> None:
         return
     names = {feature.name for feature in features}
     rtc_inputs = [name for name in RTC_INPUTS if name in names]
+    graph = getattr(getattr(model, "adapter", None), "input_names", None)
+    if isinstance(graph, list | tuple) and graph:  # empty or unknown (remote, torch): the manifest decides
+        graph_rtc_inputs = [name for name in RTC_INPUTS if name in graph]
+        if graph_rtc_inputs != rtc_inputs:
+            msg = (
+                f"This model's export is broken, so {execution} cannot run it: its manifest lists"
+                f" {_rtc_listing(rtc_inputs)} in its input features, but its graph takes"
+                f" {_rtc_listing(graph_rtc_inputs)}. Export the model again."
+            )
+            raise ExecutionModeError(msg)
     if rtc_inputs and len(rtc_inputs) < len(RTC_INPUTS):
         msg = (
             f"This model's manifest lists only some of the real-time chunking (RTC) inputs ({', '.join(rtc_inputs)})"
@@ -92,6 +107,10 @@ def check_export_mode(model: object, execution: str, *, rtc: bool) -> None:
             " SyncExecution or AsyncExecution."
         )
         raise ExecutionModeError(msg)
+
+
+def _rtc_listing(names: list[str]) -> str:
+    return f"the RTC inputs {', '.join(names)}" if names else "none of the RTC inputs"
 
 
 class Execution(ABC):

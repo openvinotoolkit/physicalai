@@ -14,7 +14,13 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 
 from physicalai.config import export_config
-from physicalai.runtime.execution.base import NOT_STARTED, Execution, WorkerDiedError, check_export_mode
+from physicalai.runtime.execution.base import (
+    NOT_STARTED,
+    Execution,
+    ExecutionModeError,
+    WorkerDiedError,
+    check_export_mode,
+)
 
 if TYPE_CHECKING:
     from physicalai.inference.model import InferenceModel
@@ -72,6 +78,8 @@ class AsyncExecution(Execution):
         self._thread: threading.Thread | None = None
         self._death_cause: BaseException | None = None
         self._inference_count: int = 0
+        # Set by a refused start(): warmup() and maybe_request() refuse until a start() succeeds.
+        self._refused = False
         # Incarnation counter bumped by start()/reset(). Each observation handed
         # to the worker carries the current value; if reset() lands while
         # inference is in flight, the worker's incarnation no longer matches
@@ -94,14 +102,17 @@ class AsyncExecution(Execution):
                 a short grace period. Running anyway would put two threads
                 through one ``InferenceModel``, which is not synchronised.
             ExecutionModeError: If the model was exported with real-time chunking
-                (RTC), or its manifest lists only some of the RTC inputs. Checked
-                after the previous worker is gone, before a new one starts.
+                (RTC), its manifest lists only some of the RTC inputs, or its graph
+                takes other RTC inputs than its manifest lists. Checked first, so a
+                refused start changes nothing a running warmup, refill or worker uses.
         """  # noqa: DOC502 — raised by the delegated _await_previous_worker(), but callers see it here.
+        try:
+            check_export_mode(model, type(self).__name__, rtc=False)
+        except ExecutionModeError:
+            self._refused = True
+            raise
+        self._refused = False
         self._await_previous_worker()
-        # Unbound until the check passes: a refused start leaves nothing to warm up or infer into.
-        self._model = None
-        self._queue = None
-        check_export_mode(model, type(self).__name__, rtc=False)
 
         self._model = model
         self._queue = cast("ChunkedActionQueue", action_queue)
@@ -161,9 +172,9 @@ class AsyncExecution(Execution):
         """Run one inference in main thread, seed queue, discover chunk_size.
 
         Raises:
-            RuntimeError: If start() has not been called.
+            RuntimeError: If start() has not been called, or the last start() was refused.
         """
-        if self._model is None or self._queue is None:
+        if self._refused or self._model is None or self._queue is None:
             raise RuntimeError(NOT_STARTED)
         with self._lock:
             incarnation = self._incarnation
@@ -183,10 +194,10 @@ class AsyncExecution(Execution):
         """Submit observation for background inference if queue is low and worker idle.
 
         Raises:
-            RuntimeError: If start() has not been called.
+            RuntimeError: If start() has not been called, or the last start() was refused.
             WorkerDiedError: If the inference thread has died.
         """
-        if self._queue is None:
+        if self._refused or self._queue is None:
             raise RuntimeError(NOT_STARTED)
         if self._thread is not None and not self._thread.is_alive() and self._death_cause is not None:
             msg = f"Inference thread died: {self._death_cause}"

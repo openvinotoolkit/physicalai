@@ -5,11 +5,13 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import re
 import threading
 import time
+import weakref
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -580,10 +582,11 @@ def test_a_refused_policy_source_leaves_the_caller_s_model_open_for_the_matching
     adapter.close.assert_called_once()
 
 
-def test_an_async_restart_waits_for_the_old_worker_before_checking_the_new_model(
+def test_an_async_restart_with_a_worker_still_inside_the_model_closes_nothing(
     tmp_path: Path, adapter: MagicMock
 ) -> None:
-    """A worker still inside the model makes start() refuse the restart as on main, and nothing closes the model."""
+    """The mode is checked first: an RTC export is refused without touching the old worker. A matching model still
+    meets the previous-worker guard, as on main. Nothing closes the model."""
     adapter.input_names = ["state"]
     model = InferenceModel(_make_export_dir(tmp_path, rtc=False))
     inside, release = threading.Event(), threading.Event()
@@ -611,11 +614,18 @@ def test_an_async_restart_waits_for_the_old_worker_before_checking_the_new_model
             patch("physicalai.runtime.execution.async_execution._STRAGGLER_GRACE_S", 0.05),
         ):
             execution.stop()
-            # An RTC export would be refused, but the worker guard comes first.
+            straggler = execution._thread  # noqa: SLF001
             (tmp_path / "rtc").mkdir()
+            adapter.input_names = ["state", *RTC_INPUTS]
             rtc_model = InferenceModel(_make_export_dir(tmp_path / "rtc"))
-            with pytest.raises(RuntimeError, match="still inside the model"):
+            with pytest.raises(ExecutionModeError):
                 execution.start(rtc_model, ChunkedActionQueue())
+            assert execution._thread is straggler  # noqa: SLF001
+            assert straggler is not None
+            assert straggler.is_alive()
+            adapter.input_names = ["state"]
+            with pytest.raises(RuntimeError, match="still inside the model"):
+                execution.start(model, ChunkedActionQueue())
     finally:
         release.set()
     adapter.close.assert_not_called()
@@ -766,6 +776,203 @@ def test_a_warmup_that_overlaps_a_refused_rtc_restart_fails_at_once(tmp_path: Pa
     assert len(outcome) == 1
     assert isinstance(outcome[0], RuntimeError)
     assert "start() must be called" in str(outcome[0])
+
+
+# --- a manifest that disagrees with the graph: a broken export, refused in every mode --------------------------------
+
+BROKEN_EXPORT = (
+    "This model's export is broken, so {mode} cannot run it: its manifest lists {manifest} in its input features,"
+    " but its graph takes {graph}. Export the model again."
+)
+
+
+def _listing(names: list[str]) -> str:
+    return f"the RTC inputs {', '.join(names)}" if names else "none of the RTC inputs"
+
+
+def _execution_for(mode: type) -> tuple[Any, Any]:
+    if mode is RTCExecution:
+        return RTCExecution(chunk_size=CHUNK, execution_horizon=2), RTCActionQueue()
+    return mode(), ChunkedActionQueue()
+
+
+@pytest.mark.parametrize("backend", ["onnx", "openvino"])
+@pytest.mark.parametrize("mode", [SyncExecution, AsyncExecution, RTCExecution])
+@pytest.mark.parametrize("manifest_rtc", [True, False], ids=["rtc-manifest-plain-graph", "plain-manifest-rtc-graph"])
+def test_every_mode_refuses_a_manifest_swapped_with_another_graph(
+    tmp_path: Path, backend: str, mode: type, manifest_rtc: bool
+) -> None:
+    export_dir = _make_export_dir(tmp_path, backend=backend, rtc=manifest_rtc)
+    if not manifest_rtc:
+        _write_toy_model(export_dir, backend)
+    elif backend == "onnx":
+        (export_dir / "model.onnx").write_bytes(_plain_onnx_model())
+    else:
+        _write_toy_plain_openvino_model(export_dir / "model.xml")
+    model = InferenceModel(export_dir)
+    execution, queue = _execution_for(mode)
+    original_start = threading.Thread.start
+
+    with (
+        patch.object(threading.Thread, "start", autospec=True, side_effect=original_start) as thread_start,
+        patch.object(model.adapter, "predict", wraps=model.adapter.predict) as predict,
+        pytest.raises(ExecutionModeError) as refused,
+    ):
+        execution.start(model, queue)
+
+    listed, taken = (RTC_INPUTS, []) if manifest_rtc else ([], RTC_INPUTS)
+    assert str(refused.value) == BROKEN_EXPORT.format(mode=mode.__name__, manifest=_listing(listed), graph=_listing(taken))
+    thread_start.assert_not_called()
+    predict.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", [SyncExecution, AsyncExecution, RTCExecution])
+@pytest.mark.parametrize(
+    ("listed", "taken"),
+    [
+        (RTC_INPUTS, ["prev_chunk_left_over", "max_guidance_weight"]),
+        (["prev_chunk_left_over", "max_guidance_weight"], RTC_INPUTS),
+        (["inference_delay"], ["execution_horizon"]),
+    ],
+    ids=["graph-takes-some", "manifest-lists-some", "different-subsets"],
+)
+def test_every_mode_refuses_a_graph_that_takes_only_part_of_the_listed_rtc_inputs(
+    tmp_path: Path, adapter: MagicMock, mode: type, listed: list[str], taken: list[str]
+) -> None:
+    adapter.input_names = ["state", *taken]
+    model = InferenceModel(_make_export_dir(tmp_path, listed=listed))
+    execution, queue = _execution_for(mode)
+
+    with pytest.raises(ExecutionModeError) as refused:
+        execution.start(model, queue)
+
+    assert str(refused.value) == BROKEN_EXPORT.format(mode=mode.__name__, manifest=_listing(listed), graph=_listing(taken))
+    adapter.predict.assert_not_called()
+
+
+@pytest.mark.parametrize("names", [[], None], ids=["empty", "unknown"])
+def test_without_graph_input_names_the_manifest_decides(tmp_path: Path, adapter: MagicMock, names: Any) -> None:  # noqa: ANN401
+    adapter.input_names = names
+    model = InferenceModel(_make_export_dir(tmp_path))
+
+    with pytest.raises(ExecutionModeError, match=re.escape(RTC_EXPORT_IN_SYNC.format(mode="SyncExecution"))):
+        SyncExecution().start(model, ChunkedActionQueue())
+    rtc = RTCExecution(chunk_size=CHUNK, execution_horizon=2)
+    rtc.start(model, RTCActionQueue())
+    rtc.stop()
+
+
+# --- a refused restart changes nothing that a running warmup or request uses -----------------------------------------
+
+
+@pytest.mark.parametrize("mode", [SyncExecution, AsyncExecution])
+def test_a_warmup_inside_the_model_finishes_after_a_refused_restart(tmp_path: Path, mode: type) -> None:
+    """Interleaving: warmup() on the caller's thread is inside the model when a restart with an RTC export is
+    refused. The warmup finishes on the bindings it started with instead of pushing into a cleared queue."""
+    (tmp_path / "fits").mkdir()
+    (tmp_path / "rtc").mkdir()
+    fits = _real_model(tmp_path / "fits", "openvino", rtc=False)
+    rtc_export = _real_model(tmp_path / "rtc", "openvino", rtc=True)
+    execution = mode()
+    queue = ChunkedActionQueue()
+    execution.start(fits, queue)
+    execution.stop()
+    inside, release = threading.Event(), threading.Event()
+    real_predict = fits.adapter.predict
+
+    def held_predict(inputs: dict[str, Any]) -> dict[str, Any]:
+        inside.set()
+        release.wait(10)
+        return real_predict(inputs)
+
+    outcome: list[BaseException] = []
+
+    def warmup() -> None:
+        try:
+            execution.warmup(_state())
+        except BaseException as error:  # noqa: BLE001  # recorded for the assertion
+            outcome.append(error)
+
+    with patch.object(fits.adapter, "predict", side_effect=held_predict):
+        caller = threading.Thread(target=warmup, daemon=True)
+        caller.start()
+        try:
+            assert inside.wait(5)
+            with pytest.raises(ExecutionModeError):
+                execution.start(rtc_export, ChunkedActionQueue())
+        finally:
+            release.set()
+            caller.join(timeout=5)
+
+    assert not caller.is_alive()
+    assert outcome == []
+    assert queue.remaining == CHUNK
+    with pytest.raises(RuntimeError, match="start\\(\\) must be called"):
+        execution.warmup(_state())  # a later warmup is refused until a start succeeds
+
+
+def test_an_rtc_request_between_its_threshold_checks_survives_a_refused_restart(tmp_path: Path) -> None:
+    """Interleaving: maybe_request() has passed its first threshold check when a restart with a plain export is
+    refused. Its second check still finds the queue it started with."""
+    (tmp_path / "fits").mkdir()
+    (tmp_path / "plain").mkdir()
+    fits = _real_model(tmp_path / "fits", "openvino", rtc=True)
+    plain = _real_model(tmp_path / "plain", "openvino", rtc=False)
+    execution = RTCExecution(chunk_size=CHUNK, execution_horizon=2)
+    queue = RTCActionQueue()
+    execution.start(fits, queue)
+    execution.warmup(_state())
+    execution.stop()
+    entered, go = threading.Event(), threading.Event()
+
+    def paused_below_threshold(_threshold: int) -> bool:
+        if threading.current_thread().name == "request":
+            entered.set()
+            go.wait(10)
+        return True
+
+    outcome: list[BaseException] = []
+
+    def request() -> None:
+        try:
+            execution.maybe_request(_state())
+        except BaseException as error:  # noqa: BLE001  # recorded for the assertion
+            outcome.append(error)
+
+    with patch.object(queue, "below_threshold", side_effect=paused_below_threshold):
+        caller = threading.Thread(target=request, name="request", daemon=True)
+        caller.start()
+        try:
+            assert entered.wait(5)
+            with pytest.raises(ExecutionModeError):
+                execution.start(plain, RTCActionQueue())
+        finally:
+            go.set()
+            caller.join(timeout=5)
+
+    assert not caller.is_alive()
+    assert outcome == []
+
+
+def test_a_refused_policy_source_keeps_no_reference_to_the_refusal(tmp_path: Path, adapter: MagicMock) -> None:
+    """The source does not keep its refusal, so the refusal's traceback cannot keep the caller's frame alive."""
+    model = InferenceModel(_make_export_dir(tmp_path))
+    source = PolicySource(model=model, execution=SyncExecution())
+
+    class _Witness:
+        """Lives only in the caller's frame."""
+
+    def caller() -> weakref.ref[_Witness]:
+        witness = _Witness()
+        with pytest.raises(ExecutionModeError):
+            source.connect(bus=MagicMock(), session_id="probe")
+        return weakref.ref(witness)
+
+    witness = caller()
+    gc.collect()
+
+    assert witness() is None
+    adapter.close.assert_not_called()
 
 
 class TestDirectCalls:
