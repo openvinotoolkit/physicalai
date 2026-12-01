@@ -10,6 +10,7 @@ from concurrent.futures import Future, wait
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from math import isfinite
+from pathlib import Path
 from queue import Queue
 from threading import Event, Lock, Thread, current_thread
 from time import monotonic_ns
@@ -17,11 +18,15 @@ from typing import TYPE_CHECKING, Self
 
 from physicalai.graph.compiler import NANOSECONDS_PER_SECOND
 
+from .trace import Trace
+
 if TYPE_CHECKING:
     from types import TracebackType
 
     from physicalai.graph.compiler import ExecutionPlan, NodePlan
     from physicalai.graph.types import PortAddress
+
+    from .trace import TraceLane
 
 
 @dataclass
@@ -63,11 +68,12 @@ class _Mailbox:
 
 @dataclass(frozen=True)
 class _RunWindow:
-    """Timing, cancellation, and mailboxes shared by all schedules for one run."""
+    """Timing, cancellation, mailboxes, and optional tracing for one run."""
 
     start: int
     end: int
     mailboxes: Mapping[PortAddress, _Mailbox]
+    trace: Trace | None = None
     cancelled: Event = field(default_factory=Event)
 
 
@@ -99,6 +105,7 @@ class GraphExecutor:
         self._cleanup: ExitStack | None = None
         self._owner: Thread | None = None
         self._running = False
+        self._trace: Trace | None = None
         self.stats: dict[str, NodeStats] = {}
 
     def __enter__(self) -> Self:
@@ -221,19 +228,24 @@ class GraphExecutor:
     def _run_request(self, entries: tuple[NodePlan, ...], request: _RunRequest) -> None:
         """Run a dedicated-thread schedule and report its result to the caller."""
         try:
-            stats = self._run_schedule(entries, request.window)
+            stats = self._run_schedule(entries, request.window, thread_name=current_thread().name)
         except BaseException as exc:  # noqa: BLE001  # Always resolve the pending run result.
             request.window.cancelled.set()
             request.result.set_exception(exc)
         else:
             request.result.set_result(stats)
 
-    def run(self, duration_s: float) -> None:
+    def run(self, duration_s: float, *, trace: bool = False) -> None:
         """Start due steps until the run cutoff, without replaying missed ticks.
 
         Each call starts with empty input buffers and fresh deadlines and
         stats. Set up the graph first. A step that is already running is not
         interrupted at the cutoff.
+
+        Args:
+            duration_s: Seconds during which steps may start.
+            trace: Record this run for export to Perfetto. Each run replaces
+                the previous trace, even when tracing is disabled.
 
         Raises:
             RuntimeError: If setup is missing, a run is active, or an OnCaller
@@ -253,12 +265,29 @@ class GraphExecutor:
         self.stats = {}
         mailboxes = {edge.destination.address: _Mailbox() for edge in self._plan.cross_thread_edges}
         start = monotonic_ns()
-        window = _RunWindow(start, start + round(duration_ns), mailboxes)
+        self._trace = Trace(start) if trace else None
+        window = _RunWindow(start, start + round(duration_ns), mailboxes, trace=self._trace)
         self._running = True
         try:
             self.stats = self._run_threads(window)
         finally:
             self._running = False
+
+    def export_trace(self, path: str | Path) -> Path:
+        """Save the most recent run's trace as JSON that Perfetto can open.
+
+        A traced run that fails still retains the events recorded before the error.
+
+        Returns:
+            The path to the saved trace.
+
+        Raises:
+            RuntimeError: If a run is active or the latest run was not traced.
+        """
+        if self._running or self._trace is None:
+            msg = "GraphExecutor.export_trace() requires a finished run with trace=True"
+            raise RuntimeError(msg)
+        return self._trace.export(Path(path))
 
     def _run_threads(self, window: _RunWindow) -> dict[str, NodeStats]:
         """Run every thread plan against the same window and collect its stats.
@@ -273,7 +302,7 @@ class GraphExecutor:
                 request = _RunRequest(window)
                 state.requests.put_nowait(request)
                 pending.append(request.result)
-            stats = self._run_schedule(caller_entries, window)
+            stats = self._run_schedule(caller_entries, window, thread_name="caller")
             wait(pending)
         except BaseException:
             window.cancelled.set()
@@ -288,6 +317,8 @@ class GraphExecutor:
         self,
         entries: tuple[NodePlan, ...],
         window: _RunWindow,
+        *,
+        thread_name: str,
     ) -> dict[str, NodeStats]:
         """Run one thread's schedule within the shared run window.
 
@@ -298,6 +329,7 @@ class GraphExecutor:
         if not entries:
             return stats
 
+        lane = window.trace.add_lane(thread_name) if window.trace is not None else None
         inputs: dict[str, dict[str, object]] = {entry.node.name: {} for entry in entries}
         next_due = dict.fromkeys(inputs, window.start)
         end = window.end
@@ -317,7 +349,7 @@ class GraphExecutor:
                 if now < scheduled:
                     continue
 
-                next_deadline = self._run_tick(entry, scheduled, window, inputs, stats[name])
+                next_deadline = self._run_tick(entry, scheduled, window, inputs, stats[name], lane)
                 if next_deadline is None:
                     break
                 next_due[name] = next_deadline
@@ -327,7 +359,10 @@ class GraphExecutor:
             name = entry.node.name
             scheduled = next_due[name]
             if scheduled < end:
-                stats[name].missed_periods += (end - 1 - scheduled) // entry.period_ns + 1
+                missed = (end - 1 - scheduled) // entry.period_ns + 1
+                stats[name].missed_periods += missed
+                if lane is not None:
+                    lane.missed(name, scheduled, missed)
         return stats
 
     def _run_tick(
@@ -337,6 +372,7 @@ class GraphExecutor:
         window: _RunWindow,
         inputs: dict[str, dict[str, object]],
         stats: NodeStats,
+        lane: TraceLane | None,
     ) -> int | None:
         """Attempt one tick for a due node.
 
@@ -350,6 +386,8 @@ class GraphExecutor:
                 mailbox.read_into(values, destination.name)
         if not all(edge.destination.name in values for edge in entry.incoming):
             stats.missing_input_skips += 1
+            if lane is not None:
+                lane.missing_input(entry.node.name, scheduled, monotonic_ns())
         else:
             started = monotonic_ns()
             if started >= window.end or window.cancelled.is_set():
@@ -358,6 +396,8 @@ class GraphExecutor:
             stats.max_start_lateness_ns = max(stats.max_start_lateness_ns, started - scheduled)
             outputs = entry.node.step(**values)
             step_finished = monotonic_ns()
+            if lane is not None:
+                lane.step(entry.node.name, scheduled, started, step_finished)
             stats.steps += 1
             if step_finished - started > entry.period_ns:
                 stats.overruns += 1
@@ -367,6 +407,8 @@ class GraphExecutor:
         finished = min(monotonic_ns(), window.end - 1)
         missed = (finished - scheduled) // entry.period_ns
         stats.missed_periods += missed
+        if lane is not None and missed:
+            lane.missed(entry.node.name, scheduled + entry.period_ns, missed)
         return scheduled + (missed + 1) * entry.period_ns
 
     @staticmethod
