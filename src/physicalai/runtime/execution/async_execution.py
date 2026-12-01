@@ -94,8 +94,8 @@ class AsyncExecution(Execution):
                 a short grace period. Running anyway would put two threads
                 through one ``InferenceModel``, which is not synchronised.
             ExecutionModeError: If the model was exported with real-time chunking
-                (RTC). Checked after the previous worker is gone, before a new
-                one starts.
+                (RTC), or its manifest lists only some of the RTC inputs. Checked
+                after the previous worker is gone, before a new one starts.
         """  # noqa: DOC502 — raised by the delegated _await_previous_worker(), but callers see it here.
         self._await_previous_worker()
         # Unbound until the check passes: a refused start leaves nothing to warm up or infer into.

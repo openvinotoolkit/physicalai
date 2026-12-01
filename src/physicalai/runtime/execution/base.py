@@ -37,11 +37,11 @@ class ExecutionModeError(ValueError):
 def check_export_mode(model: object, execution: str, *, rtc: bool) -> None:
     """Refuse a model whose export does not match the execution mode, or warn when that is unknown.
 
-    The graph decides, through ``InferenceModel.rtc_inputs``: an export whose
-    graph takes any RTC input, under any of its names, is an RTC export. The
-    manifest is not used, as it can list RTC inputs the graph does not take. A
-    model that cannot tell (a remote model, or an adapter that does not name its
-    inputs) gets a warning and starts.
+    The manifest's ``input_features`` decide: Studio lists the RTC inputs there
+    exactly when it traces them into the graph, so an export that lists them is
+    an RTC export. One that lists only some of them is refused in every mode. A
+    model without input features (an older export or a remote model) gets a
+    warning and starts.
 
     Args:
         model: The model passed to ``start()``.
@@ -49,44 +49,49 @@ def check_export_mode(model: object, execution: str, *, rtc: bool) -> None:
         rtc: Whether the execution sends the RTC inputs (``RTCExecution``).
 
     Raises:
-        ExecutionModeError: An RTC export under an execution without RTC, or an
-            export without RTC inputs under ``RTCExecution``.
+        ExecutionModeError: An RTC export under an execution without RTC, an
+            export without RTC inputs under ``RTCExecution``, or an export that
+            lists only some of the RTC inputs.
     """
-    rtc_inputs = getattr(model, "rtc_inputs", None)
-    if not isinstance(rtc_inputs, tuple):
+    features = getattr(model, "input_features", None)
+    if not isinstance(features, list) or not features:
         if rtc:
             logger.warning(
-                "Could not verify that this model was exported with real-time chunking (RTC): it does not report its"
-                " graph inputs (a remote model, or an adapter that does not name them). RTCExecution sends the RTC"
-                " inputs; a model exported without RTC may ignore them and run unguided, or reject them."
+                "Could not verify that this model was exported with real-time chunking (RTC): its manifest lists no"
+                " input features (an older export, or a remote model). RTCExecution sends the RTC inputs; a model"
+                " exported without RTC may ignore them and run unguided, or reject them."
             )
         else:
             logger.warning(
-                "Could not verify that this model was exported without real-time chunking (RTC): it does not report"
-                " its graph inputs (a remote model, or an adapter that does not name them). %s does not send the RTC"
-                " inputs, so an RTC export runs only if the caller or a hook supplies them. Run an RTC export with"
-                " RTCExecution.",
+                "Could not verify that this model was exported without real-time chunking (RTC): its manifest lists"
+                " no input features (an older export, or a remote model). %s does not send the RTC inputs, so an RTC"
+                " export runs only if the caller or a hook supplies them. Run an RTC export with RTCExecution.",
                 execution,
             )
         return
+    names = {feature.name for feature in features}
+    rtc_inputs = [name for name in RTC_INPUTS if name in names]
+    if rtc_inputs and len(rtc_inputs) < len(RTC_INPUTS):
+        msg = (
+            f"This model's manifest lists only some of the real-time chunking (RTC) inputs ({', '.join(rtc_inputs)})"
+            f" in its input features, so {execution} cannot run it: an RTC export lists all of"
+            f" {', '.join(RTC_INPUTS)}, and an export without RTC lists none. Export the model again."
+        )
+        raise ExecutionModeError(msg)
     if rtc and not rtc_inputs:
         msg = (
-            "This model was exported without real-time chunking (RTC), so RTCExecution cannot run it: its graph"
-            f" takes none of the RTC inputs ({', '.join(RTC_INPUTS)}). Export it with RTC enabled, or run it with"
+            "This model was exported without real-time chunking (RTC), so RTCExecution cannot run it: its manifest"
+            f" lists none of the RTC inputs ({', '.join(RTC_INPUTS)}). Export it with RTC enabled, or run it with"
             " SyncExecution or AsyncExecution."
         )
         raise ExecutionModeError(msg)
     if not rtc and rtc_inputs:
         msg = (
-            f"This model was exported with real-time chunking (RTC), so {execution} cannot run it: its graph takes"
+            f"This model was exported with real-time chunking (RTC), so {execution} cannot run it: its manifest lists"
             f" the RTC inputs ({', '.join(rtc_inputs)}). Run it with RTCExecution, or export it without RTC to use"
             " SyncExecution or AsyncExecution."
         )
         raise ExecutionModeError(msg)
-    if rtc and len(rtc_inputs) < len(RTC_INPUTS):
-        logger.warning(
-            "This model's graph takes only some RTC inputs (%s); RTCExecution drops the others.", ", ".join(rtc_inputs)
-        )
 
 
 class Execution(ABC):

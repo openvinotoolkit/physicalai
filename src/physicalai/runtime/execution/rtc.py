@@ -232,8 +232,8 @@ class RTCExecution(Execution):
             RuntimeError: If the previous worker is still inside the model after
                 a short grace period. Running anyway would put two threads
                 through one ``InferenceModel``, which is not synchronised.
-            ExecutionModeError: If the model's graph takes none of the RTC inputs.
-                Raised before any worker starts.
+            ExecutionModeError: If the model's manifest lists none or only some
+                of the RTC inputs. Raised before any worker starts.
             ValueError: If the resolved chunk size does not admit the configured
                 execution horizon.
         """  # noqa: DOC502 — raised by the delegated _await_previous_worker(), but callers see it here.
@@ -248,7 +248,7 @@ class RTCExecution(Execution):
         # through the same unsynchronised model.
         self._await_previous_worker()
 
-        # A graph without RTC inputs would drop them and run every chunk unguided.
+        # An export without RTC inputs would drop them and run every chunk unguided.
         try:
             check_export_mode(model, type(self).__name__, rtc=True)
         except ExecutionModeError:

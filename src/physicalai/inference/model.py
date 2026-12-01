@@ -19,7 +19,7 @@ from physicalai.inference.adapters import adapter_registry, get_adapter
 from physicalai.inference.callbacks.base import Callback
 from physicalai.inference.component_factory import instantiate_component, resolve_artifact
 from physicalai.inference.constants import ACTION, IMAGES, RTC_INPUTS
-from physicalai.inference.data.features import InferenceFeature, InferenceFeatureType
+from physicalai.inference.data.features import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
 from physicalai.inference.manifest import ComponentSpec, Manifest
 from physicalai.inference.postprocessors.base import Postprocessor
 from physicalai.inference.preprocessors.base import Preprocessor
@@ -62,53 +62,35 @@ def _training_camera_order(features: list[InferenceFeature]) -> list[str]:
     return names if len(names) > 1 else []
 
 
-_FLOATS = frozenset({np.dtype(np.float16), np.dtype(np.float32), np.dtype(np.float64)})
-_INTS = frozenset({np.dtype(np.int32), np.dtype(np.int64)})
+# NumPy dtype of each element type the manifest can declare for an RTC input.
+_RTC_DTYPES = {InferenceFeatureDtype.FLOAT32: np.dtype(np.float32), InferenceFeatureDtype.INT64: np.dtype(np.int64)}
 
 
-def _as_graph_input(name: str, value: Any, dtype: np.dtype | None, *, declares_dtypes: bool) -> Any:  # noqa: ANN401
-    """Return ``value`` as the graph takes it.
+def _as_declared(name: str, value: Any, features: list[InferenceFeature]) -> Any:  # noqa: ANN401
+    """Return the RTC input ``value`` as the manifest's input features declare it.
 
-    Only for adapters that declare input types (the built-in OpenVINO and ONNX
-    Runtime adapters); others get ``value`` unchanged, as before. ONNX Runtime
-    rejects NumPy scalars such as ``np.int64(0)``, so scalars become rank-0
-    arrays. A float16, float32 or float64 array becomes the one of these the
-    graph declares (manifest stats turn float32 inputs into float64), and int64
-    and int32 convert into each other. Anything else is left to the backend.
+    Unchanged when they do not declare it. ONNX Runtime rejects NumPy scalars
+    such as ``np.int64(0)``, so scalars become rank-0 arrays. A float array
+    becomes the declared float type (manifest stats turn float32 inputs into
+    float64) and an int array the declared int type. Anything else is left to
+    the backend.
 
     Raises:
-        ValueError: If a value does not fit the declared type (overflow).
+        ValueError: If a float value does not fit the declared type (overflow).
     """
-    if not declares_dtypes:
+    dtype = next((_RTC_DTYPES.get(feature.dtype) for feature in features if feature.name == name), None)
+    if dtype is None:
         return value
     if isinstance(value, np.generic):
         value = np.asarray(value)
-    if dtype is None or not isinstance(value, np.ndarray) or value.dtype == dtype:
+    if not isinstance(value, np.ndarray) or value.dtype == dtype or value.dtype.kind != dtype.kind:
         return value
-    if value.dtype in _FLOATS and dtype in _FLOATS:
-        with np.errstate(over="ignore"):  # overflow is checked just below
-            cast = value.astype(dtype)
-        if not np.array_equal(np.isfinite(cast), np.isfinite(value)):
-            msg = f"Input '{name}' has {value.dtype} values outside the range of the graph's {dtype}"
-            raise ValueError(msg)
-        return cast
-    if value.dtype in _INTS and dtype in _INTS:
-        info = np.iinfo(dtype)
-        if value.size and (value.min() < info.min or value.max() > info.max):
-            msg = f"Input '{name}' has {value.dtype} values outside the range of the graph's {dtype}"
-            raise ValueError(msg)
-        return value.astype(dtype)
-    return value
-
-
-def _input_aliases(adapter: object) -> dict[str, tuple[str, ...]]:
-    """Get the adapter's other names for each named input.
-
-    Returns:
-        Mapping from input name to its other names; empty when the adapter reports none.
-    """
-    aliases = getattr(adapter, "input_aliases", None)
-    return aliases if isinstance(aliases, dict) else {}
+    with np.errstate(over="ignore"):  # overflow is checked just below
+        cast = value.astype(dtype)
+    if not np.array_equal(np.isfinite(cast), np.isfinite(value)):
+        msg = f"Input '{name}' has {value.dtype} values outside the range of the declared {dtype}"
+        raise ValueError(msg)
+    return cast
 
 
 def _with_keys_in_order(mapping: dict[str, Any], keys: list[str]) -> dict[str, Any]:
@@ -268,25 +250,6 @@ class InferenceModel:
             self.chunk_size,
             time.monotonic() - load_started,
         )
-
-    @property
-    def rtc_inputs(self) -> tuple[str, ...] | None:
-        """The RTC inputs the graph takes, or ``None`` when that is unknown.
-
-        An export that takes any of them was exported with real-time chunking
-        (RTC) and runs only under ``RTCExecution``; one that takes none runs
-        only under ``SyncExecution`` or ``AsyncExecution``. Each refuses the
-        other kind in ``start()``. Every name of a graph input counts, so an
-        input whose tensor is named both ``w`` and ``max_guidance_weight`` takes
-        ``max_guidance_weight``. Unknown when the adapter does not name its
-        inputs or there is no local adapter (a remote model).
-        """
-        graph_inputs = getattr(getattr(self, "adapter", None), "input_names", None)
-        if not graph_inputs:
-            return None
-        aliases = _input_aliases(self.adapter)
-        names = {alias for name in graph_inputs for alias in (name, *aliases.get(name, ()))}
-        return tuple(name for name in RTC_INPUTS if name in names)
 
     @property
     def chunk_size(self) -> int:
@@ -552,12 +515,12 @@ class InferenceModel:
 
         Flattens nested dicts using dot notation (e.g., ``{"obs": {"image": x}}``
         becomes ``{"obs.image": x}``), then filters to only the keys the adapter
-        expects. Only the four RTC inputs are converted, and only for adapters
-        that declare input types: NumPy scalars become rank-0 arrays, a float
-        array becomes the float16, float32 or float64 the graph declares (stats in
-        float64 would otherwise turn the float32 tail into float64, which ONNX
-        Runtime rejects), and int64 and int32 convert into each other when the
-        values fit. Every other input reaches the adapter unchanged.
+        expects. Only the four RTC inputs are converted, and only when the
+        manifest's ``input_features`` declare them: NumPy scalars become rank-0
+        arrays, a float array becomes the declared float type (stats in float64
+        would otherwise turn the float32 tail into float64, which ONNX Runtime
+        rejects), and an int array the declared int type. Every other input
+        reaches the adapter unchanged.
 
         Args:
             inputs: Input dict mapping names to arrays. Values
@@ -575,8 +538,6 @@ class InferenceModel:
         expected = self.adapter.input_names
 
         if expected:
-            declared = getattr(self.adapter, "input_dtypes", None)
-            dtypes: dict[str, np.dtype] = declared if isinstance(declared, dict) else {}
             flat_inputs: dict[str, np.ndarray] = {}
             for key, value in inputs.items():
                 if isinstance(value, dict):
@@ -600,7 +561,7 @@ class InferenceModel:
                 if k in flat_inputs:
                     value = flat_inputs[k]
                     if k in RTC_INPUTS:
-                        value = _as_graph_input(k, value, dtypes.get(k), declares_dtypes=bool(dtypes))
+                        value = _as_declared(k, value, self.input_features)
                     filtered[k] = value
                 else:
                     msg = f"Expected input '{k}' not found in inputs.\nAvailable keys: {list(flat_inputs.keys())}"

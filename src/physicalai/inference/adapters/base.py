@@ -74,39 +74,6 @@ class RuntimeAdapter(ABC):
             List of output tensor names
         """
 
-    @property
-    def input_dtypes(self) -> dict[str, np.dtype]:
-        """Get the element type each named model input declares, where the backend reports one.
-
-        :class:`~physicalai.inference.model.InferenceModel` converts only the
-        four RTC inputs (``prev_chunk_left_over``, ``inference_delay``,
-        ``max_guidance_weight``, ``execution_horizon``), and only when this
-        mapping is not empty: a NumPy scalar becomes a rank-0 array, a float16,
-        float32 or float64 array becomes the float type declared here, and int64
-        and int32 convert into each other when the values fit. Every other input,
-        such as ``state``, reaches :meth:`predict` unchanged, so its dtype must
-        already match the graph. The default declares none.
-
-        Returns:
-            Mapping from input name to NumPy dtype.
-        """
-        return {}
-
-    @property
-    def input_aliases(self) -> dict[str, tuple[str, ...]]:
-        """Get the other names of each named input, for backends where one input has several.
-
-        Keyed by the names in :attr:`input_names`. An OpenVINO tensor can carry
-        several names. Only used to tell an RTC export:
-        :attr:`~physicalai.inference.model.InferenceModel.rtc_inputs` counts
-        every name. Inputs are still fed under the :attr:`input_names` names.
-        The default declares none.
-
-        Returns:
-            Mapping from input name to its other names.
-        """
-        return {}
-
     def close(self) -> None:  # noqa: B027  # Optional hook with a no-op default.
         """Release resources such as worker processes or device memory.
 

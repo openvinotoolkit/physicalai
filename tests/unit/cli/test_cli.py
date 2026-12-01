@@ -22,6 +22,8 @@ from physicalai.cli import run as run_module
 from physicalai.cli._discovery import discover_subcommands  # noqa: PLC2701
 from physicalai.cli._spec import Dispatch, SubcommandSpec  # noqa: PLC2701
 from physicalai.cli.main import main
+from physicalai.inference.constants import RTC_INPUTS
+from physicalai.inference.data.features import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
 from physicalai.robot.interface import RobotObservation
 from physicalai.runtime import ExecutionModeError, PolicySource, RobotRuntime, SyncExecution
 
@@ -359,7 +361,10 @@ class TestRunDispatcher:
 
         class _Model:
             closes = 0
-            rtc_inputs: tuple[str, ...] = ("prev_chunk_left_over",) if refused else ()
+            input_features = [
+                InferenceFeature(InferenceFeatureType.COMMON, (), name, InferenceFeatureDtype.FLOAT32)
+                for name in (RTC_INPUTS if refused else ("state",))
+            ]
 
             def predict_action_chunk(self, _observation: dict) -> np.ndarray:
                 return np.zeros((4, 2), dtype=np.float32)
@@ -383,7 +388,7 @@ class TestRunDispatcher:
             inst.return_value = MagicMock(runtime=runtime)
             run_module.run(parser, cfg)
 
-        assert ("graph takes the RTC inputs" in str(raised.value)) is refused
+        assert ("manifest lists the RTC inputs" in str(raised.value)) is refused
         assert (source.refusal is raised.value) is refused
         assert _Model.closes == 1
 
