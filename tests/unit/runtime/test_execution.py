@@ -880,6 +880,59 @@ class TestRTCExecutionObsSlot:
 
         assert queue.remaining == 0
 
+    def test_refill_merge_cancels_pending_warmup(self) -> None:
+        from physicalai.runtime import RTCActionQueue, RTCExecution
+
+        entered = threading.Event()
+        release = threading.Event()
+        chunk = np.ones((20, 3), dtype=np.float32)
+        model = _rtc_model(chunk_size=20, action_dim=3)
+
+        def predict(_inputs: dict[str, Any]) -> dict[str, np.ndarray]:
+            entered.set()
+            assert release.wait(timeout=5.0)
+            return {"action": chunk}
+
+        model.side_effect = predict
+        queue = RTCActionQueue()
+        queue.push_chunk(chunk)
+        for _ in range(16):
+            assert queue.pop() is not None
+        ex = RTCExecution(chunk_size=20, execution_horizon=5)
+        obs = {"state": np.zeros(3, dtype=np.float32)}
+        warmup_errors: list[RuntimeError] = []
+
+        def warmup() -> None:
+            try:
+                ex.warmup(obs)
+            except RuntimeError as exc:
+                warmup_errors.append(exc)
+
+        warmup_thread = threading.Thread(target=warmup)
+        ex.start(model, queue)
+        try:
+            ex.maybe_request(obs)
+            assert entered.wait(timeout=5.0)
+            warmup_thread.start()
+            deadline = time.monotonic() + 5.0
+            while ex._obs_slot is None and time.monotonic() < deadline:  # noqa: SLF001
+                time.sleep(0.001)
+            assert ex._obs_slot is not None  # noqa: SLF001
+
+            release.set()
+            warmup_thread.join(timeout=1.0)
+            assert not warmup_thread.is_alive()
+            assert [str(error) for error in warmup_errors] == [
+                "RTCExecution warmup cancelled because a refill replaced the action queue"
+            ]
+            model.assert_called_once()
+            assert queue.get_action_index() == 0
+        finally:
+            release.set()
+            ex.stop()
+            if warmup_thread.ident is not None:
+                warmup_thread.join(timeout=5.0)
+
     def test_warmup_timeout_discards_late_chunk(self) -> None:
         from physicalai.runtime import RTCActionQueue, RTCExecution
         from physicalai.runtime.execution import rtc

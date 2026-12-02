@@ -314,7 +314,7 @@ class RTCExecution(Execution):
         Raises:
             RuntimeError: If start() was not called, another warmup is in
                 progress, the warmup times out, or it is cancelled by reset(),
-                stop(), a restart or a failed inference.
+                stop(), a restart, a failed inference, or a refill that replaces the queue.
             WorkerDiedError: If the RTC thread died before or during warmup.
         """
         queue = self._rtc_queue
@@ -649,11 +649,12 @@ class RTCExecution(Execution):
                 # Delays longer than a whole chunk have the same scheduling effect.
                 self._delay_ticks = math.ceil(min(latency * self._fps, self._chunk_size))
             self._inference_count += 1
-            # maybe_request() kept publishing while this chunk was in flight.
-            # Those samples predate the merge and are stale by the time the
-            # queue drains again; keeping one would make the next chunk plan
-            # from a past state and replay part of the old trajectory.
-            if self._obs_slot is not None and self._obs_slot.signal is None:
+            # Pending requests captured their cursor against the replaced chunk.
+            if self._obs_slot is not None:
+                self._cancel_signal_locked(
+                    self._obs_slot.signal,
+                    "RTCExecution warmup cancelled because a refill replaced the action queue",
+                )
                 self._obs_slot = None
             if request.signal is not None:
                 request.signal.event.set()
