@@ -55,6 +55,8 @@ action_source:
 
 Use this mode for exports that expect real-time chunking inputs.
 
+Leave `queue_threshold` unset to let RTC adapt when it requests the next chunk. If you set an explicit threshold below the estimated steady-state delay plus two ticks, RTC warns once per run that the queue may run dry and the robot may hold its last action. The warning does not change your threshold.
+
 ## Remote Inference
 
 Remote inference is supported through `RemoteInferenceModel`; choose `SyncExecution`, `AsyncExecution`, or `RTCExecution` to control how requests are scheduled. There is no separate `RemoteExecution` class.

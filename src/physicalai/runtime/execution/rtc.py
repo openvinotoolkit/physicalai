@@ -110,6 +110,8 @@ class RTCExecution(Execution):
         queue_threshold: Re-infer when queue drops below this level. If None,
             is dynamically computed as ``execution_horizon + latency_delay_actions``
             derived from worst-case inference latency and robot control rate (fps).
+            Explicit values are kept as configured; the worker warns if the
+            threshold is below the steady-state delay plus two ticks.
         latency_tracker: Optional model callback supplying the steady-state delay.
             By default the worker measures latency from observation publication to queue merge.
         warmup_inferences: Number of initial inferences treated as warmup.
@@ -500,6 +502,7 @@ class RTCExecution(Execution):
         consecutive_errors = 0
         latency_window: deque[float] = deque(maxlen=_LATENCY_WINDOW_SIZE)
         latency_incarnation = None
+        threshold_warned = False
 
         while not stop_event.is_set():
             # Snapshot observation and consume the slot so a stale sample
@@ -554,9 +557,10 @@ class RTCExecution(Execution):
                     )
                 return
 
-            processed_actions = self._accept_result(outputs, request, latency_window)
-            if processed_actions is None:
+            if (processed_actions := self._accept_result(outputs, request, latency_window)) is None:
                 continue
+
+            threshold_warned = threshold_warned or self._warn_if_threshold_too_low()
 
             # Emit inference event so callbacks (e.g. RerunCallback) can
             # plot predicted future actions.
@@ -578,6 +582,29 @@ class RTCExecution(Execution):
                 elapsed,
                 self._rtc_queue.remaining,
             )
+
+    def _warn_if_threshold_too_low(self) -> bool:
+        """Warn on the worker, outside the observation lock, using steady-state timing.
+
+        Returns:
+            Whether the warning was logged.
+        """
+        threshold = self._queue_threshold_param
+        if threshold is None or self._lifetime_inferences <= self._warmup_inferences:
+            return False
+        # Requests start when remaining < threshold. Leave one extra action
+        # in case the result arrives just after its due tick's pop.
+        recommended = self._delay_ticks + 2
+        if threshold >= recommended:
+            return False
+        logger.warning(
+            "RTC queue_threshold=%d may cause holds: the estimated delay is %d ticks. "
+            "Set queue_threshold to at least %d or omit it to use automatic scheduling.",
+            threshold,
+            self._delay_ticks,
+            recommended,
+        )
+        return True
 
     def _accept_result(
         self,

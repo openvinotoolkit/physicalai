@@ -19,13 +19,12 @@ from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import Mock
 
 import numpy as np
+import pytest
 
 from physicalai.runtime import AsyncExecution, ChunkedActionQueue, RTCActionQueue, RTCExecution
 from physicalai.runtime.execution import rtc
 
 if TYPE_CHECKING:
-    import pytest
-
     from physicalai.inference.model import InferenceModel
 
 CHUNK = 20
@@ -150,6 +149,43 @@ def test_rtc_measures_delivery_delay_without_a_callback(monkeypatch: pytest.Monk
         assert ex.queue_threshold == 5 + 2
     finally:
         ex.stop()
+
+
+@pytest.mark.parametrize("threshold, warn", [(5, True), (11, False), (None, False)], ids=["too-low", "enough", "auto"])
+def test_rtc_warns_once_about_a_low_threshold_without_changing_it(
+    threshold: int | None, warn: bool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Use steady-state latency, not the longer warmup sample, to warn about holds."""
+    queue = RTCActionQueue()
+    ex = RTCExecution(chunk_size=CHUNK, execution_horizon=5, fps=32, queue_threshold=threshold, warmup_inferences=1)
+    now = 0.0
+    model_ticks = iter([12, 9, 9])
+
+    def predict(_inputs: dict[str, Any]) -> dict[str, np.ndarray]:
+        nonlocal now
+        now += next(model_ticks) / 32
+        return {"action": np.zeros((CHUNK, 2), dtype=np.float32)}
+
+    monkeypatch.setattr(rtc, "time", SimpleNamespace(perf_counter=lambda: now, sleep=time.sleep))
+    ex.start(Mock(side_effect=predict), queue)
+    try:
+        ex.warmup(_obs(0))
+        for count in (2, 3):
+            while queue.remaining >= ex.queue_threshold:
+                assert queue.pop() is not None
+            ex.maybe_request(_obs(CHUNK - queue.remaining))
+            assert _wait_for(lambda count=count: ex.inference_count == count)
+            assert ex.queue_threshold == (14 if threshold is None else threshold)
+    finally:
+        ex.stop()
+
+    warnings = [record.getMessage() for record in caplog.records if "RTC queue_threshold=" in record.getMessage()]
+    if warn:
+        assert len(warnings) == 1
+        assert "estimated delay is 9 ticks" in warnings[0]
+        assert "at least 11" in warnings[0]
+    else:
+        assert not warnings
 
 
 class _Driver:
