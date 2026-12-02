@@ -51,6 +51,26 @@ def test_duplicate_timestamp(tmp_path, demo, duplicate):
         assert inspect_episode(bag, config).frames == 8
 
 
+
+@pytest.mark.parametrize("storage", ["sqlite3", "mcap"])
+def test_simulation_timestamp_ties_and_unmapped_regression(tmp_path, demo, storage):
+    bag = tmp_path / "bag"
+    demo["write_demo"](bag, storage, duplicate="conflict", unmapped_regression=True)
+    mapping = {**demo["demo_mapping"](), "duplicate_numeric_timestamps": "last"}
+    config = MappingConfig.model_validate(mapping)
+    with pytest.raises(ValueError, match="Timestamp regression.*clock"):
+        preflight(bag, config.limits)
+    assert preflight(bag, config.limits, mapped_topics=config.topics())
+    with pytest.raises(ValueError, match="Timestamp regression.*clock"):
+        preflight(bag, config.limits, mapped_topics={**config.topics(), "/clock": None})
+    output = tmp_path / "dataset"
+    result = convert_rosbags(bag, config, output, "local/sim")
+    assert (result.episodes, result.frames) == (1, 8)
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    dataset = LeRobotDataset("local/sim", root=output, video_backend="pyav")
+    np.testing.assert_allclose(dataset[0]["action"][0], 999.0 * 180 / math.pi, rtol=1e-6)
+
 def test_stale_samples_cleanup(tmp_path, demo):
     bag = tmp_path / "bag"
     demo["write_demo"](bag, times=[0, 500_000_000])

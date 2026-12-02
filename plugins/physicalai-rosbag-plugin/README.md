@@ -96,8 +96,12 @@ is at most `t_end`. Select the latest sample at or before each tick. Sample age
 equal to the limit is accepted; greater age fails. No interpolation, future
 samples, automatic units, zero-filling, dropped internal frames, or skipped episodes.
 
-Identical payloads at duplicate topic/timestamps collapse; conflicting duplicates
-and timestamp regressions fail. LeRobot writes its own timestamps `frame_index/fps`,
+Identical payloads at duplicate topic/timestamps collapse. Conflicting duplicates
+fail by default. For simulation clocks that give several numeric samples the same
+bag-record timestamp, set `duplicate_numeric_timestamps: last` at the top level
+of the mapping to use the last sample in reader order at that tick. Conflicting
+camera duplicates still fail. Timestamp regressions fail for mapped topics only;
+structural and resource checks still cover all topics. LeRobot writes its own timestamps `frame_index/fps`,
 starting at zero per episode. `conversion.json` records the mapping and source intervals.
 
 ## Images, resources, and failures

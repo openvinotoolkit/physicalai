@@ -65,7 +65,8 @@ def decode_image(msg: Any, message_type: str, limits: ResourceLimits) -> NDArray
         if header.format not in {"JPEG", "PNG"} or header.mode not in {"RGB", "RGBA", "L"}:
             msg_0 = "Only 8-bit RGB/gray JPEG and PNG images are supported"
             raise ValueError(msg_0)
-        _check_pixels(*header.size, limits)
+        width, height = header.size
+        _check_pixels(width, height, limits)
         expected_size = header.size
     decoded = cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
     if decoded is None or decoded.dtype != np.uint8 or decoded.shape[:2] != expected_size[::-1]:

@@ -67,6 +67,7 @@ def write_demo(
     duplicate: str | None = None,
     missing: str | None = None,
     compressed: bool = False,
+    unmapped_regression: bool = False,
 ) -> None:
     store = get_typestore(Stores.ROS2_HUMBLE)
     types = store.types
@@ -88,6 +89,11 @@ def write_demo(
             )
             if topic != missing
         }
+        if unmapped_regression:
+            clock = writer.add_connection("/clock", "std_msgs/msg/Float64", typestore=store)
+            raw_clock = store.serialize_cdr(command_type(0.0), clock.msgtype)
+            writer.write(clock, 1_700_000_000_000_000_001, raw_clock)
+            writer.write(clock, 1_700_000_000_000_000_000, raw_clock)
         for i, timestamp in enumerate(
             times if times is not None else [1_700_000_000_000_000_000 + j * 100_000_000 for j in range(frames)]
         ):

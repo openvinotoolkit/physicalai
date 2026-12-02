@@ -102,6 +102,7 @@ class MappingConfig(StrictModel):
     action: Annotated[list[Component], Field(min_length=1)]
     cameras: Annotated[list[Camera], Field(min_length=1)]
     limits: ResourceLimits = Field(default_factory=ResourceLimits)
+    duplicate_numeric_timestamps: Literal["error", "last"] = "error"
 
     @model_validator(mode="after")
     def validate_topics(self) -> Self:

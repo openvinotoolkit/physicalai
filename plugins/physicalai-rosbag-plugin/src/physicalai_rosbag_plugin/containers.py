@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, BinaryIO
 import yaml
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from physicalai_rosbag_plugin.config import ResourceLimits
 
 _MAGIC = b"\x89MCAP0\r\n"
@@ -64,6 +66,21 @@ def _string(stream: BinaryIO, end: int) -> bytes:
     return _read(stream, size, end)
 
 
+def _check_timestamp(
+    topic: str,
+    timestamp: int,
+    previous: dict[str, int],
+    mapped_topics: Collection[str] | None,
+    storage: str,
+) -> None:
+    if mapped_topics is not None and topic not in mapped_topics:
+        return
+    if timestamp < previous.get(topic, timestamp):
+        msg = f"Timestamp regression in {storage} topic {topic}"
+        raise ValueError(msg)
+    previous[topic] = timestamp
+
+
 def _scan_records(
     stream: BinaryIO,
     end: int,
@@ -72,6 +89,7 @@ def _scan_records(
     channels: dict[int, str],
     *,
     nested: bool = False,
+    mapped_topics: Collection[str] | None = None,
 ) -> None:
     while stream.tell() < end:
         opcode, length = struct.unpack("<BQ", _read(stream, 9, end))
@@ -96,7 +114,7 @@ def _scan_records(
             if size != data_size or size > limits.chunk_bytes or stream.tell() + data_size != stop:
                 msg = "Malformed MCAP chunk size"
                 raise ValueError(msg)
-            _scan_records(stream, stop, limits, previous, channels, nested=True)
+            _scan_records(stream, stop, limits, previous, channels, nested=True, mapped_topics=mapped_topics)
         elif opcode == _CHANNEL:
             channel, _ = struct.unpack("<HH", _read(stream, 4, stop))
             channels[channel] = _string(stream, stop).decode("utf-8")
@@ -109,14 +127,17 @@ def _scan_records(
             if topic is None:
                 msg = f"MCAP message references unknown channel {channel}"
                 raise ValueError(msg)
-            if timestamp < previous.get(topic, timestamp):
-                msg = f"Timestamp regression in MCAP topic {topic}"
-                raise ValueError(msg)
-            previous[topic] = timestamp
+            _check_timestamp(topic, timestamp, previous, mapped_topics, "MCAP")
         stream.seek(stop)
 
 
-def _mcap(path: Path, limits: ResourceLimits, previous: dict[str, int] | None = None) -> None:
+def _mcap(
+    path: Path,
+    limits: ResourceLimits,
+    previous: dict[str, int] | None = None,
+    *,
+    mapped_topics: Collection[str] | None = None,
+) -> None:
     with path.open("rb") as stream:
         size = path.stat().st_size
         if size < 2 * len(_MAGIC) or _read(stream, 8, size) != _MAGIC:
@@ -127,10 +148,14 @@ def _mcap(path: Path, limits: ResourceLimits, previous: dict[str, int] | None = 
             msg = "Missing MCAP trailing magic"
             raise ValueError(msg)
         stream.seek(8)
-        _scan_records(stream, size - 8, limits, previous if previous is not None else {}, {})
+        _scan_records(
+            stream, size - 8, limits, previous if previous is not None else {}, {}, mapped_topics=mapped_topics
+        )
 
 
-def _sqlite(path: Path, limits: ResourceLimits, previous: dict[str, int]) -> None:
+def _sqlite(
+    path: Path, limits: ResourceLimits, previous: dict[str, int], mapped_topics: Collection[str] | None
+) -> None:
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as connection:
         connection.execute("PRAGMA query_only=ON")
         max_size = connection.execute("SELECT max(length(data)) FROM messages").fetchone()[0]
@@ -141,14 +166,16 @@ def _sqlite(path: Path, limits: ResourceLimits, previous: dict[str, int]) -> Non
             "SELECT topics.name,messages.timestamp FROM messages JOIN topics ON topics.id=messages.topic_id "
             "ORDER BY messages.id"
         ):
-            if timestamp < previous.get(topic, timestamp):
-                msg = f"Timestamp regression in SQLite topic id {topic}"
-                raise ValueError(msg)
-            previous[topic] = timestamp
+            _check_timestamp(topic, timestamp, previous, mapped_topics, "SQLite")
 
 
-def preflight(path: Path, limits: ResourceLimits) -> tuple[tuple[Path, int, int], ...]:
+def preflight(
+    path: Path, limits: ResourceLimits, *, mapped_topics: Collection[str] | None = None
+) -> tuple[tuple[Path, int, int], ...]:
     """Validate storage before opening the message reader.
+
+    Check ordering only for mapped topics when supplied. Size and structure
+    checks still apply to every storage record.
 
     Returns:
         File paths, lengths, and modification times for change detection.
@@ -200,7 +227,7 @@ def preflight(path: Path, limits: ResourceLimits) -> tuple[tuple[Path, int, int]
             raise ValueError(msg)
         files.append(file)
         if storage == "sqlite3":
-            _sqlite(file, limits, previous)
+            _sqlite(file, limits, previous, mapped_topics)
         else:
-            _mcap(file, limits, previous)
+            _mcap(file, limits, previous, mapped_topics=mapped_topics)
     return tuple((file, file.stat().st_size, file.stat().st_mtime_ns) for file in [metadata, *files])

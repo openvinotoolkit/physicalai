@@ -273,7 +273,8 @@ def convert_rosbags(
     if any(output.is_relative_to(path) for path in [input_dir.resolve(), *paths]):
         msg = "Output must be outside every resolved source recording directory"
         raise ValueError(msg)
-    identities = {path: preflight(path, mapping.limits) for path in paths}
+    topics = mapping.topics()
+    identities = {path: preflight(path, mapping.limits, mapped_topics=topics) for path in paths}
     plans = [inspect_episode(path, mapping) for path in paths]
     total = sum(plan.frames for plan in plans)
     if total > mapping.limits.total_frames:

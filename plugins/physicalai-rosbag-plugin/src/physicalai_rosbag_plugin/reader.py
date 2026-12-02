@@ -46,6 +46,7 @@ def frame_times(start_ns: int, end_ns: int, fps: int) -> Iterator[int]:
 def _messages(path: Path, config: MappingConfig) -> Generator[tuple[str, int, Any]]:
     topics = config.topics()
     previous: dict[str, tuple[int, bytes]] = {}
+    camera_topics = {camera.topic for camera in config.cameras}
     with AnyReader([path], default_typestore=get_typestore(Stores.ROS2_HUMBLE)) as reader:
         connections = [connection for connection in reader.connections if connection.topic in topics]
         if {connection.topic for connection in connections} != set(topics):
@@ -67,10 +68,13 @@ def _messages(path: Path, config: MappingConfig) -> Generator[tuple[str, int, An
                     msg = f"{topic}: timestamp regression at {timestamp}"
                     raise ValueError(msg)
                 if timestamp == last_time:
-                    if payload != last_payload:
+                    if payload == last_payload:
+                        continue
+                    if config.duplicate_numeric_timestamps == "error" or topic in camera_topics:
                         msg = f"{topic}: conflicting duplicate timestamp {timestamp}"
                         raise ValueError(msg)
-                    continue
+                    # The sampler consumes all records at this tick before
+                    # emitting a frame, so the last numeric sample wins.
             previous[topic] = (timestamp, payload)
             yield topic, timestamp, reader.deserialize(raw, connection.msgtype)
 
