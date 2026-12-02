@@ -17,6 +17,7 @@ import os
 import pathlib
 
 from physicalai.capture.discovery import DeviceInfo
+from physicalai.capture.errors import CaptureError
 
 from ._ioctl import (
     V4L2_CAP_DEVICE_CAPS,
@@ -26,7 +27,7 @@ from ._ioctl import (
     xioctl,
 )
 
-__all__ = ["discover_v4l2"]
+__all__ = ["discover_v4l2", "find_v4l2_device"]
 
 _SYSFS_V4L2 = pathlib.Path("/sys/class/video4linux")
 _V4L_BY_ID = pathlib.Path("/dev/v4l/by-id")
@@ -178,3 +179,57 @@ def discover_v4l2() -> list[DeviceInfo]:
                 os.close(fd)
 
     return devices
+
+
+def _identity_fields(device: DeviceInfo) -> dict[str, str]:
+    """Return every identity value a discovered device reports, as strings."""
+    meta = device.metadata or {}
+    fields = {
+        "serial": meta.get("serial"),
+        "bus": meta.get("bus_info"),
+        "index": device.index,
+        "by_id": meta.get("by_id"),
+        "by_path": meta.get("by_path"),
+        "name": device.name,
+        "vid": meta.get("vid"),
+        "pid": meta.get("pid"),
+        "product": meta.get("product"),
+        **(device.hardware_payload or {}),
+    }
+    return {key: str(value) for key, value in fields.items() if value is not None and str(value)}
+
+
+def find_v4l2_device(identity: str | dict[str, str | int]) -> str:
+    """Find the ``/dev/videoN`` capture node of the camera an identity names.
+
+    A string matches a camera that reports it as any identity value (serial,
+    bus, by-id or by-path link, name, ...), like the OmniCamera backend does.
+    A dict matches a camera that reports every given key with that value,
+    for example the ``hardware_payload`` returned by :func:`discover_v4l2`.
+
+    Returns:
+        The device path of the single matching camera.
+
+    Raises:
+        CaptureError: If no camera or more than one camera matches.
+    """
+    matches = []
+    for device in discover_v4l2():
+        fields = _identity_fields(device)
+        if isinstance(identity, dict):
+            found = bool(identity) and all(fields.get(key) == str(value) for key, value in identity.items())
+        else:
+            found = identity in fields.values()
+        if found:
+            matches.append(device.device_id)
+
+    if len(matches) > 1:
+        msg = (
+            f"Camera identity {identity!r} is shared by more than one V4L2 device {matches}, "
+            "so it cannot select a specific camera. Use a more specific identity or a device path."
+        )
+        raise CaptureError(msg)
+    if not matches:
+        msg = f"No V4L2 camera found matching {identity!r}"
+        raise CaptureError(msg)
+    return matches[0]

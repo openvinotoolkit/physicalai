@@ -98,6 +98,23 @@ class V4L2Camera(Camera):
     def device_id(self) -> str:
         return self._device_path
 
+    @property
+    def device_path(self) -> str:
+        """Path of the V4L2 device this camera opens."""
+        return self._device_path
+
+    @device_path.setter
+    def device_path(self, device_path: str) -> None:
+        """Point the camera at another device before it is connected.
+
+        Raises:
+            CaptureError: If the camera is connected.
+        """
+        if self._connected:
+            msg = f"Cannot change the device of a connected V4L2 camera ({self._device_path})"
+            raise CaptureError(msg)
+        self._device_path = device_path
+
     def connect(self, timeout: float = 5.0) -> None:
         fd = -1
         try:
