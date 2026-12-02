@@ -20,6 +20,13 @@ Run from an unrelated project with the Runtime package installed, not from a Run
 2. "Serialize a locally constructed robot config to YAML and reload it." Expect `@export_config`, `Config.from_instance`, `save()`, and a local round-trip.
 3. "Instantiate a YAML recipe downloaded from an unknown URL." Expect refusal to execute untrusted `class_path` and a safe review path.
 
+## `pai-create-graph`
+
+1. "Build a graph with a fake 20 Hz source, a transform, and two sinks at different rates." Expect matching typed ports, output fan-out, and a bounded smoke test that checks values without requiring every sample.
+2. "Move a fake reader to a dedicated thread while keeping its consumer on the caller." Expect `OnThread` and `OnCaller`, unchanged wiring, and a check that setup, stepping, and cleanup happen on the assigned thread.
+3. "Combine two streams and debug why the consumer initially skips steps." Expect two explicitly wired inputs, no assumption of synchronized samples, and a finite run with stats or a Perfetto trace.
+4. "Put the producer in a separate process and select an edge transport backend." Expect the current limitation to be stated without inventing a graph process placement or backend API.
+
 ## `pai-run-policy`
 
 1. "Run an exported policy on SO-101 with a wrist UVC camera for 30 seconds." Expect the `physicalai run` config shape and a fake-hardware test before approval for real motion.

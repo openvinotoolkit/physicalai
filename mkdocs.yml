@@ -49,6 +49,7 @@ nav:
       - Architecture: explanation/architecture.md
       - Inference: explanation/inference.md
       - Runtime: explanation/runtime.md
+      - Graph: explanation/graph.md
       - Configuration: explanation/configuration.md
       - Manifests: explanation/manifests.md
       - CLI: explanation/cli.md
@@ -62,7 +63,7 @@ nav:
       - Manifest Schema: reference/manifest-schema.md
       - Inference API: reference/inference-api.md
       - Runtime API: reference/runtime-api.md
-      - Graph: reference/graph/overview.md
+      - Graph: reference/graph.md
       - Robot API: reference/robot-api.md
       - Camera API: reference/camera-api.md
       - Benchmark API: reference/benchmark-api.md

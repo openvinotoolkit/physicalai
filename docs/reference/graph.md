@@ -4,6 +4,8 @@ A graph defines how components work together in a Physical AI Runtime applicatio
 
 The examples below build a counter and a printer so you can run them without a model or hardware. Run the snippets in order.
 
+For how the graph compiles, runs, and moves values between threads, see the [Graph explanation](../explanation/graph.md).
+
 ## Define nodes and ports
 
 Subclass `Node` and declare ports with the `inputs` and `outputs` mappings. The executor passes input values to `step()` by name. To publish values, return a mapping keyed by output port name. A node that has nothing to publish can return `None`.

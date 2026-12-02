@@ -7,6 +7,7 @@ Runtime owns these canonical skills. **`skills/using/` is the set intended for t
 | Using        | [`pai-load-policy`](using/pai-load-policy/SKILL.md)                        | Load Studio exports and Hub artifacts            |
 | Using        | [`pai-configure-inference`](using/pai-configure-inference/SKILL.md)        | Configure processors and runners in a manifest   |
 | Using        | [`pai-configure-runtime`](using/pai-configure-runtime/SKILL.md)            | Author trusted local Runtime recipes             |
+| Using        | [`pai-create-graph`](using/pai-create-graph/SKILL.md)                      | Build and validate graphs in a Python project    |
 | Using        | [`pai-run-policy`](using/pai-run-policy/SKILL.md)                          | Run an exported policy on a robot                |
 | Using        | [`pai-create-robot-plugin`](using/pai-create-robot-plugin/SKILL.md)        | Develop and integrate a third-party robot plugin |
 | Contributing | [`add-robot-integration`](contributing/add-robot-integration/SKILL.md)     | Add a built-in robot driver                      |
