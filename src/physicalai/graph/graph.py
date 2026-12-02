@@ -78,8 +78,8 @@ class Graph:
         self._nodes[node.name] = node
         return node
 
-    def _add_edge(self, edge: Edge) -> Edge:
-        """Register an edge between declared ports on registered nodes.
+    def connect(self, source: Port, destination: Port) -> Edge:
+        """Connect a registered output port to a registered input port.
 
         Returns:
             The registered edge.
@@ -88,7 +88,6 @@ class Graph:
             ValueError: The endpoints are invalid or the input already has a producer.
         """
         # Validate that the source and destination ports belong to registered nodes.
-        source, destination = edge.source, edge.destination
         label = f"{source.address} -> {destination.address}"
 
         # Require that the source and destination ports are correctly oriented.
@@ -113,16 +112,9 @@ class Graph:
             msg = f"Input already has a producer: {label}"
             raise ValueError(msg)
 
+        edge = Edge(source, destination)
         self._edges[destination.address] = edge
         return edge
-
-    def connect(self, source: Port, destination: Port) -> Edge:
-        """Connect two ports with the default delivery policy.
-
-        Returns:
-            The registered edge.
-        """
-        return self._add_edge(Edge(source, destination))
 
     def compile(
         self,

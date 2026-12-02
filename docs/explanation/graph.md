@@ -14,7 +14,7 @@ The nodes, their target rates, and the edge between their ports make up this gra
 | Type            | Role                                                                                                                            |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `Graph`         | The editable definition: registered nodes, target rates, and edges.                                                             |
-| `Node`          | A unit of work. Its `step()` receives named inputs and returns values keyed by output port name, or `None` to publish nothing.  |
+| `Node`          | A callable unit of work. It receives named inputs and returns values keyed by output port name, or `None` to publish nothing.   |
 | `Port`          | A named, typed input or output belonging to a node. Its address is the pair `(node_name, port_name)`.                           |
 | `Edge`          | A directed connection from an output port to an input port. An output can feed several inputs, but each input has one producer. |
 | `OnCaller`      | Places a group of nodes on the thread driving the executor.                                                                     |
@@ -28,7 +28,7 @@ When you connect two ports, the graph checks that they belong to registered node
 
 When you call `compile()`, the graph:
 
-1. Validates each rate and converts it to a target period. It checks that every input is connected and that `step()` accepts exactly the declared input names as keyword arguments.
+1. Validates each rate and converts it to a target period. It checks that every input is connected and that the node accepts exactly the declared input names as keyword arguments.
 2. Orders producers before their consumers and rejects cycles. For the example above, the counter precedes the printer.
 3. Assigns nodes to thread schedules, preserving that order within each thread, and identifies edges that cross thread boundaries. By default, every node runs on the caller. Explicit placement must assign every node exactly once.
 

@@ -16,7 +16,7 @@ class Counter(Node):
     def setup(self) -> None:
         self.count = 0
 
-    def step(self) -> dict[str, int]:
+    def __call__(self) -> dict[str, int]:
         self.count += 1
         return {"value": self.count}
 
@@ -27,7 +27,7 @@ class Recorder(Node):
     def setup(self) -> None:
         self.samples: list[int] = []
 
-    def step(self, value: int) -> None:
+    def __call__(self, value: int) -> None:
         self.samples.append(value)
 
 
@@ -53,7 +53,7 @@ class Double(Node):
     inputs = {"value": int}
     outputs = {"result": int}
 
-    def step(self, value: int) -> dict[str, int]:
+    def __call__(self, value: int) -> dict[str, int]:
         return {"result": 2 * value}
 
 
@@ -75,13 +75,13 @@ for recorder in (primary, secondary):
 
 ## 3. Combine two inputs without assuming synchronized sampling
 
-Each input needs a separate connection. `step()` receives the latest values available for both inputs, not necessarily values produced at the same time. If the values must be paired at the source, publish them together as one payload instead.
+Each input needs a separate connection. When called, the node receives the latest values available for both inputs, not necessarily values produced at the same time. If the values must be paired at the source, publish them together as one payload instead.
 
 ```python
 class Offset(Node):
     outputs = {"offset": int}
 
-    def step(self) -> dict[str, int]:
+    def __call__(self) -> dict[str, int]:
         return {"offset": 100}
 
 
@@ -89,7 +89,7 @@ class AddOffset(Node):
     inputs = {"value": int, "offset": int}
     outputs = {"value": int}
 
-    def step(self, *, value: int, offset: int) -> dict[str, int]:
+    def __call__(self, *, value: int, offset: int) -> dict[str, int]:
         return {"value": value + offset}
 
 
@@ -144,7 +144,7 @@ class OneSample(Node):
     def setup(self) -> None:
         self.ticks = 0
 
-    def step(self) -> dict[str, int] | None:
+    def __call__(self) -> dict[str, int] | None:
         self.ticks += 1
         return {"value": 7} if self.ticks == 2 else None
 
@@ -195,7 +195,7 @@ class ReaderNode(Node):
     def setup(self) -> None:
         self.reader.open()
 
-    def step(self) -> dict[str, int]:
+    def __call__(self) -> dict[str, int]:
         return {"value": self.reader.read()}
 
     def stop(self) -> None:

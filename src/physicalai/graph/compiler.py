@@ -74,7 +74,7 @@ def compile_graph(
         An execution plan with producer-before-consumer order within each thread.
 
     Raises:
-        ValueError: A rate, step signature, or placement is invalid, an input is
+        ValueError: A rate, node signature, or placement is invalid, an input is
             unwired, or the graph has a cycle.
     """
     index = {node.name: i for i, node in enumerate(nodes)}
@@ -215,7 +215,7 @@ def _validate_inputs(node: Node, incoming: list[Edge]) -> None:
     """Check that every input is wired and can be passed by keyword.
 
     Raises:
-        ValueError: An input is unwired or the step signature does not match.
+        ValueError: An input is unwired or the node's call signature does not match.
     """
     input_names = {port.name for port in node.ports if port.direction == "input"}
     wired_names = {edge.destination.name for edge in incoming}
@@ -223,12 +223,12 @@ def _validate_inputs(node: Node, incoming: list[Edge]) -> None:
         msg = f"{node.name}: unwired inputs {sorted(missing)}"
         raise ValueError(msg)
 
-    step_signature = signature(node.step)
-    params = step_signature.parameters
+    call_signature = signature(node)
+    params = call_signature.parameters
     keyword_kinds = (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
     if set(params) != input_names or any(param.kind not in keyword_kinds for param in params.values()):
         msg = (
-            f"{node.name}.step{step_signature} must accept exactly "
+            f"{node.name}{call_signature} must accept exactly "
             f"these input names as keyword arguments: {sorted(input_names)}"
         )
         raise ValueError(msg)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 if TYPE_CHECKING:
@@ -100,24 +101,25 @@ class Node(ABC):
     """A unit of work scheduled at a rate set by the graph.
 
     Subclasses declare port names and types in the class-level ``inputs``
-    and ``outputs`` mappings. The executor passes input values to ``step()``
-    by keyword. A step returns a mapping keyed by output port name or
-    ``None`` to publish nothing. Use the optional ``setup()`` and ``stop()``
-    hooks to manage resources on the same thread that calls ``step()``.
+    and ``outputs`` mappings. The executor calls the node with its input
+    values as keyword arguments. Implement ``__call__()`` to return a mapping
+    keyed by output port name or ``None`` to publish nothing. The executor runs
+    the optional ``setup()`` and ``stop()`` hooks on the node's assigned thread.
+    Calling the node directly does not run those hooks or route its outputs.
 
     Examples:
         >>> class Double(Node):
         ...     inputs = {"value": int}
         ...     outputs = {"result": int}
         ...
-        ...     def step(self, value: int) -> dict[str, int]:
+        ...     def __call__(self, value: int) -> dict[str, int]:
         ...         return {"result": value * 2}
-        >>> Double("double").step(value=3)
+        >>> Double("double")(value=3)
         {'result': 6}
     """
 
-    inputs: ClassVar[Mapping[str, type]] = {}
-    outputs: ClassVar[Mapping[str, type]] = {}
+    inputs: ClassVar[Mapping[str, type]] = MappingProxyType({})
+    outputs: ClassVar[Mapping[str, type]] = MappingProxyType({})
 
     def __init__(self, name: str) -> None:
         """Initialize the node with a name."""
@@ -156,7 +158,7 @@ class Node(ABC):
         """Initialize resources before execution, if needed."""
 
     @abstractmethod
-    def step(self, *args: Any, **kwargs: Any) -> Mapping[str, object] | None:  # noqa: ANN401
+    def __call__(self, *args: Any, **kwargs: Any) -> Mapping[str, object] | None:  # noqa: ANN401
         """Run one step and return emitted values keyed by output port name."""
 
     def stop(self) -> None:  # noqa: B027  # Optional

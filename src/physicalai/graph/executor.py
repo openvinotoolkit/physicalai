@@ -410,7 +410,7 @@ class GraphExecutor:
                 return None
 
             stats.max_start_lateness_ns = max(stats.max_start_lateness_ns, started - scheduled)
-            outputs = entry.node.step(**values)
+            outputs = entry.node(**values)
             step_finished = monotonic_ns()
             if thread_trace is not None:
                 thread_trace.record_step(entry.node.name, scheduled, started, step_finished)
@@ -443,7 +443,7 @@ class GraphExecutor:
         if outputs is None:
             return
         if not isinstance(outputs, Mapping):
-            msg = f"{entry.node.name}.step() must return a mapping or None"
+            msg = f"{entry.node.name}() must return a mapping or None"
             raise TypeError(msg)
 
         # Validate all emitted values before delivering any of them.

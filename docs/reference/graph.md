@@ -8,7 +8,7 @@ For how the graph compiles, runs, and moves values between threads, see the [Gra
 
 ## Define nodes and ports
 
-Subclass `Node` and declare ports with the `inputs` and `outputs` mappings. The executor passes input values to `step()` by name. To publish values, return a mapping keyed by output port name. A node that has nothing to publish can return `None`.
+Subclass `Node`, declare ports with the `inputs` and `outputs` mappings, and implement `__call__()`. The executor calls the node with its input values as keyword arguments. To publish values, return a mapping keyed by output port name. A node that has nothing to publish can return `None`. Omit either port mapping if the node has no ports in that direction; the inherited default is read-only.
 
 This counter resets in `setup()` and publishes one integer per step. The printer takes that integer as its `value` input.
 
@@ -22,7 +22,7 @@ class Counter(Node):
     def setup(self) -> None:
         self.count = 0
 
-    def step(self) -> dict[str, int]:
+    def __call__(self) -> dict[str, int]:
         self.count += 1
         return {"value": self.count}
 
@@ -30,11 +30,12 @@ class Counter(Node):
 class Printer(Node):
     inputs = {"value": int}
 
-    def step(self, value: int) -> None:
+    def __call__(self, value: int) -> None:
         print(value)
 ```
 
 Use `setup()` and `stop()` when a node needs to acquire and release resources. Both hooks are optional.
+You can call a node directly, for example `Printer("printer")(value=3)`. A direct call does not run lifecycle hooks, schedule work, or route outputs.
 
 ## Connect nodes and set their rates
 
@@ -54,7 +55,7 @@ Edges deliver the **latest value** rather than queuing every value produced. The
 
 ## Compile and run
 
-`compile()` checks the graph and creates an execution plan without running any nodes. It rejects invalid rates, unwired inputs, incompatible `step()` signatures, and cycles.
+`compile()` checks the graph and creates an execution plan without running any nodes. It rejects invalid rates, unwired inputs, incompatible node call signatures, and cycles.
 
 ```python
 from physicalai.graph import GraphExecutor
