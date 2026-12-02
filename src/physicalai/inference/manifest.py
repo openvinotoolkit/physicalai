@@ -104,7 +104,7 @@ class CameraSpec(BaseModel):
 
     Attributes:
         name: Logical name, e.g. ``"top"``, ``"wrist"``.
-        shape: ``(C, H, W)`` tensor shape.
+        shape: 3-element image shape, e.g. ``(C, H, W)`` or ``(H, W, C)``.
         dtype: Numpy-compatible dtype string.
     """
 
@@ -118,7 +118,7 @@ class CameraSpec(BaseModel):
     def _shape_must_have_three_elements(cls, v: list[int]) -> list[int]:
         expected_dims = 3
         if v and len(v) != expected_dims:
-            msg = f"CameraSpec shape must have exactly 3 elements (C, H, W), got {len(v)}"
+            msg = f"CameraSpec shape must have exactly 3 elements, got {len(v)}"
             raise ValueError(msg)
         return v
 

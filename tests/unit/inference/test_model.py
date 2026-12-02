@@ -1240,3 +1240,47 @@ class TestClose:
 
     def test_base_adapter_close_is_a_no_op(self) -> None:
         assert TestAdapter().close() is None
+
+
+@pytest.mark.usefixtures("_patch_adapter")
+class TestReset:
+    def test_reset_clears_runner_buffer_adapter_and_notifies_callbacks_in_order(
+        self,
+        tmp_path: Path,
+        mock_adapter: MagicMock,
+    ) -> None:
+        events: list[str] = []
+        runner = MagicMock(spec=InferenceRunner)
+        runner.reset.side_effect = lambda: events.append("runner")
+        mock_adapter.reset.side_effect = lambda: events.append("adapter")
+        callback = MagicMock()
+        callback.on_reset.side_effect = lambda: events.append("callback")
+
+        model = InferenceModel(_make_export_dir(tmp_path), runner=runner, callbacks=[callback])
+        model._action_buffer.append(np.array([1.0, 2.0]))
+
+        model.reset()
+
+        assert events == ["runner", "adapter", "callback"]
+        assert len(model._action_buffer) == 0
+
+    def test_reset_calls_adapter_when_callbacks_override_is_empty(
+        self,
+        tmp_path: Path,
+        mock_adapter: MagicMock,
+    ) -> None:
+        export_dir = _make_export_dir(tmp_path)
+        manifest_path = export_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["model"]["callbacks"] = [{"type": "latency_monitor"}]
+        manifest_path.write_text(json.dumps(manifest))
+
+        model = InferenceModel(export_dir, callbacks=[])
+        assert model.callbacks == []
+
+        model.reset()
+
+        mock_adapter.reset.assert_called_once_with()
+
+    def test_base_adapter_reset_is_a_no_op(self) -> None:
+        assert TestAdapter().reset() is None

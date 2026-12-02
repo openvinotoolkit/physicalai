@@ -238,6 +238,18 @@ class TestInstantiateComponent:
             dtype=InferenceFeatureDtype.FLOAT32,
         )
 
+    def test_instantiate_uint8_visual_feature(self) -> None:
+        spec = ComponentSpec.model_validate({
+            "class_path": "physicalai.inference.data.features.InferenceFeature",
+            "init_args": {"ftype": "VISUAL", "shape": [224, 224, 3], "name": "images.front", "dtype": "uint8"},
+        })
+        assert instantiate_component(InferenceFeature, spec) == InferenceFeature(
+            ftype=InferenceFeatureType.VISUAL,
+            shape=(224, 224, 3),
+            name="images.front",
+            dtype=InferenceFeatureDtype.UINT8,
+        )
+
     def test_instantiate_rejects_invalid_flat_params(self) -> None:
         spec = ComponentSpec.model_validate({"type": "single_pass", "": ""})
         with pytest.raises(TypeError, match="Empty nested key"):
