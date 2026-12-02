@@ -17,7 +17,16 @@ PortAddress = tuple[str, str]
 
 @dataclass(frozen=True)
 class OnThread:
-    """Place nodes on a named, dedicated thread."""
+    """Place registered nodes on one named, dedicated thread.
+
+    Use this in ``Graph.compile(placement=...)``. Names in ``nodes`` refer
+    to registered nodes and do not determine their execution order.
+
+    Examples:
+        Put the capture and inference nodes on the same worker::
+
+            OnThread("worker", nodes=("capture", "inference"))
+    """
 
     name: str
     nodes: tuple[str, ...]
@@ -25,14 +34,36 @@ class OnThread:
 
 @dataclass(frozen=True)
 class OnCaller:
-    """Place nodes on the thread driving the executor."""
+    """Place registered nodes on the thread driving the executor.
+
+    Use this in ``Graph.compile(placement=...)`` to keep selected nodes on
+    the caller while assigning other nodes to dedicated threads. Set up,
+    run, and shut down the executor from that same calling thread.
+
+    Examples:
+        Keep the display node on the calling thread::
+
+            OnCaller(nodes=("display",))
+    """
 
     nodes: tuple[str, ...]
 
 
 @dataclass(frozen=True)
 class Port:
-    """A declared input or output socket of a node."""
+    """A named, typed input or output of a node.
+
+    Nodes create their ports from their ``inputs`` and ``outputs`` mappings.
+    Use ``Node.input()`` and ``Node.output()`` to look up declared ports
+    rather than constructing them yourself. A port's ``address`` pairs
+    the node name with the port name.
+
+    Examples:
+        Look up the ``value`` output of a registered counter::
+
+            port = counter.output("value")
+            assert port.address == ("counter", "value")
+    """
 
     node: Node
     name: str
@@ -47,14 +78,43 @@ class Port:
 
 @dataclass(frozen=True)
 class Edge:
-    """Connect a named output to a named input."""
+    """A directed connection from an output port to an input port.
+
+    Use ``Graph.connect()`` to create and register an edge. The two ports
+    must declare the same type. Each input has one producer, but an output
+    may feed multiple inputs. An edge delivers the latest value, not a
+    queue of values.
+
+    Examples:
+        Connect two registered nodes and inspect the destination::
+
+            edge = graph.connect(counter.output("value"), printer.input("value"))
+            assert edge.destination.address == ("printer", "value")
+    """
 
     source: Port
     destination: Port
 
 
 class Node(ABC):
-    """A graph node."""
+    """A unit of work scheduled at a rate set by the graph.
+
+    Subclasses declare port names and types in the class-level ``inputs``
+    and ``outputs`` mappings. The executor passes input values to ``step()``
+    by keyword. A step returns a mapping keyed by output port name or
+    ``None`` to publish nothing. Use the optional ``setup()`` and ``stop()``
+    hooks to manage resources on the same thread that calls ``step()``.
+
+    Examples:
+        >>> class Double(Node):
+        ...     inputs = {"value": int}
+        ...     outputs = {"result": int}
+        ...
+        ...     def step(self, value: int) -> dict[str, int]:
+        ...         return {"result": value * 2}
+        >>> Double("double").step(value=3)
+        {'result': 6}
+    """
 
     inputs: ClassVar[Mapping[str, type]] = {}
     outputs: ClassVar[Mapping[str, type]] = {}

@@ -21,7 +21,23 @@ NodeT = TypeVar("NodeT", bound=Node)
 
 
 class Graph:
-    """A mutable graph builder; incomplete wiring is allowed until compilation."""
+    """Build a graph by registering nodes and wiring their named ports.
+
+    Register each node with a unique name and a target rate in hertz.
+    Wiring can be incomplete while you build the graph. ``compile()``
+    validates that every input is connected and that the graph has no cycles,
+    then creates a plan without starting threads or running node hooks.
+
+    Examples:
+        Given a counter with a ``value`` output and a printer with a matching
+        input, build and compile a graph::
+
+            graph = Graph()
+            graph.add_node(counter, rate_hz=10)
+            graph.add_node(printer, rate_hz=2)
+            graph.connect(counter.output("value"), printer.input("value"))
+            plan = graph.compile()
+    """
 
     def __init__(self) -> None:
         """Create an empty graph."""

@@ -21,6 +21,8 @@ _NS_PER_US = 1_000
 
 @dataclass(frozen=True, slots=True)
 class _Step:
+    """Record a completed step's scheduled start, actual start, and finish."""
+
     node: str
     timestamp_ns: int
     scheduled_ns: int
@@ -29,6 +31,8 @@ class _Step:
 
 @dataclass(frozen=True, slots=True)
 class _MissingInput:
+    """Record when a due tick was skipped because an input was not ready."""
+
     node: str
     timestamp_ns: int
     scheduled_ns: int
@@ -36,6 +40,8 @@ class _MissingInput:
 
 @dataclass(frozen=True, slots=True)
 class _MissedTicks:
+    """Record a group of missed ticks at their first scheduled deadline."""
+
     node: str
     timestamp_ns: int
     count: int
@@ -45,7 +51,11 @@ _Event = _Step | _MissingInput | _MissedTicks
 
 
 class ThreadTrace:
-    """A bounded buffer of scheduler events written by one thread."""
+    """Collect scheduler events from one thread during a run.
+
+    The schedule thread is the sole writer. When the buffer fills, it
+    keeps the recorded events and counts subsequent events as dropped.
+    """
 
     def __init__(self, name: str) -> None:
         """Start recording on the current thread."""
@@ -74,7 +84,12 @@ class ThreadTrace:
 
 
 class RunTrace:
-    """A run's trace, exported after all its schedules finish."""
+    """Group thread traces for one executor run on a shared time axis.
+
+    Each schedule thread registers its own buffer. After the schedules
+    finish, the executor can export the buffers together as Perfetto-compatible
+    JSON with timestamps relative to the run's monotonic clock origin.
+    """
 
     def __init__(self, origin_ns: int) -> None:
         """Use a common monotonic clock origin for all threads."""

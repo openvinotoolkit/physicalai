@@ -23,7 +23,12 @@ NANOSECONDS_PER_SECOND = 1_000_000_000
 
 @dataclass(frozen=True)
 class NodePlan:
-    """A node's target period and routes in the compiled graph."""
+    """A node's scheduling and routing information in the compiled graph.
+
+    ``period_ns`` is the target interval between steps, not a guarantee of
+    elapsed time. ``incoming`` and ``outgoing`` are the edges the executor
+    reads from and writes to, respectively.
+    """
 
     node: Node
     period_ns: int
@@ -33,7 +38,11 @@ class NodePlan:
 
 @dataclass(frozen=True)
 class ThreadPlan:
-    """Ordered nodes for a dedicated thread, or the caller if name is None."""
+    """The schedule for one thread in the compiled graph.
+
+    ``name`` is ``None`` for the calling thread or the name of a dedicated
+    thread. ``nodes`` lists producers before their consumers on this thread.
+    """
 
     name: str | None
     nodes: tuple[NodePlan, ...]
@@ -41,7 +50,12 @@ class ThreadPlan:
 
 @dataclass(frozen=True)
 class ExecutionPlan:
-    """Thread assignments and the edges that require a cross-thread handoff."""
+    """The compiled schedule and routing for a graph.
+
+    ``Graph.compile()`` builds this plan for ``GraphExecutor``. ``threads``
+    holds one schedule per assigned thread, and ``cross_thread_edges`` lists
+    the edges that need a thread-safe latest-value handoff.
+    """
 
     threads: tuple[ThreadPlan, ...]
     cross_thread_edges: tuple[Edge, ...]

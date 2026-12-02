@@ -31,11 +31,11 @@ if TYPE_CHECKING:
 
 @dataclass
 class NodeStats:
-    """Per-run counts for a node.
+    """Scheduling statistics for one node in a run.
 
-    Overruns count calls whose step() alone takes longer than one period.
-    Missed periods count scheduled ticks inside the run window that were
-    not attempted. A tick skipped for missing inputs is counted separately.
+    Read these from ``GraphExecutor.stats`` by node name after a run.
+    Missed ticks are distinct from ticks skipped because inputs were missing.
+    An overrun is a step that takes longer than the node's target period.
     """
 
     steps: int = 0
@@ -95,7 +95,23 @@ class _ThreadState:
 
 
 class GraphExecutor:
-    """Run the graph between setup and shutdown, with one schedule per thread."""
+    """Run a compiled graph with one schedule per assigned thread.
+
+    The context manager initializes nodes on entry and stops them and
+    joins dedicated threads on exit. Each ``run()`` starts with empty
+    input buffers and fresh stats, but does not reset node state between
+    runs in the same context. The executor skips missed ticks rather than
+    replaying them, and lets steps already in progress finish at the cutoff.
+
+    Examples:
+        Run a compiled graph and export the latest run's timing trace::
+
+            with GraphExecutor(graph.compile()) as executor:
+                executor.run(duration_s=2.0, trace=True)
+
+            print(executor.stats["printer"].steps)
+            executor.export_trace("graph-trace.json")
+    """
 
     def __init__(self, plan: ExecutionPlan) -> None:
         """Store the plan without starting threads or running node hooks."""
