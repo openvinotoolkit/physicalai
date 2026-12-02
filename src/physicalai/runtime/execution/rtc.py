@@ -28,7 +28,7 @@ from physicalai.inference.constants import (
     RTC_MAX_GUIDANCE_WEIGHT,
     STATE,
 )
-from physicalai.runtime.execution.base import Execution, WorkerDiedError
+from physicalai.runtime.execution.base import Execution, WorkerDiedError, check_export_mode
 
 if TYPE_CHECKING:
     from physicalai.inference.callbacks.rtc_latency import RTCLatencyTracker
@@ -232,9 +232,16 @@ class RTCExecution(Execution):
             RuntimeError: If the previous worker is still inside the model after
                 a short grace period. Running anyway would put two threads
                 through one ``InferenceModel``, which is not synchronised.
+            ExecutionModeError: If the model's manifest lists none or only some
+                of the RTC inputs, or its graph takes other RTC inputs than its
+                manifest lists. A refused start() raises before changing
+                anything, so the execution stays exactly as it was.
             ValueError: If the resolved chunk size does not admit the configured
                 execution horizon.
-        """  # noqa: DOC502 — raised by the delegated _await_previous_worker(), but callers see it here.
+        """  # noqa: DOC502 — raised by the delegated helpers, but callers see it here.
+        # An export without RTC inputs would drop them and run every chunk unguided.
+        check_export_mode(model, type(self).__name__, rtc=True)
+
         # Wake direct warmup callers before waiting on or refusing an active
         # worker. Otherwise they can remain blocked until the 120 s timeout.
         with self._obs_lock:

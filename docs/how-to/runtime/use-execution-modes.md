@@ -53,7 +53,24 @@ action_source:
       class_path: physicalai.runtime.RTCActionQueue
 ```
 
-Use this mode for exports that expect real-time chunking inputs.
+Use this mode for exports that expect real-time chunking inputs (`prev_chunk_left_over`, `inference_delay`, `max_guidance_weight` and `execution_horizon`).
+
+## Match the Mode to the Export
+
+An export made with real-time chunking (RTC) runs only under `RTCExecution`. An export without RTC runs only under `SyncExecution` or `AsyncExecution`. To run a policy both ways, export it twice: once with RTC and once without.
+
+The manifest decides which kind an export is: Physical AI Studio lists the RTC inputs in the manifest's `input_features` exactly when it exports the graph with them, so an export whose `InferenceModel.input_features` include them is an RTC export.
+
+Each mode checks this in `start()`, before any worker thread starts or any inference runs, and raises `ExecutionModeError` (a `ValueError`) on a mismatch:
+
+- An RTC export under `SyncExecution` or `AsyncExecution`: `This model was exported with real-time chunking (RTC), so SyncExecution cannot run it: its manifest lists the RTC inputs (prev_chunk_left_over, inference_delay, max_guidance_weight, execution_horizon). Run it with RTCExecution, or export it without RTC to use SyncExecution or AsyncExecution.`
+- An export without RTC inputs under `RTCExecution`: `This model was exported without real-time chunking (RTC), so RTCExecution cannot run it: its manifest lists none of the RTC inputs (...). Export it with RTC enabled, or run it with SyncExecution or AsyncExecution.`
+
+A refused `start()` raises before changing anything, so the execution stays exactly as it was: still running, or still stopped and bound to its previous model and queue. A refused `PolicySource.connect()` leaves the model open, so the same model can run with the mode it was exported for; `physicalai run` closes the model it built from the config.
+
+A manifest that lists only some of the four RTC inputs is refused in every mode, with `ExecutionModeError`; export the model again. So is an export whose graph takes other RTC inputs than its manifest lists, when the backend reports the graph's input names (OpenVINO and ONNX do): the message names the RTC inputs on each side. When a model has no input features, as with an export made before Studio wrote them or `RemoteInferenceModel`, every mode logs a warning that it could not verify the export, and starts.
+
+Calling an RTC export directly without the RTC inputs, for example `model(observation)`, raises `KeyError` for the missing input, with the same advice.
 
 ## Remote Inference
 

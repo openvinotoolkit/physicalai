@@ -16,7 +16,7 @@ from physicalai.inference.constants import IMAGES, STATE, TASK
 from physicalai.inference.manifest import ObservationHistorySpec
 from physicalai.runtime.action_sources.base import ActionSource
 from physicalai.runtime.events import MetricsEvent
-from physicalai.runtime.execution.base import Execution
+from physicalai.runtime.execution.base import Execution, ExecutionModeError
 from physicalai.runtime.execution.queue import ChunkedActionQueue
 from physicalai.runtime.execution.sync import SyncExecution
 from physicalai.runtime.smoothers import LerpSmoother
@@ -81,6 +81,15 @@ class PolicySource(ActionSource):
             self._task = task
 
     @property
+    def model(self) -> InferenceModel:
+        """Model this source runs. The caller that supplied it owns it; ``disconnect()`` closes it.
+
+        Returns:
+            The model passed to the constructor.
+        """
+        return self._model
+
+    @property
     def action_queue(self) -> ActionQueue:
         """Underlying action queue, exposed for end-of-run stats access.
 
@@ -90,14 +99,24 @@ class PolicySource(ActionSource):
         return self._action_queue
 
     def connect(self, *, bus: _CallbackBus, session_id: str) -> None:
-        """Inject bus/session into execution and start it."""
+        """Inject bus/session into execution and start it.
+
+        Raises:
+            ExecutionModeError: The execution refused the model, with this source as its ``source``. A refused
+                source never connects, so ``disconnect()`` leaves the model open for its owner.
+        """
         with self._state_lock:
             if self._connected:
                 return
             self._bus = bus
             self._session_id = session_id
             self._execution.set_bus(bus, session_id)
-            self._execution.start(self._model, self._action_queue)
+            try:
+                self._execution.start(self._model, self._action_queue)
+            except ExecutionModeError as refusal:
+                # Marks the error, not this source: keeping the error here would keep its traceback's frames alive.
+                refusal.source = self
+                raise
             try:
                 if self._supports_reset:
                     self._execution.reset(reset_model=True)

@@ -23,6 +23,8 @@ PREV_CHUNK_LEFT_OVER = "prev_chunk_left_over"
 RTC_INFERENCE_DELAY = "inference_delay"
 RTC_MAX_GUIDANCE_WEIGHT = "max_guidance_weight"
 RTC_EXECUTION_HORIZON = "execution_horizon"
+RTC_INPUTS = (PREV_CHUNK_LEFT_OVER, RTC_INFERENCE_DELAY, RTC_MAX_GUIDANCE_WEIGHT, RTC_EXECUTION_HORIZON)
+"""Inputs an RTC (real-time chunking) export takes besides the observation."""
 
 
 __all__ = [
@@ -33,6 +35,7 @@ __all__ = [
     "PREV_CHUNK_LEFT_OVER",
     "RTC_EXECUTION_HORIZON",
     "RTC_INFERENCE_DELAY",
+    "RTC_INPUTS",
     "RTC_MAX_GUIDANCE_WEIGHT",
     "STATE",
     "STATE_PASSTHROUGH",
