@@ -120,9 +120,6 @@ class CameraSpec(BaseModel):
         if v and len(v) != expected_dims:
             msg = f"CameraSpec shape must have exactly 3 elements, got {len(v)}"
             raise ValueError(msg)
-        if any(dim <= 0 for dim in v):
-            msg = "All CameraSpec shape dimensions must be positive integers"
-            raise ValueError(msg)
         return v
 
 

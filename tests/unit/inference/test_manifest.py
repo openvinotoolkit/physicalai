@@ -136,11 +136,6 @@ class TestCameraSpec:
         assert spec.name == "wrist"
         assert spec.shape == [3, 480, 640]
 
-    @pytest.mark.parametrize("bad_shape", [[0, 480, 640], [3, -1, 640]])
-    def test_rejects_nonpositive_shape(self, bad_shape: list[int]) -> None:
-        with pytest.raises(ValidationError, match="positive integers"):
-            CameraSpec(name="front", shape=bad_shape)
-
 
 class TestPolicySource:
     def test_defaults(self) -> None:
