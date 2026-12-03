@@ -13,4 +13,5 @@ Read these pages when you need the model behind the APIs rather than a step-by-s
 - [Robots](robots.md)
 - [Inference](inference.md)
 - [Runtime](runtime.md)
+- [Graph](graph.md)
 - [Manifests](manifests.md)
