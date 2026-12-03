@@ -112,8 +112,8 @@ class RTCExecution(Execution):
             derived from worst-case inference latency and robot control rate (fps).
             Explicit values are kept as configured; the worker warns if the
             threshold is below the steady-state delay plus two ticks.
-        latency_tracker: Optional model callback supplying the steady-state delay.
-            By default the worker measures latency from observation publication to queue merge.
+        latency_tracker: Optional model-latency metrics callback to reset during warmup.
+            RTC always measures delay from observation publication to queue merge.
         warmup_inferences: Number of initial inferences treated as warmup.
             Their latency seeds the delay without entering the steady-state window.
 
@@ -152,6 +152,7 @@ class RTCExecution(Execution):
         self._model_lock = threading.Lock()
         self._obs_slot: _RTCRequest | None = None
         self._delay_ticks = 0  # Published by the worker under _obs_lock.
+        self._delay_clamp_warned = False
         self._warmup_signal: _WarmupSignal | None = None
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -285,6 +286,7 @@ class RTCExecution(Execution):
         # by this start(), and its in-flight chunk is discarded.
         self._stop_event = threading.Event()
         self._inference_count = 0
+        self._delay_clamp_warned = False
         # A death from the previous run must not fail this one, and a stale
         # observation must not be inferred on as if it were current.
         self._death_cause = None
@@ -638,16 +640,13 @@ class RTCExecution(Execution):
             latency = time.perf_counter() - request.published_at
             self._lifetime_inferences += 1
             warming_up = self._lifetime_inferences <= self._warmup_inferences
-            if self._latency_tracker is not None and not warming_up:
-                self._delay_ticks = self._latency_tracker.compute_delay(self._fps)
-            else:
-                if not warming_up:
-                    latency_window.append(latency)
-                    latency = max(latency_window)
-                elif self._latency_tracker is not None:
-                    self._latency_tracker.on_reset()
-                # Delays longer than a whole chunk have the same scheduling effect.
-                self._delay_ticks = math.ceil(min(latency * self._fps, self._chunk_size))
+            if not warming_up:
+                latency_window.append(latency)
+                latency = max(latency_window)
+            elif self._latency_tracker is not None:
+                self._latency_tracker.on_reset()
+            # Delays longer than a whole chunk have the same scheduling effect.
+            self._delay_ticks = math.ceil(min(latency * self._fps, self._chunk_size))
             self._inference_count += 1
             # Pending requests captured their cursor against the replaced chunk.
             if self._obs_slot is not None:
@@ -713,8 +712,7 @@ class RTCExecution(Execution):
 
         return updated_inputs
 
-    @staticmethod
-    def _clamped_delay(delay: int, execution_horizon: int) -> int:
+    def _clamped_delay(self, delay: int, execution_horizon: int) -> int:
         """Measured inference delay, held inside the range the model accepts.
 
         Clamps rather than raises: the delay tracks live latency, so a slow tick
@@ -724,7 +722,8 @@ class RTCExecution(Execution):
             Delay in actions, within ``[0, execution_horizon]``.
         """
         clamped = min(max(delay, 0), execution_horizon)
-        if clamped != delay:
+        if clamped != delay and not self._delay_clamp_warned:
+            self._delay_clamp_warned = True
             logger.warning(
                 "RTC inference_delay %d is outside [0, %d] — clamping to %d. "
                 "Inference is slower than the execution horizon covers; "

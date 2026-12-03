@@ -1356,7 +1356,6 @@ class TestRestartAfterStop:
         from physicalai.runtime import RTCActionQueue, RTCExecution
 
         tracker = MagicMock()
-        tracker.compute_delay.return_value = 2
         model = _rtc_model()
         queue = RTCActionQueue()
         ex = RTCExecution(
@@ -1384,7 +1383,7 @@ class TestRestartAfterStop:
             queue.clear()
             ex.warmup({"state": np.zeros(3, dtype=np.float32)})
             tracker.on_reset.assert_not_called()
-            assert ex.queue_threshold == 7
+            assert ex.inference_count == 1
         finally:
             ex.stop()
 
