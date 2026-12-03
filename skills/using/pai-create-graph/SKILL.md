@@ -32,4 +32,4 @@ Use the public `physicalai.graph` API in the user's project. Check that the inst
 
 Open [Graph examples](references/examples.md) for a complete source-to-sink graph and variants for transforms and fan-out, multiple inputs, single and multiple worker threads, publication gaps, fake component lifecycle, validation errors, and timing traces. Use the smallest relevant example as the starting point.
 
-See the [Graph reference](https://github.com/openvinotoolkit/physicalai/blob/main/docs/reference/graph.md) for public API examples and the [Graph explanation](https://github.com/openvinotoolkit/physicalai/blob/main/docs/explanation/graph.md) for compilation, scheduling, and handoff behavior.
+If you have a Runtime source checkout, see `docs/reference/graph.md` for public API examples and `docs/explanation/graph.md` for compilation, scheduling, and handoff behavior.
