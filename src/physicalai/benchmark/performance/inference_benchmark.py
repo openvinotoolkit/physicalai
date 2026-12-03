@@ -3,15 +3,88 @@
 
 """Latency benchmark for exported inference models."""
 
+import os
+import sys
 import time
 from collections.abc import Iterable
 from itertools import islice
+from pathlib import Path
 from statistics import mean, median, pstdev
 
 import numpy as np
 
 from physicalai.benchmark.performance.input_sources import RandomInputSource
 from physicalai.inference import InferenceModel
+
+_BYTES_PER_MB = 1024 * 1024
+
+
+def _process_rss_bytes() -> int | None:
+    """Return the current resident set size of this process in bytes.
+
+    Uses ``psutil`` when it is installed, and falls back to ``/proc/self/statm``
+    on Linux.
+
+    Returns:
+        The resident set size in bytes, or ``None`` when it cannot be measured
+        on this platform.
+    """
+    try:
+        import psutil  # noqa: PLC0415
+    except ImportError:
+        return _linux_rss_bytes()
+    return int(psutil.Process().memory_info().rss)
+
+
+def _linux_rss_bytes() -> int | None:
+    """Read the resident set size from ``/proc/self/statm``.
+
+    Returns:
+        The resident set size in bytes, or ``None`` when not running on Linux
+        or when ``/proc/self/statm`` cannot be read.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        resident_pages = int(Path("/proc/self/statm").read_text(encoding="ascii").split()[1])
+    except (OSError, IndexError, ValueError):
+        return None
+    return resident_pages * os.sysconf("SC_PAGE_SIZE")
+
+
+def _summarize_iter_times(iter_times: list[float]) -> dict[str, float | int]:
+    """Summarize measured per-iteration times (seconds).
+
+    Returns:
+        Count, extremes, mean, median, population standard deviation and the
+        95th / 99th percentiles of ``iter_times``.
+    """
+    return {
+        "num_iters": len(iter_times),
+        "min_iter_time": min(iter_times),
+        "max_iter_time": max(iter_times),
+        "mean_iter_time": mean(iter_times),
+        "median_iter_time": median(iter_times),
+        "std_iter_time": pstdev(iter_times) if len(iter_times) > 1 else 0.0,
+        "p95_iter_time": float(np.percentile(iter_times, 95)),
+        "p99_iter_time": float(np.percentile(iter_times, 99)),
+    }
+
+
+def _rss_metrics(start_rss: int, peak_rss: int) -> dict[str, float]:
+    """Build the RSS metrics from the post-warmup and peak RSS (bytes).
+
+    Returns:
+        ``peak_rss_mb`` and ``rss_delta_mb``, or an empty dict when the final
+        RSS cannot be measured.
+    """
+    end_rss = _process_rss_bytes()
+    if end_rss is None:
+        return {}
+    return {
+        "peak_rss_mb": max(peak_rss, end_rss) / _BYTES_PER_MB,
+        "rss_delta_mb": (end_rss - start_rss) / _BYTES_PER_MB,
+    }
 
 
 class InferenceLatencyBenchmark:
@@ -79,6 +152,17 @@ class InferenceLatencyBenchmark:
             - ``median_iter_time``: Median per-iteration time.
             - ``std_iter_time``: Population standard deviation of measured
               per-iteration times (``0.0`` when only a single iteration ran).
+            - ``p95_iter_time`` / ``p99_iter_time``: 95th and 99th percentile
+              of measured per-iteration times (linear interpolation, as in
+              :func:`numpy.percentile`).
+
+            When the process RSS can be measured (``psutil`` installed, or
+            Linux), two memory metrics (megabytes) are also included:
+
+            - ``peak_rss_mb``: Highest RSS sampled after warmup, after each
+              measured iteration and at the end of the run.
+            - ``rss_delta_mb``: RSS at the end of the run minus RSS right after
+              warmup.  A steadily growing value across runs can indicate a leak.
 
         Raises:
             ValueError: If ``inputs`` is ``None`` and the model declares no
@@ -91,7 +175,7 @@ class InferenceLatencyBenchmark:
                 raise ValueError(msg)
             inputs = RandomInputSource(model.input_features)
 
-        results: dict[str, float] = {}
+        results: dict[str, float | int] = {}
 
         input_iter = iter(inputs)
         warmup_batch = list(islice(input_iter, self.warmup_iters))
@@ -105,6 +189,9 @@ class InferenceLatencyBenchmark:
         warmup_elapsed = time.perf_counter() - warmup_start
 
         results["avg_warmup_iter_time"] = warmup_elapsed / self.warmup_iters
+
+        start_rss = _process_rss_bytes()
+        peak_rss = start_rss or 0
 
         iter_times: list[float] = []
         max_duration_s = self.max_duration / 1000.0 if self.max_duration is not None else None
@@ -124,15 +211,15 @@ class InferenceLatencyBenchmark:
             model(sample)
             iter_times.append(time.perf_counter() - iter_start)
 
+            if start_rss is not None:
+                peak_rss = max(peak_rss, _process_rss_bytes() or 0)
+
         if not iter_times:
             msg = "no inference iterations were executed; check inputs, max_iters, and max_duration"
             raise ValueError(msg)
 
-        results["num_iters"] = len(iter_times)
-        results["min_iter_time"] = min(iter_times)
-        results["max_iter_time"] = max(iter_times)
-        results["mean_iter_time"] = mean(iter_times)
-        results["median_iter_time"] = median(iter_times)
-        results["std_iter_time"] = pstdev(iter_times) if len(iter_times) > 1 else 0.0
+        results.update(_summarize_iter_times(iter_times))
+        if start_rss is not None:
+            results.update(_rss_metrics(start_rss, peak_rss))
 
         return results
