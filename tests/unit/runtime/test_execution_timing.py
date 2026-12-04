@@ -14,12 +14,16 @@ import logging
 import re
 import threading
 import time
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
-from physicalai.runtime import AsyncExecution, ChunkedActionQueue
+from physicalai.inference.callbacks import RTCLatencyTracker
+from physicalai.runtime import AsyncExecution, ChunkedActionQueue, RTCActionQueue, RTCExecution
+from physicalai.runtime.execution import rtc
 
 if TYPE_CHECKING:
     from physicalai.inference.model import InferenceModel
@@ -59,6 +63,175 @@ class _GatedModel:
 
 def _obs(tick: int) -> dict[str, Any]:
     return {"state": np.array([[tick, tick]], dtype=np.float32)}
+
+
+def test_rtc_uses_the_observation_cursor_for_guidance_and_trim(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pop before the worker wakes must not shift the guidance or delivery by a tick."""
+    queue = RTCActionQueue()
+    ex = RTCExecution(chunk_size=CHUNK, execution_horizon=5, queue_threshold=5)
+    tail_read, release = threading.Event(), threading.Event()
+    get_left_over = queue.get_left_over
+
+    def gated_tail(**kwargs: Any) -> np.ndarray | None:
+        if queue.remaining:
+            tail_read.set()
+            assert release.wait(timeout=2.0)
+        return get_left_over(**kwargs)
+
+    model = Mock(side_effect=lambda obs: {"action": obs["state"] + np.arange(CHUNK)[:, None]})
+    monkeypatch.setattr(queue, "get_left_over", gated_tail)
+    ex.start(model, queue)
+    try:
+        ex.warmup(_obs(0))
+        request_tick = CHUNK - 4
+        for _ in range(request_tick):
+            assert queue.pop() is not None
+        ex.maybe_request(_obs(request_tick))
+        assert tail_read.wait(timeout=2.0)
+        # Force the request tick's pop to land before the worker reads the tail.
+        assert queue.pop() is not None
+        release.set()
+        assert _wait_for(lambda: ex.inference_count == 2)
+
+        inputs = model.call_args.args[0]
+        assert inputs["prev_chunk_left_over"][0, 0, 0] == request_tick
+        assert inputs["execution_horizon"] == 4  # The rest of the model input is padding.
+        action = queue.pop()
+        assert action is not None
+        assert action[0] == request_tick + 1
+    finally:
+        release.set()
+        ex.stop()
+
+
+@pytest.mark.parametrize("with_tracker", [False, True], ids=["no-tracker", "unregistered-tracker"])
+def test_rtc_measures_delivery_delay(monkeypatch: pytest.MonkeyPatch, *, with_tracker: bool) -> None:
+    """Seed delay from warmup, then track delivery time across refills and reset."""
+    queue = RTCActionQueue()
+    tracker = RTCLatencyTracker() if with_tracker else None
+    ex = RTCExecution(chunk_size=CHUNK, execution_horizon=5, fps=32, latency_tracker=tracker, warmup_inferences=1)
+    now = 0.0
+    model_ticks = iter([2, 3, 1, 1])
+    get_left_over = queue.get_left_over
+    merge = queue.merge
+
+    def slow_get_left_over(*, from_index: int) -> np.ndarray | None:
+        nonlocal now
+        now += 1 / 32  # After publication, before the model call.
+        return get_left_over(from_index=from_index)
+
+    def predict(_inputs: dict[str, Any]) -> dict[str, np.ndarray]:
+        nonlocal now
+        now += next(model_ticks) / 32
+        return {"action": np.zeros((CHUNK, 2), dtype=np.float32)}
+
+    def slow_merge(raw: np.ndarray, processed: np.ndarray, action_index_before_inference: int | None = None) -> None:
+        nonlocal now
+        now += 1 / 32
+        merge(raw, processed, action_index_before_inference)
+
+    model = Mock(side_effect=predict)
+    monkeypatch.setattr(rtc, "time", SimpleNamespace(perf_counter=lambda: now, sleep=time.sleep))
+    monkeypatch.setattr(queue, "get_left_over", slow_get_left_over)
+    monkeypatch.setattr(queue, "merge", slow_merge)
+
+    def refill() -> None:
+        before = ex.inference_count
+        while queue.remaining >= ex.queue_threshold:
+            assert queue.pop() is not None
+        ex.maybe_request(_obs(CHUNK - queue.remaining))
+        assert _wait_for(lambda: ex.inference_count == before + 1)
+
+    ex.start(model, queue)
+    try:
+        ex.warmup(_obs(0))
+        assert ex.queue_threshold == 5 + 4  # Warmup measured pre-model + model + merge.
+        refill()
+        assert model.call_args.args[0]["inference_delay"] == 4
+        assert ex.queue_threshold == 5 + 5
+        refill()
+        assert model.call_args.args[0]["inference_delay"] == 5
+        assert ex.queue_threshold == 5 + 5  # Keep the worst steady-state sample.
+
+        ex.reset(reset_model=False)
+        queue.clear()
+        assert ex.queue_threshold == 5 + 5  # Keep the estimate until a fresh sample.
+        ex.warmup(_obs(0))
+        assert ex.queue_threshold == 5 + 3
+    finally:
+        ex.stop()
+
+
+def test_rtc_warns_once_per_run_when_clamping_delay(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Keep clamping after an episode reset; only restarting re-arms the warning."""
+    queue = RTCActionQueue()
+    ex = RTCExecution(chunk_size=CHUNK, execution_horizon=5, fps=32)
+    now = 0.0
+
+    def predict(_inputs: dict[str, Any]) -> dict[str, np.ndarray]:
+        nonlocal now
+        now += 9 / 32
+        return {"action": np.zeros((CHUNK, 2), dtype=np.float32)}
+
+    model = Mock(side_effect=predict)
+    monkeypatch.setattr(rtc, "time", SimpleNamespace(perf_counter=lambda: now, sleep=time.sleep))
+
+    for run in (1, 2):
+        queue.clear()
+        ex.start(model, queue)
+        try:
+            ex.warmup(_obs(0))
+            for count in (2, 3):
+                while queue.remaining >= ex.queue_threshold:
+                    assert queue.pop() is not None
+                ex.maybe_request(_obs(CHUNK - queue.remaining))
+                assert _wait_for(lambda count=count: ex.inference_count == count)
+                assert model.call_args.args[0]["inference_delay"] == 5
+                ex.reset(reset_model=False)
+        finally:
+            ex.stop()
+
+        warnings = [record for record in caplog.records if "RTC inference_delay" in record.getMessage()]
+        assert len(warnings) == run
+
+
+@pytest.mark.parametrize("threshold, warn", [(5, True), (11, False), (None, False)], ids=["too-low", "enough", "auto"])
+def test_rtc_warns_once_about_a_low_threshold_without_changing_it(
+    threshold: int | None, warn: bool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Use steady-state latency, not the longer warmup sample, to warn about holds."""
+    queue = RTCActionQueue()
+    ex = RTCExecution(chunk_size=CHUNK, execution_horizon=5, fps=32, queue_threshold=threshold, warmup_inferences=1)
+    now = 0.0
+    model_ticks = iter([12, 9, 9])
+
+    def predict(_inputs: dict[str, Any]) -> dict[str, np.ndarray]:
+        nonlocal now
+        now += next(model_ticks) / 32
+        return {"action": np.zeros((CHUNK, 2), dtype=np.float32)}
+
+    monkeypatch.setattr(rtc, "time", SimpleNamespace(perf_counter=lambda: now, sleep=time.sleep))
+    ex.start(Mock(side_effect=predict), queue)
+    try:
+        ex.warmup(_obs(0))
+        for count in (2, 3):
+            while queue.remaining >= ex.queue_threshold:
+                assert queue.pop() is not None
+            ex.maybe_request(_obs(CHUNK - queue.remaining))
+            assert _wait_for(lambda count=count: ex.inference_count == count)
+            assert ex.queue_threshold == (14 if threshold is None else threshold)
+    finally:
+        ex.stop()
+
+    warnings = [record.getMessage() for record in caplog.records if "RTC queue_threshold=" in record.getMessage()]
+    if warn:
+        assert len(warnings) == 1
+        assert "estimated delay is 9 ticks" in warnings[0]
+        assert "at least 11" in warnings[0]
+    else:
+        assert not warnings
 
 
 class _Driver:
