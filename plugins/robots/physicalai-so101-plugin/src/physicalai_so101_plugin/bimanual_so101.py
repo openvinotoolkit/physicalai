@@ -77,7 +77,7 @@ class BimanualSO101(BimanualRobot[SO101, SO101]):
         for arm in (self._left, self._right):
             try:
                 arm.set_torque(enabled=enabled)
-            except Exception as exc:  # ruff: ignore[blind-except] - re-raised below once both arms were tried
+            except Exception as exc:  # ruff: ignore[BLE001] - re-raised below once both arms were tried
                 errors.append(exc)
         if errors:
             raise errors[0]
