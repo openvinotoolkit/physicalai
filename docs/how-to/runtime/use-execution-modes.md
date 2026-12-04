@@ -39,7 +39,7 @@ execution = RTCExecution(fps=30)
 action_queue = RTCActionQueue()
 ```
 
-`fps` here is the robot control rate `RTCExecution` uses to turn measured inference latency into an action delay. In YAML, both objects sit under `action_source.init_args`:
+`fps` here is the robot control rate `RTCExecution` uses to measure delay in action ticks. By default it times each request from observation publication to queue merge, using warmup timings until steady-state samples are available. In YAML, both objects sit under `action_source.init_args`:
 
 ```yaml
 action_source:
@@ -71,6 +71,8 @@ A refused `start()` raises before changing anything, so the execution stays exac
 A manifest that lists only some of the four RTC inputs is refused in every mode, with `ExecutionModeError`; export the model again. So is an export whose graph takes other RTC inputs than its manifest lists, when the backend reports the graph's input names (OpenVINO and ONNX do): the message names the RTC inputs on each side. When a model has no input features, as with an export made before Studio wrote them or `RemoteInferenceModel`, every mode logs a warning that it could not verify the export, and starts.
 
 Calling an RTC export directly without the RTC inputs, for example `model(observation)`, raises `KeyError` for the missing input, with the same advice.
+
+Leave `queue_threshold` unset to let RTC adapt when it requests the next chunk. If you set an explicit threshold below the estimated steady-state delay plus two ticks, RTC warns once per run that the queue may run dry and the robot may hold its last action. The warning does not change your threshold.
 
 ## Remote Inference
 
