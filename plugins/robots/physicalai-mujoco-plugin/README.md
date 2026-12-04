@@ -13,7 +13,7 @@ Simulate robot arms, humanoids and quadrupeds from [MuJoCo Menagerie](https://gi
 - Automatic cube respawn after a configurable success dwell (five seconds by default) in `single_pick_place`
 - The OpenArm Cell (`openarm_cell`), Enactic's cage for the bimanual OpenArm, with its overhead camera
 - A conveyor-belt sorting cell (`conveyor_sort`) with an adjustable belt speed, a continuous item feed, and per-episode scoring
-- A language-conditioned sorting task for the Franka FR3, Panda and Duo, the WidowX AI (alone or a pair) and the reBot B601 (`bucket_sort`): an instruction such as "put the CPU in the red bucket", randomized bucket colours, and a success flag
+- A language-conditioned sorting task for the SO-101 (with smaller props), Franka FR3, Panda and Duo, the WidowX AI (alone or a pair) and the reBot B601 (`bucket_sort`): an instruction such as "put the CPU in the red bucket", randomized bucket colours, and a success flag
 
 ## What this is for
 
@@ -204,10 +204,10 @@ The same controls are available over HTTP (see [REST control API](#rest-control-
 
 #### Record the conveyor or bucket_sort autopilot automatically
 
-In `conveyor_sort` and `bucket_sort`, Physical AI Studio can record what the scripted demonstrator does, with no one teleoperating and no one pressing **Start episode**. Start the simulation from Studio, open the dataset's recording page and use the **Automatic recording** panel. Studio drives the episodes over the simulation's autopilot protocol (see [Autopilot episodes](#autopilot-episodes-autopilotv1)):
+In `conveyor_sort`, `bucket_sort` and `multiple_pick_place`, Physical AI Studio can record what the scripted demonstrator does, with no one teleoperating and no one pressing **Start episode**. Start the simulation from Studio, open the dataset's recording page and use the **Automatic recording** panel. Studio drives the episodes over the simulation's autopilot protocol (see [Autopilot episodes](#autopilot-episodes-autopilotv1)):
 
 - For each episode the simulation lays the scene out (a cleared belt; a reset bucket_sort layout, optionally with a stuck start) with the belt feed held, and reports the episode ready with its instruction. Studio starts recording with that instruction as the task and begins the episode. From then on the demonstrator leads Studio's follower as a virtual leader: it only publishes targets on `GET /leader`, and Studio writes them to the arm. The recorded actions are the demonstrator's commands, so a grasp records the gripper closing past the object, which is what makes a position-controlled gripper squeeze.
-- The simulation decides how each episode ended. A conveyor episode succeeds with no wrong or missed item; a bucket_sort episode once the object has stayed in its bucket for 1 s of simulated time (a success after a retry reports `clean` false). An episode that runs too long (300 s of simulated time on the conveyor, 120 s in bucket_sort) is `stalled`. Studio keeps the successes.
+- The simulation decides how each episode ended. A conveyor episode succeeds with no wrong or missed item. In `bucket_sort` and `multiple_pick_place`, the arm releases the object, retreats and returns to its home position before success is reported, so the recording includes the return-home motion and ends once the arm is home with the object resting at its destination. A success after a retry reports `clean` false. An episode that runs too long (300 s simulated on the conveyor, 120 s in `bucket_sort`, 60 s in `multiple_pick_place`) is `stalled`. Studio keeps the successes.
 - Using the viewer, or any control endpoint, during an episode ends that episode (`aborted`) and then applies.
 
 **Stuck starts** (`recovery_fraction`, 0 to 0.5) starts that share of bucket_sort episodes with the hand closed and empty on the demonstrator's planned path to the bucket, where a policy that lost the object gets stuck; the arm moves there before the episode starts, and a move that shifts an object or bucket by more than 5 mm resets the scene for a normal start instead. **Attempts per episode** (`max_attempts`, 1 to 5, default 2) sets how many tries the demonstrator gets.
@@ -331,7 +331,7 @@ Every robot but the OpenArm comes from MuJoCo Menagerie (the OpenArm from Enacti
 
 | Profile                | Robot                                                   | Tier           | Scenes                                     | Arms | Units        |
 | ---------------------- | ------------------------------------------------------- | -------------- | ------------------------------------------ | ---- | ------------ |
-| `so101`                | SO-101, matching the real `SO101` driver                | `twin`         | all tabletop scenes                        | 1, 2 | `normalized` |
+| `so101`                | SO-101, matching the real `SO101` driver                | `twin`         | all tabletop scenes (`bucket_sort`: 1 arm) | 1, 2 | `normalized` |
 | `trossen_wxai`         | Trossen WidowX AI, matching Runtime's `WidowXAI` driver | `twin`         | `single_pick_place`, `bucket_sort`         | 1, 2 | `degrees`    |
 | `rebot_b601`           | Seeed reBot B601-RS, `ReBotB601RS` names                | `twin`         | `single_pick_place`, `bucket_sort` (1 arm) | 1, 2 | `degrees`    |
 | `franka_fr3`           | Franka Research 3 with hand, matching `FrankaFR3`       | `twin`         | `single_pick_place`, `bucket_sort` (1 arm) | 1, 2 | `degrees`    |
@@ -590,6 +590,7 @@ The plugin ships with built-in scenes that provide different environments for th
 | Scene ID                      | Description                              | Free objects | Target      | Arms |
 | ----------------------------- | ---------------------------------------- | ------------ | ----------- | ---- |
 | `single_pick_place` (default) | One block and a target disc              | 1 cube       | target disc | 1, 2 |
+| `multiple_pick_place`         | Match a red or green cube to its circle  | 1 cube       | 2 circles   | 1    |
 | `yahtzee`                     | Six dice and a cup                       | 6 dice       | cup         | 1, 2 |
 | `conveyor_sort`               | Sort items off a moving belt into bins   | 24-item pool | 4 bins      | 1, 2 |
 | `bucket_sort` (arms)          | Put the named object in the named bucket | 3 objects    | 3 buckets   | 1, 2 |
@@ -600,6 +601,38 @@ Start with a specific scene:
 ```bash
 physicalai-mujoco start --scene yahtzee
 ```
+
+### Multiple Pick & Place
+
+`multiple_pick_place` runs with one SO-101:
+
+```bash
+physicalai-mujoco start --profile so101 --scene multiple_pick_place
+```
+
+Each reset places one **3 cm cube**, randomly red or green, at a random position and heading in
+front of the arm. A red circle and a green circle, both 9 cm across, remain present throughout
+every episode. Their left/right assignments swap randomly at reset, so the task is colour matching,
+not choosing a fixed side. A fixed `--seed` repeats the cube colour, pose and circle assignments.
+
+The instruction is **“Place the red cube on the red circle.”** or its green counterpart. Success
+requires the whole cube to rest inside the matching circle at floor height, moving slowly and no
+longer touching the robot. The wrong circle never counts. `/health` reports `episode.color`,
+`episode.instruction.text`, `episode.on_target` and `episode.success`. The viewer's **Auto-reset**
+and **Success dwell** controls start the next randomized episode after a successful placement.
+
+The **Autopilot** control supports **Drive the arm** and **Virtual leader (manual teleop)**. Its
+SO-101 demonstrator grasps, lifts, carries, releases and retreats using contacts and gravity;
+it never attaches or teleports the cube during an attempt. A failed attempt reports its reason
+and requests a fresh layout; an arm that does not follow the leader reports `stalled`.
+
+For unattended data collection, select **Multiple Pick & Place** when starting the SO-101
+simulation in Studio, then use the recording page's **Automatic recording** panel. The existing
+`/autopilot/v1` protocol prepares one randomized layout, publishes its colour-specific instruction,
+and waits for Studio to begin recording before moving. Studio follows the virtual leader's
+normalized joint targets, including the gripper's squeezing command. An episode succeeds after
+the demonstrator finishes and the cube stays correctly placed for 1 s; it times out after 60 s
+of simulated time. This scene takes no per-episode options and supports one arm only.
 
 ### Conveyor sort
 
@@ -635,7 +668,13 @@ Measured over 3 seeds of 3 episodes (90 items per speed): 99–100% of items sor
 
 It also runs the Franka Panda (`--profile franka_panda`) and the FR3 Duo (`--profile franka_duo`, on its column behind the table, no `--bimanual`); the layout and the cameras stay the FR3's, but for the Duo the rear pole camera stands behind the Duo instead of behind its left arm. The Duo works with one arm per attempt, the one that reaches the object and the bucket, while the other holds its ready pose; layouts that neither arm reaches fail and reset (5 of 40 seeded layouts; the FR3 and the Panda did all 40).
 
-The WidowX AI (`--profile trossen_wxai`, alone or with `--bimanual`) and the reBot B601 (`--profile rebot_b601`) run it with the buckets and objects closer in, full size on the same table (`bucket_sort_arms.SIX_JOINT_LAYOUT`, `WXAI_PAIR_LAYOUT`): the objects 0.22 to 0.42 m from the base, the buckets 0.40 to 0.52 m out with their open ends toward it, and the hand leaning outward up to 50 degrees to reach over the rims, the grasp as near fingers-down as the arm allows and 15 degrees off it at most; an attempt no allowed lean reaches does not run. The WidowX AI twin's soft servos carry the arm's weight through gravity compensation in the model, so the targets the autopilot and Studio send are the real arm's. The two WidowX AI stand 0.44 m apart with the objects between them, each turned 30 degrees away from the other at home; one works an attempt, as on the Duo. The SO-101 does not run it.
+The WidowX AI (`--profile trossen_wxai`, alone or with `--bimanual`) and the reBot B601 (`--profile rebot_b601`) run it with the buckets and objects closer in, full size on the same table (`bucket_sort_arms.SIX_JOINT_LAYOUT`, `WXAI_PAIR_LAYOUT`): the objects 0.22 to 0.42 m from the base, the buckets 0.40 to 0.52 m out with their open ends toward it, and the hand leaning outward up to 50 degrees to reach over the rims, the grasp as near fingers-down as the arm allows and 15 degrees off it at most; an attempt no allowed lean reaches does not run. The WidowX AI twin's soft servos carry the arm's weight through gravity compensation in the model, so the targets the autopilot and Studio send are the real arm's. The two WidowX AI stand 0.44 m apart with the objects between them, each turned 30 degrees away from the other at home; one works an attempt, as on the Duo.
+
+**SO-101 miniature task.** Run `physicalai-mujoco start --profile so101 --scene bucket_sort` (one arm only). The buckets are half size: **75 × 101.25 × 60 mm**. The resistor is at 50% scale; the battery and CPU are at 70%, keeping the thinner objects tall enough for the jaw pads to grip without scraping the table. Visuals and collision geometry use the same scales, and masses scale with volume. The table and robot stay full size. Objects spawn 0.17–0.22 m forward and buckets 0.29–0.33 m forward, subject to reach and gripper-clearance checks; both overview camera styles frame this smaller task.
+
+In both placement scenes, the autopilot completes its return home before the scene's reset countdown starts. Automatic recording ends as soon as the arm is home. **Success dwell** controls the pause at home before a standalone demonstration starts another episode (five seconds by default), and **Auto-reset** controls whether those standalone episodes start at all. Manual teleoperation with the autopilot off keeps the normal placement-based reset behavior.
+
+The SO-101 demonstrator accounts for its single hinged jaw, offsets the grasp toward the fixed jaw, and solves five constraints (tool position, jaw heading and radial lean) for its five arm joints. It carries the object without a wrist half-turn, checks swept clearances, and uses the existing retries and success dwell. Its virtual leader publishes all six channels in the profile's default **normalized** units, including the commanded gripper squeeze rather than its measured opening. To collect data, start this scene from the simulated SO-101 follower in Studio and use the dataset recording page's **Automatic recording** panel, just as for the other bucket-sort robots; the existing `/autopilot/v1` protocol supplies the instruction and episode outcome. No physical robot is needed.
 
 Both **Overview camera** choices in Viser model a D435 **RGB** camera on a short, table-clamped pole: nominal 42° vertical FOV, not the depth sensor's 58°. Choose **Shoulder** (the default, rear-side) or **Front**, or start with `--overview shoulder` / `--overview front`. Neither is mandatory. Both are task-focused views that intentionally crop the upper arm; keep the same POV for recording and deployment.
 

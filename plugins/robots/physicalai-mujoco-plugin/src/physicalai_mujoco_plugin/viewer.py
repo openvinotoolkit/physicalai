@@ -257,6 +257,7 @@ class ViewerService:
             server.gui.main_panel.minimize()  # after `gui.reset()`, which restores the default placement
 
         self.scene = scene
+        self._visual_rgba = np.array(self._model.geom_rgba, copy=True)
         self._panel_failed = False
 
     def _build_ghost(self, server: object) -> None:
@@ -369,6 +370,13 @@ class ViewerService:
         and a broken viewer must not stop the simulation.
         """
         try:
+            # mjviser bakes colours into meshes. A task may recolour a cube at reset without
+            # recompiling its model; refresh only then, not on every control tick.
+            colors = np.asarray(self._model.geom_rgba)
+            if not np.array_equal(getattr(self, "_visual_rgba", colors), colors):
+                self.scene.rebuild_visual_handles()
+                _cast_fixed_shadows(self.scene)
+                self._visual_rgba = colors.copy()
             self.scene.update_from_mjdata(data)
             self._sync_fixed_bodies(data)
             if self.ghost is not None:
