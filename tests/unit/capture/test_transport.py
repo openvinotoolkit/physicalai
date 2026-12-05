@@ -513,6 +513,73 @@ class TestSharedCameraDecoding:
             np.testing.assert_array_equal(frame.data, source.data)
 
 
+def _sample_from(payload: bytes) -> tuple[MagicMock, ctypes.Array]:
+    buffer = ctypes.create_string_buffer(payload)
+    sample = MagicMock()
+    sample.payload.return_value.data_ptr = ctypes.addressof(buffer)
+    sample.payload.return_value.number_of_elements = len(buffer)
+    return sample, buffer
+
+
+class TestSharedCameraDepth:
+    @pytest.mark.parametrize("zero_copy", [False, True])
+    def test_decodes_depth_sent_with_the_color_frame(self, zero_copy: bool) -> None:
+        color = Frame(np.zeros((4, 6, 3), np.uint8), timestamp=1.5, sequence=7)
+        depth = Frame(np.arange(24, dtype=np.uint16).reshape((4, 6)), timestamp=1.5, sequence=7)
+        header, payload = encode_frame(color, ColorMode.RGB, depth)
+        sample, buffer = _sample_from(bytes(header) + payload)
+        camera = SharedCamera.from_publisher("physicalai/test/depth/frame", zero_copy=zero_copy)
+
+        camera._decode_sample(sample)
+
+        assert camera.depth_enabled
+        assert camera._latest_depth is not None
+        np.testing.assert_array_equal(camera._latest_depth.data, depth.data)
+        assert camera._latest_depth.sequence == color.sequence
+        assert not np.shares_memory(camera._latest_depth.data, np.frombuffer(buffer, dtype=np.uint8))
+
+    def test_color_only_stream_has_no_depth(self) -> None:
+        color = Frame(np.zeros((4, 6, 3), np.uint8), timestamp=1.0, sequence=1)
+        header, payload = encode_frame(color, ColorMode.RGB)
+        sample, _buffer = _sample_from(bytes(header) + payload)
+        camera = SharedCamera.from_publisher("physicalai/test/depth/frame")
+
+        camera._decode_sample(sample)
+
+        assert not camera.depth_enabled
+        assert camera._latest_depth is None
+
+    def test_read_rgbd_returns_the_depth_of_the_read_frame(self) -> None:
+        camera = SharedCamera.from_publisher("physicalai/test/depth/frame")
+        color = Frame(np.zeros((4, 6, 3), np.uint8), timestamp=2.0, sequence=3)
+        depth = Frame(np.ones((4, 6), np.uint16), timestamp=2.0, sequence=3)
+
+        def read(timeout: float = 2.0) -> Frame:
+            camera._latest_depth = depth
+            return color
+
+        with patch.object(camera, "read", side_effect=read) as read_mock:
+            assert camera.read_rgbd(timeout=0.5) == (color, depth)
+            assert camera.read_depth(timeout=0.5) is depth
+
+        read_mock.assert_called_with(timeout=0.5)
+
+    def test_read_rgbd_without_depth_raises(self) -> None:
+        camera = SharedCamera.from_publisher("physicalai/test/depth/frame")
+        color = Frame(np.zeros((4, 6, 3), np.uint8), timestamp=2.0, sequence=3)
+
+        with patch.object(camera, "read", return_value=color), pytest.raises(CaptureError, match="no depth"):
+            camera.read_rgbd()
+
+    def test_disconnect_drops_depth(self) -> None:
+        camera = SharedCamera.from_publisher("physicalai/test/depth/frame")
+        camera._latest_depth = Frame(np.ones((4, 6), np.uint16), timestamp=2.0, sequence=3)
+
+        camera._do_disconnect()
+
+        assert not camera.depth_enabled
+
+
 class TestSharedCameraConstruction:
     """Unit tests for SharedCamera constructor / from_config."""
 
@@ -1333,6 +1400,37 @@ class TestSharedCamera:
         camera.connect(timeout=5.0)
         assert camera.is_connected
         camera.disconnect()
+
+
+@requires_iceoryx2
+class TestSharedCameraDepthStream:
+    @pytest.mark.parametrize("enable_depth", [True, False])
+    def test_publisher_sends_depth_to_subscribers(self, enable_depth: bool) -> None:
+        from physicalai.capture.transport._publisher import CameraPublisher
+
+        spec = CameraPublisherConfig(
+            camera={
+                "class_path": "tests.unit.capture.fake.FakeDepthCamera",
+                "init_args": {"width": 64, "height": 48, "enable_depth": enable_depth},
+            },
+        )
+        service_name = _service_name()
+        with CameraPublisher(spec, service_name, _factory_override="tests.unit.capture.fake:FakeDepthCamera"):
+            camera = SharedCamera.from_publisher(service_name)
+            camera.connect(timeout=5.0)
+            try:
+                if enable_depth:
+                    color, depth = camera.read_rgbd(timeout=2.0)
+                    assert depth.data.shape == (48, 64)
+                    assert depth.data.dtype == np.uint16
+                    assert int(depth.data[0, 0]) == color.sequence == depth.sequence
+                    assert camera.depth_enabled
+                else:
+                    with pytest.raises(CaptureError, match="no depth"):
+                        camera.read_rgbd(timeout=2.0)
+                    assert not camera.depth_enabled
+            finally:
+                camera.disconnect()
 
 
 @requires_iceoryx2

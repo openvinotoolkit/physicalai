@@ -17,6 +17,7 @@ import numpy as np
 from physicalai.capture.camera import Camera, ColorMode
 from physicalai.capture.errors import NotConnectedError
 from physicalai.capture.frame import Frame
+from physicalai.capture.mixins.depth import DepthMixin
 from physicalai.config import export_config
 
 
@@ -108,3 +109,39 @@ class FakeCamera(Camera):
             msg = "Cannot read: camera is not connected. Call connect() first."
             raise NotConnectedError(msg)
         return self._make_frame()
+
+
+@export_config
+class FakeDepthCamera(DepthMixin, FakeCamera):
+    """Fake camera that also streams depth.
+
+    Each depth pixel holds the sequence number of the color frame it was read
+    with, so tests can check that color and depth stay paired.
+
+    Args:
+        enable_depth: Stream depth when True.
+        **kwargs: Passed to :class:`FakeCamera`.
+    """
+
+    def __init__(self, *, enable_depth: bool = True, **kwargs: object) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+        self._enable_depth = enable_depth
+
+    @property
+    def depth_enabled(self) -> bool:
+        """Whether depth is streamed."""
+        return self._enable_depth
+
+    def read_depth(self) -> Frame:
+        """Return the depth frame of the next color frame."""
+        return self.read_rgbd()[1]
+
+    def read_rgbd(self) -> tuple[Frame, Frame]:
+        """Return the next color frame and a depth frame with its sequence.
+
+        Raises:
+            NotConnectedError: If not connected.
+        """
+        color = self.read()
+        depth = np.full((self._height, self._width), color.sequence, dtype=np.uint16)
+        return color, Frame(data=depth, timestamp=color.timestamp, sequence=color.sequence)
