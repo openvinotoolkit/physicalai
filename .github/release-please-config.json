@@ -51,6 +51,11 @@
       "package-name": "physicalai-stararm-plugin",
       "changelog-path": "CHANGELOG.md"
     },
+    "plugins/robots/physicalai-ros2-plugin": {
+      "release-type": "python",
+      "package-name": "physicalai-ros2-plugin",
+      "changelog-path": "CHANGELOG.md"
+    },
     "plugins/robots/physicalai-mujoco-plugin": {
       "release-type": "python",
       "package-name": "physicalai-mujoco-plugin",
