@@ -196,6 +196,29 @@ def _read_live_frame(camera: Camera) -> Frame:
     return camera.read_latest()
 
 
+def _publishes_depth(camera: Camera) -> bool:
+    """Whether *camera* streams depth that should travel with each colour frame."""
+    from physicalai.capture.mixins.depth import DepthMixin  # noqa: PLC0415
+
+    return isinstance(camera, DepthMixin) and bool(camera.depth_enabled)
+
+
+def _read_live_frames(camera: Camera) -> tuple[Frame, Frame | None]:
+    """Read the next colour frame and, for a depth camera, the depth frame captured with it.
+
+    A depth camera is read through :meth:`~physicalai.capture.mixins.depth.DepthMixin.read_rgbd`
+    so colour and depth come from one hardware capture; draining with
+    ``read_latest`` afterwards would return colour without its depth.
+
+    Returns:
+        ``(colour_frame, depth_frame)``; ``depth_frame`` is ``None`` without depth.
+    """
+    if _publishes_depth(camera):
+        color, depth = camera.read_rgbd()  # type: ignore[attr-defined]
+        return color, depth
+    return _read_live_frame(camera), None
+
+
 class _PublisherState:
     """Mutable holder for camera/publisher resources shared between threads.
 
@@ -411,6 +434,9 @@ def main() -> int:  # noqa: C901, PLR0912, PLR0914, PLR0915
 
         first_frame = camera.read_latest()
         max_slice_len = HEADER_SIZE + first_frame.data.nbytes
+        if _publishes_depth(camera):
+            # Depth is uint16 at (at most) the colour resolution, appended after the colour bytes.
+            max_slice_len += first_frame.data.shape[0] * first_frame.data.shape[1] * 2
         publisher = (
             service
             .publisher_builder()
@@ -470,7 +496,7 @@ def main() -> int:  # noqa: C901, PLR0912, PLR0914, PLR0915
                 current_fps = state.camera_fps
 
             try:
-                frame = _read_live_frame(current_camera)
+                frame, depth_frame = _read_live_frames(current_camera)
             except CaptureError:
                 with state.lock:
                     if state.camera is not current_camera:
@@ -486,7 +512,9 @@ def main() -> int:  # noqa: C901, PLR0912, PLR0914, PLR0915
                 continue
             consecutive_failures = 0
 
-            header, payload_bytes = encode_frame(frame, current_camera.color_mode, fps=current_fps)
+            header, payload_bytes = encode_frame(
+                frame, current_camera.color_mode, depth_frame=depth_frame, fps=current_fps
+            )
             header_bytes = bytes(header)
             total_size = HEADER_SIZE + len(payload_bytes)
 

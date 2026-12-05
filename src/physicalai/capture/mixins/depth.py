@@ -20,6 +20,18 @@ class DepthMixin:
     :meth:`read`).
     """
 
+    @property
+    def depth_enabled(self) -> bool:
+        """Whether this camera currently streams depth.
+
+        Cameras whose depth stream is opt-in (for example
+        :class:`~physicalai.capture.RealSenseCamera` with
+        ``enable_depth=False``) override this. A
+        :class:`~physicalai.capture.SharedCamera` publisher only sends depth
+        alongside colour when this is ``True``.
+        """
+        return True
+
     @abstractmethod
     def read_depth(self) -> Frame:
         """Read a depth frame.

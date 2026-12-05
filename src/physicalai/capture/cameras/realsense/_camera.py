@@ -138,6 +138,11 @@ class RealSenseCamera(DepthMixin, Camera):
         return self._connected
 
     @property
+    def depth_enabled(self) -> bool:
+        """Whether the aligned depth stream was requested (``enable_depth=True``)."""
+        return self._enable_depth
+
+    @property
     def device_id(self) -> str:
         """Backend-specific identifier for this camera.
 
