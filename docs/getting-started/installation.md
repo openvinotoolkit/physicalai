@@ -22,6 +22,7 @@ pip install "physicalai[plugin-mujoco]"          # simulated robots (MuJoCo)
 pip install "physicalai[plugin-so101]"           # single-arm and bimanual SO-101
 pip install "physicalai[plugin-rebot-b601]"      # Seeed reBot B601
 pip install "physicalai[plugin-stararm]"         # Fashion Star Arm 102
+uv pip install "physicalai[plugin-ros2]"         # ROS 2 robots and cameras via rosbridge
 ```
 
 The plugins require Python 3.12 or newer; on Python 3.11 these extras install nothing. Each extra installs the matching `physicalai-*-plugin` package, so `pip install physicalai-mujoco-plugin` is equivalent. The LeRobot plugin has no extra because it pulls in Torch; install `physicalai-lerobot-plugin` directly.
