@@ -1,0 +1,27 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+# Edit the joint order and topics to match your ROS position controller.
+# The controller must enforce limits and stop safely on transport loss.
+
+runtime:
+  robot:
+    class_path: physicalai_ros2_plugin.RosRobot
+    init_args:
+      joint_order: [joint_1, joint_2]
+      host: localhost
+      port: 9090
+      joint_states_topic: /follower/joint_states
+      command_topic: /follower/joint_trajectory_controller/joint_trajectory
+      role: follower
+  action_source:
+    class_path: physicalai.runtime.TeleopSource
+    init_args:
+      leader:
+        class_path: physicalai_ros2_plugin.RosRobot
+        init_args:
+          joint_order: [joint_1, joint_2]
+          host: localhost
+          port: 9090
+          joint_states_topic: /leader/joint_states
+          role: leader
+  fps: 30.0
