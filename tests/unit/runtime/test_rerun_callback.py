@@ -925,6 +925,21 @@ class TestRerunCallbackCameraFrames:
         image_calls = [c for c in log_calls if "camera/top" in str(c.args[0])]
         assert len(image_calls) == 1
 
+    def test_depth_frames_are_logged_as_depth_images(self, make_callback: Any, mock_rerun: MagicMock) -> None:
+        cb = make_callback(image_decimation=1)
+        cb.on_lifecycle(_lifecycle_start())
+
+        mock_rerun.reset_mock()
+        depth = _fake_frame()
+        depth.data = np.full((4, 6, 1), 750, dtype=np.uint16)
+        cb.on_tick(_tick(step=0, camera_frames={"top_depth": depth}))
+
+        mock_rerun.DepthImage.assert_called_once()
+        (data,), kwargs = mock_rerun.DepthImage.call_args
+        assert data.shape == (4, 6)
+        assert kwargs == {"meter": 1000.0}
+        mock_rerun.Image.assert_not_called()
+
     def test_no_camera_names_when_log_images_false(self, make_callback: Any, mock_rerun: MagicMock) -> None:
         cb = make_callback(log_images=False)
         cb.on_lifecycle(_lifecycle_start())

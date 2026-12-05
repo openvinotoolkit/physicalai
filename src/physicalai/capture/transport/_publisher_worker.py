@@ -197,7 +197,11 @@ def _read_live_frame(camera: Camera) -> Frame:
 
 
 def _publishes_depth(camera: Camera) -> bool:
-    """Whether *camera* streams depth that should travel with each colour frame."""
+    """Check whether *camera* streams depth that should travel with each colour frame.
+
+    Returns:
+        ``True`` for a depth camera whose depth stream is enabled.
+    """
     from physicalai.capture.mixins.depth import DepthMixin  # noqa: PLC0415
 
     return isinstance(camera, DepthMixin) and bool(camera.depth_enabled)

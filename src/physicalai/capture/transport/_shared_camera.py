@@ -393,10 +393,8 @@ class SharedCamera(Camera):
             ``(colour_frame, depth_frame)``. ``depth_frame`` is a ``(H, W)``
             uint16 frame in the camera's depth units (millimetres for
             RealSense), or ``None`` when the publisher sends no depth.
-
-        Raises:
-            NotConnectedError: If the camera is not connected.
-            CaptureTimeoutError: If no frame has arrived yet.
+            Raises like :meth:`read_latest` when not connected or before
+            the first frame.
         """
         color = self.read_latest()
         return color, self._latest_depth
@@ -411,7 +409,11 @@ class SharedCamera(Camera):
 
     @staticmethod
     def _decode_depth_sample(sample: Any, header: FrameHeader) -> Frame | None:  # noqa: ANN401
-        """Copy the depth plane out of *sample*, or return ``None`` if it carries none."""
+        """Copy the depth plane out of *sample*.
+
+        Returns:
+            The depth frame, or ``None`` if the sample carries no depth.
+        """
         depth_offset = getattr(header, "depth_offset", 0)
         if not isinstance(depth_offset, int) or depth_offset == 0:
             return None
