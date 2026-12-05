@@ -95,11 +95,11 @@ class RosbridgeConnection:
         try:
             ros.run(timeout=self._connect_timeout)
         except Exception as e:
-            msg = f"Failed to connect to rosbridge at ws://{self._host}:{self._port}: {e}"
+            msg = f"Failed to connect to rosbridge at {self._host}:{self._port}: {e}"
             raise ConnectionError(msg) from e
 
         if not ros.is_connected:
-            msg = f"Failed to connect to rosbridge at ws://{self._host}:{self._port}"
+            msg = f"Failed to connect to rosbridge at {self._host}:{self._port}"
             raise ConnectionError(msg)
 
     def _disconnect_ros(self) -> None:
