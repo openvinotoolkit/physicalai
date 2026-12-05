@@ -18,6 +18,7 @@ import pytest
 from physicalai.capture.camera import ColorMode
 from physicalai.capture.errors import CaptureError, NotConnectedError
 from physicalai.capture.frame import Frame
+from physicalai.capture.mixins.depth import DepthMixin
 from physicalai.capture.transport._header import (
     HEADER_SIZE,
     PROTOCOL_VERSION,
@@ -312,6 +313,59 @@ class TestReconfigureRequest:
         assert state.config == config
         assert state.camera_fps == 30
         restored.connect.assert_called_once_with()
+
+
+def _fake_depth_camera(*, depth_enabled: bool) -> MagicMock:
+    """Depth-capable camera double that passes ``isinstance(camera, DepthMixin)``."""
+    camera = MagicMock(spec=DepthMixin)
+    camera.depth_enabled = depth_enabled
+    camera.read = MagicMock()
+    camera.read_latest = MagicMock(return_value=Frame(data=np.zeros((4, 6, 3), np.uint8), timestamp=1.0, sequence=1))
+    camera.read_rgbd.return_value = (
+        Frame(data=np.zeros((4, 6, 3), np.uint8), timestamp=2.0, sequence=2),
+        Frame(data=np.ones((4, 6), np.uint16), timestamp=2.0, sequence=2),
+    )
+    return camera
+
+
+class TestPublisherLiveFrames:
+    def test_depth_camera_publishes_aligned_depth(self) -> None:
+        from physicalai.capture.transport._publisher_worker import _read_live_frames  # noqa: PLC2701
+
+        camera = _fake_depth_camera(depth_enabled=True)
+
+        frame, depth = _read_live_frames(camera)
+
+        camera.read_rgbd.assert_called_once_with()
+        camera.read_latest.assert_not_called()
+        assert (frame, depth) == camera.read_rgbd.return_value
+        assert depth is not None
+
+        header, payload = encode_frame(frame, ColorMode.RGB, depth, fps=30)
+        decoded = decode_depth(header, bytes(header) + payload)
+        np.testing.assert_array_equal(decoded.data, depth.data)
+
+    def test_depth_disabled_camera_publishes_color_only(self) -> None:
+        from physicalai.capture.transport._publisher_worker import _read_live_frames  # noqa: PLC2701
+
+        camera = _fake_depth_camera(depth_enabled=False)
+
+        frame, depth = _read_live_frames(camera)
+
+        camera.read_rgbd.assert_not_called()
+        assert frame is camera.read_latest.return_value
+        assert depth is None
+
+    def test_color_camera_publishes_color_only(self) -> None:
+        from physicalai.capture.transport._publisher_worker import _read_live_frames  # noqa: PLC2701
+
+        camera = MagicMock(spec=["read", "read_latest"])
+
+        frame, depth = _read_live_frames(camera)
+
+        camera.read.assert_called_once_with(timeout=1.0)
+        assert frame is camera.read_latest.return_value
+        assert depth is None
 
 
 class TestFrameHeader:
