@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import sys
 import time
+import types
 
 import numpy as np
 import pytest
@@ -200,6 +202,26 @@ class TestInferenceLatencyBenchmark:
         assert "peak_rss_mb" not in metrics
         assert "rss_delta_mb" not in metrics
         assert "p95_iter_time" in metrics
+
+    @pytest.mark.parametrize("error_type", ["psutil", "os"])
+    def test_process_rss_falls_back_when_psutil_query_fails(
+        self,
+        error_type: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        class FakePsutilError(Exception):
+            pass
+
+        error = FakePsutilError("access denied") if error_type == "psutil" else OSError("query failed")
+
+        def failing_process() -> None:
+            raise error
+
+        fake_psutil = types.SimpleNamespace(Error=FakePsutilError, Process=failing_process)
+        monkeypatch.setitem(sys.modules, "psutil", fake_psutil)
+        monkeypatch.setattr(inference_benchmark, "_linux_rss_bytes", lambda: 123)
+
+        assert inference_benchmark._process_rss_bytes() == 123
 
     def test_run_without_inputs_raises_when_model_has_no_features(self) -> None:
         model = FakeModel(input_features=[])

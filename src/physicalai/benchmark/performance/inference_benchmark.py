@@ -23,7 +23,9 @@ def _process_rss_bytes() -> int | None:
     """Return the current resident set size of this process in bytes.
 
     Uses ``psutil`` when it is installed, and falls back to ``/proc/self/statm``
-    on Linux.
+    on Linux, also when ``psutil`` fails to query the process (for example
+    ``AccessDenied``). Memory sampling is optional, so it must never abort the
+    latency benchmark.
 
     Returns:
         The resident set size in bytes, or ``None`` when it cannot be measured
@@ -33,7 +35,10 @@ def _process_rss_bytes() -> int | None:
         import psutil  # noqa: PLC0415
     except ImportError:
         return _linux_rss_bytes()
-    return int(psutil.Process().memory_info().rss)
+    try:
+        return int(psutil.Process().memory_info().rss)
+    except (psutil.Error, OSError):
+        return _linux_rss_bytes()
 
 
 def _linux_rss_bytes() -> int | None:
