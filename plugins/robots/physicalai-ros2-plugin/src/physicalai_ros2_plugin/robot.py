@@ -154,17 +154,18 @@ class RosRobot(RosbridgeConnection):
 
     def connect(self) -> None:
         """Open the rosbridge connection and set up topics. Idempotent."""
-        import roslibpy
+        from physicalai_ros2_plugin._topics import ManagedTopic
 
         if self.is_connected():
             return
 
         try:
             self._connect_ros()
-            self._state_subscriber = roslibpy.Topic(self.ros, self._joint_states_topic, JOINT_STATE_MESSAGE_TYPE)
-            self._state_subscriber.subscribe(self._on_joint_state)
-            if self._role == "follower":
-                self._command_publisher = roslibpy.Topic(self.ros, self._command_topic, self._command_message_type)
+            if self._state_subscriber is None:
+                self._state_subscriber = ManagedTopic(self.ros, self._joint_states_topic, JOINT_STATE_MESSAGE_TYPE)
+                self._state_subscriber.subscribe(self._on_joint_state)
+            if self._role == "follower" and self._command_publisher is None:
+                self._command_publisher = ManagedTopic(self.ros, self._command_topic, self._command_message_type)
                 self._command_publisher.advertise()
         except Exception:
             self.disconnect()
