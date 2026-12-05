@@ -196,6 +196,20 @@ def _read_live_frame(camera: Camera) -> Frame:
     return camera.read_latest()
 
 
+def _read_live_frames(camera: Camera) -> tuple[Frame, Frame | None]:
+    """Read the live color frame, plus aligned depth when the camera streams it.
+
+    Returns:
+        ``(color, depth)``. ``depth`` is ``None`` for cameras without
+        depth or with depth disabled.
+    """
+    from physicalai.capture.mixins.depth import DepthMixin  # noqa: PLC0415
+
+    if isinstance(camera, DepthMixin) and camera.depth_enabled:
+        return camera.read_rgbd()
+    return _read_live_frame(camera), None
+
+
 class _PublisherState:
     """Mutable holder for camera/publisher resources shared between threads.
 
@@ -470,7 +484,7 @@ def main() -> int:  # noqa: C901, PLR0912, PLR0914, PLR0915
                 current_fps = state.camera_fps
 
             try:
-                frame = _read_live_frame(current_camera)
+                frame, depth_frame = _read_live_frames(current_camera)
             except CaptureError:
                 with state.lock:
                     if state.camera is not current_camera:
@@ -486,7 +500,7 @@ def main() -> int:  # noqa: C901, PLR0912, PLR0914, PLR0915
                 continue
             consecutive_failures = 0
 
-            header, payload_bytes = encode_frame(frame, current_camera.color_mode, fps=current_fps)
+            header, payload_bytes = encode_frame(frame, current_camera.color_mode, depth_frame, fps=current_fps)
             header_bytes = bytes(header)
             total_size = HEADER_SIZE + len(payload_bytes)
 
