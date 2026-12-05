@@ -29,7 +29,7 @@ from physicalai.capture.camera import Camera, ColorMode
 from physicalai.capture.errors import CaptureError, CaptureTimeoutError, NotConnectedError
 from physicalai.config import Config, export_config
 
-from ._header import FrameHeader, decode_header, decode_rgb
+from ._header import FrameHeader, decode_depth, decode_header, decode_rgb
 from ._spec import derive_service_name, normalize_camera_config, validate_reconfigure_request
 
 if TYPE_CHECKING:
@@ -167,6 +167,7 @@ class SharedCamera(Camera):
         self._publisher: CameraPublisher | None = None
         self._connected = False
         self._latest: Frame | None = None
+        self._latest_depth: Frame | None = None
         self._last_header: FrameHeader | None = None
         self._config_warned = False
         self._held_sample: Any = None
@@ -310,6 +311,7 @@ class SharedCamera(Camera):
                 header, frame = self._decode_sample(sample)
                 self._last_header = header
                 self._latest = frame
+                self._latest_depth = self._decode_depth_sample(sample, header)
                 self._negotiate_config(header, timeout=deadline - time.monotonic())
                 self._connected = True
                 return
@@ -368,6 +370,7 @@ class SharedCamera(Camera):
             header, frame = self._decode_sample(newest_sample)
             self._last_header = header
             self._latest = frame
+            self._latest_depth = self._decode_depth_sample(newest_sample, header)
             self._check_config_match(header)
             # Explicitly clear 'newest_sample' to release the iceoryx2 sample borrow under IDE/debugger.
             newest_sample = None
@@ -377,6 +380,44 @@ class SharedCamera(Camera):
             raise CaptureTimeoutError(msg)
 
         return self._latest
+
+    def read_latest_rgbd(self) -> tuple[Frame, Frame | None]:
+        """Read the freshest colour frame and the depth frame published with it, without blocking.
+
+        Colour and depth come from one transport sample, so they are from one
+        capture. A publisher only sends depth for a camera that streams it
+        (see :attr:`~physicalai.capture.mixins.depth.DepthMixin.depth_enabled`),
+        such as a ``RealSenseCamera`` with ``enable_depth=True``.
+
+        Returns:
+            ``(colour_frame, depth_frame)``. ``depth_frame`` is a ``(H, W)``
+            uint16 frame in the camera's depth units (millimetres for
+            RealSense), or ``None`` when the publisher sends no depth.
+
+        Raises:
+            NotConnectedError: If the camera is not connected.
+            CaptureTimeoutError: If no frame has arrived yet.
+        """
+        color = self.read_latest()
+        return color, self._latest_depth
+
+    def read_latest_depth(self) -> Frame | None:
+        """Read the depth frame published with the freshest colour frame, without blocking.
+
+        Returns:
+            The depth frame, or ``None`` when the publisher sends no depth.
+        """
+        return self.read_latest_rgbd()[1]
+
+    @staticmethod
+    def _decode_depth_sample(sample: Any, header: FrameHeader) -> Frame | None:  # noqa: ANN401
+        """Copy the depth plane out of *sample*, or return ``None`` if it carries none."""
+        depth_offset = getattr(header, "depth_offset", 0)
+        if not isinstance(depth_offset, int) or depth_offset == 0:
+            return None
+        slc = sample.payload()
+        buf = (ctypes.c_uint8 * slc.number_of_elements).from_address(slc.data_ptr)
+        return decode_depth(header, memoryview(buf).toreadonly())
 
     def _decode_sample(self, sample: Any) -> tuple[FrameHeader, Frame]:  # noqa: ANN401
         slc = sample.payload()
@@ -406,6 +447,7 @@ class SharedCamera(Camera):
         self._node = None
         self._connected = False
         self._latest = None
+        self._latest_depth = None
         self._last_header = None
 
     def _build_reconfigure_request(self) -> dict[str, object]:
