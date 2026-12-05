@@ -146,6 +146,15 @@ class RealSenseCamera(DepthMixin, Camera):
         """
         return f"realsense:{self._serial_number}"
 
+    @property
+    def depth_enabled(self) -> bool:
+        """Whether depth is streamed and aligned to color.
+
+        Returns:
+            The ``enable_depth`` value the camera was constructed with.
+        """
+        return self._enable_depth
+
     def read(self, timeout: float = 2.0) -> Frame:
         """Read the next color frame.
 
