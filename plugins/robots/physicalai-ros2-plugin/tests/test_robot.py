@@ -55,9 +55,10 @@ class _FakeTopic:
 @pytest.fixture
 def fake_topics(monkeypatch: pytest.MonkeyPatch) -> list[_FakeTopic]:
     import roslibpy
+    from physicalai_ros2_plugin import _topics
 
     _FakeTopic.instances = []
-    monkeypatch.setattr(roslibpy, "Topic", _FakeTopic)
+    monkeypatch.setattr(_topics, "ManagedTopic", _FakeTopic)
     monkeypatch.setattr(roslibpy, "Message", dict)
     return _FakeTopic.instances
 
@@ -271,3 +272,18 @@ def test_stale_state_is_not_reused(fake_topics: list[_FakeTopic]) -> None:
     adapter._state_timestamp -= 1.0
     with pytest.raises(RuntimeError, match="stale"):
         adapter.get_observation()
+
+
+def test_connect_during_transport_loss_reuses_topics(fake_topics: list[_FakeTopic]) -> None:
+    adapter = _make_adapter()
+    adapter.connect()
+    subscriber, publisher = fake_topics
+    adapter.ros.is_connected = False
+    adapter.connect()
+    assert adapter.is_connected()
+    assert fake_topics == [subscriber, publisher]
+    assert adapter._state_subscriber is subscriber
+    assert adapter._command_publisher is publisher
+    adapter.disconnect()
+    assert subscriber.callback is None
+    assert not publisher.advertised

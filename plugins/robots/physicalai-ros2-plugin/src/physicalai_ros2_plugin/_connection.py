@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+import threading
 from typing import TYPE_CHECKING
 
 from loguru import logger
@@ -69,7 +70,9 @@ class RosbridgeConnection:
         if self._ros is None:
             import roslibpy
 
-            self._ros = roslibpy.Ros(host=self._host, port=self._port)
+            # Pin the owned transport so cleanup can cancel its connector/retries.
+            # Borrowed clients retain their caller-selected transport and lifecycle.
+            self._ros = roslibpy.Ros(host=self._host, port=self._port, transport="twisted")
         return self._ros
 
     @property
@@ -107,9 +110,49 @@ class RosbridgeConnection:
         if self._ros is None or not self._owns_ros:
             return
         try:
-            # close() permits reconnecting; terminate() stops the global reactor.
-            self._ros.close()
+            self._close_owned_ros()
         except Exception:  # noqa: BLE001 - shutdown must not prevent remaining cleanup
             logger.exception("Error closing rosbridge connection")
-        finally:
+        else:
             self._ros = None
+
+    def _close_owned_ros(self) -> None:
+        """Cancel the owned Twisted connector without terminating its reactor.
+
+        Raises:
+            TimeoutError: If reactor-thread cleanup does not complete in time.
+        """
+        from twisted.internet import reactor
+        from twisted.python.threadable import isInIOThread
+
+        ros = self._ros
+        if ros is None:
+            return
+        finished = threading.Event()
+        errors: list[Exception] = []
+
+        def cancel() -> None:
+            try:
+                ros.factory.stopTrying()
+                ros.factory.remove_all_listeners()
+                connector = ros.factory.connector
+                if connector is not None:
+                    connector.disconnect()
+            except Exception as exc:  # noqa: BLE001 - transfer reactor-thread failures to the caller
+                errors.append(exc)
+            finally:
+                finished.set()
+
+        # Ros.close() is a no-op while disconnected; stopTrying() also cancels
+        # delayed retries. FIFO reactor scheduling runs initial _connect before
+        # cancel, covering clients whose constructor queued an initial attempt.
+        ros.factory.manager.run()
+        if isInIOThread():
+            cancel()
+        else:
+            reactor.callFromThread(cancel)
+        if not finished.wait(self._connect_timeout):
+            msg = "Timed out cancelling the owned rosbridge connection."
+            raise TimeoutError(msg)
+        if errors:
+            raise errors[0]

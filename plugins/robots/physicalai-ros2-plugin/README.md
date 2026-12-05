@@ -69,6 +69,16 @@ and trusted Runtime YAML recipes. Construction does not open a connection or
 create a ROS client. An explicitly supplied `ros=` client is borrowed, remains
 open on disconnect, and cannot be exported as configuration; omit it in recipes.
 
+Owned clients use roslibpy's Twisted transport. Disconnect cancels their pending
+connection attempts and retries without terminating the process-wide reactor.
+Topic registrations survive transport recovery without creating duplicate
+subscriptions; explicit disconnect invalidates delayed resubscriptions.
+
+Camera frames are decoded once per received message. Cached `read_latest()` calls
+preserve the frame's timestamp and sequence instead of making old pixels appear
+fresh. RGBA/BGRA images lose their alpha channel to match Runtime's RGB/BGR frame
+contract.
+
 ## Safety and network boundary
 
 The default endpoint is `localhost:9090`. A remote host is an explicit opt-in:
