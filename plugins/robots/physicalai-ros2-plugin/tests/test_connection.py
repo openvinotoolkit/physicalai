@@ -57,3 +57,22 @@ def test_client_is_lazy_and_owned_client_can_reconnect(monkeypatch: pytest.Monke
 def test_invalid_constructor_arguments(kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         RosRobot(**{"joint_order": ["j"], **kwargs})
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_connection_failure_reports_endpoint_and_preserves_cause(raises: bool) -> None:
+    failure = TimeoutError("connection timed out")
+
+    class _FailingClient(_Client):
+        def run(self, timeout: float) -> None:
+            if raises:
+                raise failure
+
+    robot = RosRobot(["j"], host="localhost", port=9091, ros=_FailingClient(host="localhost", port=9091))
+    with pytest.raises(ConnectionError) as exc_info:
+        robot._connect_ros()
+
+    expected = "Failed to connect to rosbridge at localhost:9091"
+    assert str(exc_info.value) == (f"{expected}: connection timed out" if raises else expected)
+    assert exc_info.value.__cause__ is (failure if raises else None)
+    assert not robot.is_connected()
