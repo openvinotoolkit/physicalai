@@ -11,6 +11,7 @@ topics published by ``compressed_image_transport`` (JPEG/PNG payloads).
 from __future__ import annotations
 
 import base64
+import threading
 import time
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -105,7 +106,9 @@ class RosCamera(RosbridgeConnection, Camera):
         self._use_compressed = use_compressed
         self._message_type: RosCameraMessageType = message_type or IMAGE_MESSAGE_TYPE
         self._topic: roslibpy.Topic | None = None
-        self._latest_message: dict[str, Any] | None = None
+        self._latest_frame: Frame | None = None
+        self._frame_error: CaptureError | None = None
+        self._frame_lock = threading.Lock()
         self._sequence = 0
         self._connected = False
 
@@ -118,18 +121,20 @@ class RosCamera(RosbridgeConnection, Camera):
 
         Raises ``CaptureTimeoutError`` if no frame arrives within *timeout*.
         """
-        import roslibpy
+        from physicalai_ros2_plugin._topics import ManagedTopic
 
         if self.is_connected:
             return
 
+        with self._frame_lock:
+            previous = self._latest_frame
         try:
             self._connect_ros()
-            self._resolve_transport()
-            self._latest_message = None
-            self._topic = roslibpy.Topic(self.ros, self._topic_name, self._message_type)
-            self._topic.subscribe(self._on_message)
-            self._decode_frame(self._wait_for_message(timeout, since=None))
+            if self._topic is None:
+                self._resolve_transport()
+                self._topic = ManagedTopic(self.ros, self._topic_name, self._message_type)
+                self._topic.subscribe(self._on_message)
+            self._wait_for_frame(timeout, since=previous)
         except Exception:
             self._do_disconnect()
             raise
@@ -179,7 +184,10 @@ class RosCamera(RosbridgeConnection, Camera):
             self._topic = None
 
         self._disconnect_ros()
-        self._latest_message = None
+        with self._frame_lock:
+            self._latest_frame = None
+            self._frame_error = None
+            self._sequence = 0
         self._connected = False
 
     @property
@@ -206,9 +214,9 @@ class RosCamera(RosbridgeConnection, Camera):
         """
         if not self.is_connected:
             raise NotConnectedError
-        previous = self._latest_message
-        message = self._wait_for_message(timeout, since=previous)
-        return self._decode_frame(message)
+        with self._frame_lock:
+            previous = self._latest_frame
+        return self._wait_for_frame(timeout, since=previous)
 
     def read_latest(self) -> Frame:
         """Read the most recently received frame without waiting.
@@ -222,21 +230,42 @@ class RosCamera(RosbridgeConnection, Camera):
         """
         if not self.is_connected:
             raise NotConnectedError
-        message = self._latest_message
-        if message is None:
+        with self._frame_lock:
+            frame = self._latest_frame
+            error = self._frame_error
+        if error is not None:
+            raise error
+        if frame is None:
             msg = f"No frame received yet from {self._topic_name}"
             raise CaptureError(msg)
-        return self._decode_frame(message)
+        return frame
 
     def _on_message(self, message: dict[str, Any]) -> None:
-        self._latest_message = message
+        with self._frame_lock:
+            try:
+                self._latest_frame = self._decode_frame(message)
+            except CaptureError as exc:
+                self._latest_frame = None
+                self._frame_error = exc
+            except cv2.error as exc:
+                self._latest_frame = None
+                self._frame_error = CaptureError(f"Failed to decode image on {self._topic_name}: {exc}")
+            else:
+                self._frame_error = None
+                self._sequence += 1
 
-    def _wait_for_message(self, timeout: float, *, since: dict[str, Any] | None) -> dict[str, Any]:
+    def _wait_for_frame(self, timeout: float, *, since: Frame | None) -> Frame:
         deadline = time.monotonic() + timeout
         while True:
-            message = self._latest_message
-            if message is not None and message is not since:
-                return message
+            with self._frame_lock:
+                frame = self._latest_frame
+                error = self._frame_error
+            if error is not None:
+                raise error
+            if frame is not None and frame is not since:
+                return frame
+            if self._ros is None or not self._ros.is_connected:
+                raise NotConnectedError
             if time.monotonic() >= deadline:
                 msg = f"Timed out waiting for a frame on {self._topic_name} after {timeout} seconds."
                 raise CaptureTimeoutError(msg)
@@ -248,9 +277,7 @@ class RosCamera(RosbridgeConnection, Camera):
         else:
             data = self._decode_raw(message)
 
-        frame = Frame(data=data, timestamp=time.monotonic(), sequence=self._sequence)
-        self._sequence += 1
-        return frame
+        return Frame(data=data, timestamp=time.monotonic(), sequence=self._sequence)
 
     def _decode_compressed(self, message: dict[str, Any]) -> np.ndarray:
         encoded = message.get("data")
@@ -326,6 +353,9 @@ class RosCamera(RosbridgeConnection, Camera):
         if array.ndim != _COLOR_IMAGE_NDIM:
             return array
 
+        # Frame's color contract has exactly three channels, including when the
+        # requested channel order already matches an RGBA/BGRA source.
+        array = np.ascontiguousarray(array[..., :3])
         is_bgr = encoding.startswith(("bgr", "bgra"))
         is_rgb = encoding.startswith(("rgb", "rgba"))
         if self._color_mode == ColorMode.GRAY:

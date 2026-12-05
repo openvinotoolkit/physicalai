@@ -43,10 +43,10 @@ class _FakeTopic:
 
 @pytest.fixture
 def fake_topic(monkeypatch: pytest.MonkeyPatch) -> type[_FakeTopic]:
-    import roslibpy
+    from physicalai_ros2_plugin import _topics
 
     _FakeTopic.instances = []
-    monkeypatch.setattr(roslibpy, "Topic", _FakeTopic)
+    monkeypatch.setattr(_topics, "ManagedTopic", _FakeTopic)
     return _FakeTopic
 
 
@@ -222,7 +222,7 @@ def test_read_times_out_without_new_message(fake_topic: type[_FakeTopic]) -> Non
     camera = RosCamera(ros=_FakeRos())
     camera._connected = True  # ruff: ignore[private-member-access]
     camera.ros.is_connected = True
-    camera._latest_message = _raw_image_message()  # ruff: ignore[private-member-access]
+    camera._on_message(_raw_image_message())
 
     with pytest.raises(CaptureTimeoutError):
         camera.read(timeout=0.05)
@@ -283,3 +283,92 @@ def test_invalid_first_frame_cleans_up(fake_topic: type[_FakeTopic], monkeypatch
         camera.connect()
     assert not camera.is_connected
     assert fake_topic.instances[0].callback is None
+
+
+def test_cached_frame_preserves_metadata_and_is_not_decoded_again(
+    fake_topic: type[_FakeTopic], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from physicalai_ros2_plugin import RosCamera
+
+    camera = RosCamera(use_compressed=False, ros=_FakeRos())
+    camera.connect()
+    first = camera.read_latest()
+    assert first.sequence == 0
+
+    def fail(message: dict[str, Any]) -> None:
+        pytest.fail("A cached frame must not be decoded again")
+
+    monkeypatch.setattr(camera, "_decode_frame", fail)
+    assert camera.read_latest() is first
+    assert camera.read_latest().timestamp == first.timestamp
+    assert camera.read_latest().sequence == first.sequence
+
+
+def test_read_waits_for_a_new_frame_and_advances_sequence_once(
+    fake_topic: type[_FakeTopic], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from physicalai_ros2_plugin import camera as camera_module
+
+    camera = camera_module.RosCamera(use_compressed=False, ros=_FakeRos())
+    camera.connect()
+    first = camera.read_latest()
+    monkeypatch.setattr(camera_module.time, "sleep", lambda delay: camera._on_message(_raw_image_message()))
+    second = camera.read(timeout=0.1)
+    assert second is not first
+    assert second.sequence == first.sequence + 1
+    assert second.timestamp >= first.timestamp
+    assert camera.read_latest() is second
+
+
+def test_invalid_frame_does_not_refresh_cached_pixels(fake_topic: type[_FakeTopic]) -> None:
+    from physicalai.capture.errors import CaptureError
+    from physicalai_ros2_plugin import RosCamera
+
+    camera = RosCamera(use_compressed=False, ros=_FakeRos())
+    camera.connect()
+    camera._on_message({**_raw_image_message(), "encoding": "invalid"})
+    with pytest.raises(CaptureError, match="Unsupported image encoding"):
+        camera.read_latest()
+    camera._on_message(_raw_image_message())
+    assert camera.read_latest().sequence == 1
+
+
+def test_camera_recovery_reuses_subscription_and_waits_for_a_new_frame(
+    fake_topic: type[_FakeTopic], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from physicalai_ros2_plugin import RosCamera
+
+    ros = _FakeRos()
+    camera = RosCamera(use_compressed=False, ros=ros)
+    camera.connect()
+    first = camera.read_latest()
+    topic = fake_topic.instances[0]
+    ros.is_connected = False
+
+    def reconnect(timeout: float) -> None:
+        ros.is_connected = True
+        topic.callback(_raw_image_message())
+
+    monkeypatch.setattr(ros, "run", reconnect)
+    camera.connect()
+    assert fake_topic.instances == [topic]
+    assert camera.read_latest().sequence == first.sequence + 1
+    camera.disconnect()
+    assert topic.callback is None
+
+
+@pytest.mark.parametrize("encoding", ["rgba8", "bgra8"])
+@pytest.mark.parametrize("color_mode", ["rgb", "bgr", "gray"])
+def test_alpha_encodings_follow_frame_color_contract(encoding: str, color_mode: str) -> None:
+    from physicalai_ros2_plugin import RosCamera
+
+    camera = RosCamera(color_mode=color_mode, ros=_FakeRos())
+    pixel = [10, 20, 30, 250] if encoding == "rgba8" else [30, 20, 10, 250]
+    data = camera._decode_raw({
+        "height": 1, "width": 1, "encoding": encoding,
+        "data": base64.b64encode(bytes(pixel)).decode("ascii"),
+    })
+    expected = [[18]] if color_mode == "gray" else [[[10, 20, 30] if color_mode == "rgb" else [30, 20, 10]]]
+    np.testing.assert_array_equal(data, expected)
+    assert data.dtype == np.uint8
+    assert data.flags.c_contiguous
