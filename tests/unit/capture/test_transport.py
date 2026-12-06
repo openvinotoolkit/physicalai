@@ -1421,3 +1421,107 @@ class TestPublisherOpenErrorMessaging:
         exc = RuntimeError("no such device")
         assert not _looks_like_device_busy(exc)
         assert _format_camera_open_error(exc) == "RuntimeError: no such device"
+
+
+class TestSharedCameraDepthDecoding:
+    @staticmethod
+    def _sample(header: FrameHeader, payload: bytes) -> tuple[MagicMock, ctypes.Array]:
+        buffer = ctypes.create_string_buffer(bytes(header) + payload)
+        sample = MagicMock()
+        sample.payload.return_value.data_ptr = ctypes.addressof(buffer)
+        sample.payload.return_value.number_of_elements = len(buffer)
+        return sample, buffer
+
+    def test_depth_decoded_from_the_colour_sample(self) -> None:
+        color = Frame(np.zeros((4, 6, 3), dtype=np.uint8), timestamp=1.0, sequence=3)
+        depth = Frame(np.arange(24, dtype=np.uint16).reshape(4, 6) * 100, timestamp=1.0, sequence=3)
+        header, payload = encode_frame(color, ColorMode.RGB, depth_frame=depth)
+        sample, buffer = self._sample(header, payload)
+
+        decoded = SharedCamera._decode_depth_sample(sample, header)
+
+        assert decoded is not None
+        assert decoded.data.dtype == np.uint16
+        np.testing.assert_array_equal(decoded.data, depth.data)
+        # A copy: the depth frame outlives the iceoryx2 sample.
+        assert not np.shares_memory(decoded.data, np.frombuffer(buffer, dtype=np.uint8))
+
+    def test_no_depth_in_sample_returns_none(self) -> None:
+        color = Frame(np.zeros((4, 6, 3), dtype=np.uint8), timestamp=1.0, sequence=3)
+        header, payload = encode_frame(color, ColorMode.RGB)
+        sample, _buffer = self._sample(header, payload)
+
+        assert SharedCamera._decode_depth_sample(sample, header) is None
+
+    def test_read_latest_rgbd_pairs_colour_with_its_depth(self) -> None:
+        color = Frame(np.ones((4, 6, 3), dtype=np.uint8), timestamp=2.0, sequence=9)
+        depth = Frame(np.full((4, 6), 1234, dtype=np.uint16), timestamp=2.0, sequence=9)
+        header, payload = encode_frame(color, ColorMode.RGB, depth_frame=depth)
+        sample, _buffer = self._sample(header, payload)
+        subscriber = MagicMock()
+        subscriber.buffer_size = 2
+        queued = [sample]
+        subscriber.receive.side_effect = lambda: queued.pop() if queued else None
+        camera = SharedCamera.from_publisher("physicalai/test/depth/frame")
+        camera._connected = True
+        camera._subscriber = subscriber
+
+        got_color, got_depth = camera.read_latest_rgbd()
+
+        np.testing.assert_array_equal(got_color.data, color.data)
+        assert got_depth is not None
+        np.testing.assert_array_equal(got_depth.data, depth.data)
+        assert camera.read_latest_depth() is got_depth  # no new sample: same pair
+
+
+class TestPublisherDepthSelection:
+    def test_depth_camera_is_read_with_rgbd(self) -> None:
+        from physicalai.capture.transport._publisher_worker import _read_live_frames
+
+        from .fake import FakeDepthCamera
+
+        camera = FakeDepthCamera(width=8, height=4)
+        camera.connect()
+        color, depth = _read_live_frames(camera)
+        assert depth is not None
+        assert depth.data.shape == (4, 8)
+        assert depth.data.dtype == np.uint16
+        assert int(depth.data[0, 0]) == color.sequence
+
+    def test_disabled_depth_and_plain_cameras_send_colour_only(self) -> None:
+        from physicalai.capture.transport._publisher_worker import _read_live_frames
+
+        from .fake import FakeCamera, FakeDepthCamera
+
+        for camera in (FakeDepthCamera(width=8, height=4, enable_depth=False), FakeCamera(width=8, height=4)):
+            camera.connect()
+            _color, depth = _read_live_frames(camera)
+            assert depth is None
+
+
+@requires_iceoryx2
+class TestSharedCameraDepthEndToEnd:
+    def test_subscriber_receives_depth_from_publisher(self) -> None:
+        from physicalai.capture.transport._publisher import CameraPublisher
+
+        service_name = _service_name()
+        spec = CameraPublisherConfig(
+            camera={
+                "class_path": "tests.unit.capture.fake.FakeDepthCamera",
+                "init_args": {"width": 64, "height": 48},
+            },
+        )
+        with CameraPublisher(spec, service_name, _factory_override="tests.unit.capture.fake:FakeDepthCamera"):
+            camera = SharedCamera.from_publisher(service_name)
+            camera.connect(timeout=5.0)
+            try:
+                color = camera.read(timeout=2.0)
+                got_color, depth = camera.read_latest_rgbd()
+            finally:
+                camera.disconnect()
+        assert got_color.data.shape == (48, 64, 3)
+        assert depth is not None
+        assert depth.data.shape == (48, 64)
+        assert depth.data.dtype == np.uint16
+        assert int(depth.data[0, 0]) == got_color.sequence % 65536
+        assert color is not None
