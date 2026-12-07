@@ -223,8 +223,8 @@ class InferenceModel:
             if postprocessors is not None
             else self._load_processors(self.manifest.model.postprocessors, Postprocessor)
         )
-        self.input_features: list[InferenceFeature] = self._load_features(self.manifest.model.input_features)
-        self.output_features: list[InferenceFeature] = self._load_features(self.manifest.model.output_features)
+        self._input_features = self._load_features(self.manifest.model.input_features)
+        self._output_features = self._load_features(self.manifest.model.output_features)
         self._camera_order = _training_camera_order(self.input_features)
         self._warned_camera_mismatch = False
 
@@ -250,6 +250,16 @@ class InferenceModel:
             self.chunk_size,
             time.monotonic() - load_started,
         )
+
+    @property
+    def input_features(self) -> list[InferenceFeature]:
+        """Input features declared by the model manifest."""
+        return self._input_features
+
+    @property
+    def output_features(self) -> list[InferenceFeature]:
+        """Output features declared by the model manifest."""
+        return self._output_features
 
     @property
     def chunk_size(self) -> int:
