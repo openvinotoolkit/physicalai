@@ -11,6 +11,7 @@ unit tests.
 from __future__ import annotations
 
 import time
+from typing import Any
 
 import numpy as np
 
@@ -119,8 +120,8 @@ class FakeDepthCamera(DepthMixin, FakeCamera):
     RealSense camera whose depth stream was not requested.
     """
 
-    def __init__(self, *, enable_depth: bool = True, **kwargs: object) -> None:
-        super().__init__(**kwargs)  # type: ignore[arg-type]
+    def __init__(self, *, enable_depth: bool = True, **kwargs: Any) -> None:  # noqa: ANN401
+        super().__init__(**kwargs)
         self._enable_depth = enable_depth
 
     @property
@@ -130,7 +131,7 @@ class FakeDepthCamera(DepthMixin, FakeCamera):
     def read_depth(self) -> Frame:
         return self.read_rgbd()[1]
 
-    def read_rgbd(self) -> tuple[Frame, Frame]:
-        color = self.read()
+    def read_rgbd(self, timeout: float = 5.0) -> tuple[Frame, Frame]:
+        color = self.read(timeout=timeout)
         depth = np.full((self._height, self._width), color.sequence % 65536, dtype=np.uint16)
         return color, Frame(data=depth, timestamp=color.timestamp, sequence=color.sequence)

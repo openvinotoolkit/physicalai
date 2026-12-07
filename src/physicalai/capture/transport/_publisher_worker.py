@@ -204,7 +204,7 @@ def _publishes_depth(camera: Camera) -> bool:
     """
     from physicalai.capture.mixins.depth import DepthMixin  # noqa: PLC0415
 
-    return isinstance(camera, DepthMixin) and bool(camera.depth_enabled)
+    return isinstance(camera, DepthMixin) and camera.depth_enabled
 
 
 def _read_live_frames(camera: Camera) -> tuple[Frame, Frame | None]:
@@ -212,14 +212,17 @@ def _read_live_frames(camera: Camera) -> tuple[Frame, Frame | None]:
 
     A depth camera is read through :meth:`~physicalai.capture.mixins.depth.DepthMixin.read_rgbd`
     so colour and depth come from one hardware capture; draining with
-    ``read_latest`` afterwards would return colour without its depth.
+    ``read_latest`` afterwards would return colour without its depth, so
+    ``read_rgbd`` skips queued captures itself.
 
     Returns:
         ``(colour_frame, depth_frame)``; ``depth_frame`` is ``None`` without depth.
     """
-    if _publishes_depth(camera):
-        color, depth = camera.read_rgbd()  # type: ignore[attr-defined]
-        return color, depth
+    from physicalai.capture.mixins.depth import DepthMixin  # noqa: PLC0415
+
+    if isinstance(camera, DepthMixin) and camera.depth_enabled:
+        # Same 1 s wait as the colour path, so an unplugged camera ends the publisher as quickly.
+        return camera.read_rgbd(timeout=1.0)
     return _read_live_frame(camera), None
 
 

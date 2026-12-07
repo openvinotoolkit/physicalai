@@ -940,6 +940,18 @@ class TestRerunCallbackCameraFrames:
         assert kwargs == {"meter": 1000.0}
         mock_rerun.Image.assert_not_called()
 
+    def test_three_channel_uint16_frames_are_logged_as_images(self, make_callback: Any, mock_rerun: MagicMock) -> None:
+        cb = make_callback(image_decimation=1, image_jpeg_quality=None)
+        cb.on_lifecycle(_lifecycle_start())
+
+        mock_rerun.reset_mock()
+        frame = _fake_frame()
+        frame.data = np.full((4, 6, 3), 750, dtype=np.uint16)
+        cb.on_tick(_tick(step=0, camera_frames={"hdr": frame}))
+
+        mock_rerun.DepthImage.assert_not_called()
+        mock_rerun.Image.assert_called_once()
+
     def test_no_camera_names_when_log_images_false(self, make_callback: Any, mock_rerun: MagicMock) -> None:
         cb = make_callback(log_images=False)
         cb.on_lifecycle(_lifecycle_start())

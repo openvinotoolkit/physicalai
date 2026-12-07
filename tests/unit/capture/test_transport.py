@@ -9,6 +9,7 @@ import pickle
 import subprocess
 import sys
 import textwrap
+import time
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -145,6 +146,17 @@ class TestReconfigureRequest:
     def test_rejects_empty_unknown_and_legacy_shapes(self, payload: dict[str, object]) -> None:
         with pytest.raises((TypeError, ValueError), match="reconfigure"):
             validate_reconfigure_request(payload)
+
+    def test_accepts_depth_settings(self) -> None:
+        assert validate_reconfigure_request({
+            "kind": "RECONFIGURE",
+            "settings": {"enable_depth": True, "depth_width": 640, "depth_height": 360},
+        }) == {"enable_depth": True, "depth_width": 640, "depth_height": 360}
+
+    @pytest.mark.parametrize("value", [1, "true", None])
+    def test_rejects_non_bool_enable_depth(self, value: object) -> None:
+        with pytest.raises(TypeError, match="must be a bool"):
+            validate_reconfigure_request({"kind": "RECONFIGURE", "settings": {"enable_depth": value}})
 
     def test_worker_patches_only_local_camera_settings(self) -> None:
         from physicalai.capture.transport._publisher_worker import _PublisherState, _handle_reconfigure
@@ -1525,3 +1537,159 @@ class TestSharedCameraDepthEndToEnd:
         assert depth.data.dtype == np.uint16
         assert int(depth.data[0, 0]) == got_color.sequence % 65536
         assert color is not None
+
+
+class TestSharedCameraDepthNegotiation:
+    @staticmethod
+    def _camera(**init_args: object) -> SharedCamera:
+        return SharedCamera.from_config(
+            {"class_path": "physicalai.capture.RealSenseCamera", "init_args": {"serial_number": "1", **init_args}},
+            service_name="physicalai/test/depth-negotiation/frame",
+        )
+
+    @staticmethod
+    def _header(*, depth: bool) -> FrameHeader:
+        color = Frame(np.zeros((4, 6, 3), dtype=np.uint8), timestamp=1.0, sequence=1)
+        depth_frame = Frame(np.zeros((4, 6), dtype=np.uint16), timestamp=1.0, sequence=1) if depth else None
+        header, _payload = encode_frame(color, ColorMode.RGB, depth_frame=depth_frame, fps=30)
+        return header
+
+    def test_publisher_without_depth_is_a_mismatch_when_depth_is_wanted(self) -> None:
+        camera = self._camera(width=6, height=4, fps=30, enable_depth=True)
+
+        mismatch = camera._detect_mismatch(self._header(depth=False))
+
+        assert mismatch == ("w=6, h=4, fps=30, depth", "6x4@30 without depth")
+        assert camera._detect_mismatch(self._header(depth=True)) is None
+
+    def test_depth_is_not_required_unless_requested(self) -> None:
+        for camera in (self._camera(width=6, height=4), self._camera(width=6, height=4, enable_depth=False)):
+            assert camera._detect_mismatch(self._header(depth=False)) is None
+            assert camera._detect_mismatch(self._header(depth=True)) is None
+
+    def test_reconfigure_request_switches_depth_on(self) -> None:
+        camera = self._camera(width=6, height=4, fps=30, enable_depth=True, depth_width=640, depth_height=360)
+
+        request = camera._build_reconfigure_request()
+
+        assert request["settings"] == {
+            "width": 6,
+            "height": 4,
+            "fps": 30,
+            "enable_depth": True,
+            "depth_width": 640,
+            "depth_height": 360,
+        }
+
+    def test_reconfigure_request_never_switches_depth_off(self) -> None:
+        camera = self._camera(width=6, height=4, enable_depth=False, depth_width=640, depth_height=360)
+
+        assert camera._build_reconfigure_request()["settings"] == {"width": 6, "height": 4}
+
+    def test_depth_decode_failure_keeps_the_previous_pair(self) -> None:
+        color = Frame(np.ones((4, 6, 3), dtype=np.uint8), timestamp=2.0, sequence=9)
+        header, payload = encode_frame(color, ColorMode.RGB)
+        buffer = ctypes.create_string_buffer(bytes(header) + payload)
+        sample = MagicMock()
+        sample.payload.return_value.data_ptr = ctypes.addressof(buffer)
+        sample.payload.return_value.number_of_elements = len(buffer)
+        subscriber = MagicMock()
+        subscriber.buffer_size = 2
+        queued = [sample]
+        subscriber.receive.side_effect = lambda: queued.pop() if queued else None
+        camera = SharedCamera.from_publisher("physicalai/test/depth/frame")
+        camera._connected = True
+        camera._subscriber = subscriber
+        old_color = Frame(np.zeros((4, 6, 3), dtype=np.uint8), timestamp=1.0, sequence=8)
+        old_depth = Frame(np.zeros((4, 6), dtype=np.uint16), timestamp=1.0, sequence=8)
+        camera._latest, camera._latest_depth = old_color, old_depth
+
+        with (
+            patch.object(SharedCamera, "_decode_depth_sample", side_effect=CaptureError("bad depth")),
+            pytest.raises(CaptureError, match="bad depth"),
+        ):
+            camera.read_latest_rgbd()
+
+        assert camera._latest is old_color
+        assert camera._latest_depth is old_depth
+
+
+class TestPublisherDepthReconfigure:
+    def test_worker_switches_depth_on(self) -> None:
+        from physicalai.capture.transport._publisher_worker import _handle_reconfigure, _PublisherState
+
+        old_camera = MagicMock()
+        replacement = MagicMock()
+        state = _PublisherState(
+            camera=old_camera,
+            publisher=MagicMock(),
+            camera_fps=30,
+            config={
+                "camera": {
+                    "class_path": "physicalai.capture.RealSenseCamera",
+                    "init_args": {"serial_number": "1", "width": 640, "height": 360, "fps": 30},
+                },
+            },
+        )
+        request = {"kind": "RECONFIGURE", "settings": {"enable_depth": True, "depth_width": 640, "depth_height": 360}}
+
+        with patch("physicalai.capture.transport._publisher_worker.build_camera", return_value=replacement) as build:
+            result = _handle_reconfigure(state, request, "physicalai/test/frame")
+
+        assert result == {"ok": True}
+        init_args = build.call_args.args[0]["camera"]["init_args"]
+        assert init_args == {
+            "serial_number": "1",
+            "width": 640,
+            "height": 360,
+            "fps": 30,
+            "enable_depth": True,
+            "depth_width": 640,
+            "depth_height": 360,
+        }
+        assert state.camera is replacement
+
+    def test_depth_camera_is_read_with_a_one_second_timeout(self) -> None:
+        from physicalai.capture.transport._publisher_worker import _read_live_frames
+
+        from .fake import FakeDepthCamera
+
+        camera = FakeDepthCamera(width=8, height=4)
+        camera.connect()
+        with patch.object(FakeDepthCamera, "read_rgbd", wraps=camera.read_rgbd) as read_rgbd:
+            _read_live_frames(camera)
+        read_rgbd.assert_called_once_with(timeout=1.0)
+
+
+@requires_iceoryx2
+class TestDepthReconfigureIntegration:
+    def test_reconfigure_switches_a_colour_only_publisher_to_depth(self) -> None:
+        from physicalai.capture.transport._publisher import CameraPublisher
+
+        service_name = _service_name()
+        spec = CameraPublisherConfig(
+            camera={
+                "class_path": "tests.unit.capture.fake.FakeDepthCamera",
+                "init_args": {"width": 64, "height": 48, "enable_depth": False},
+            },
+        )
+        with CameraPublisher(spec, service_name, _factory_override="tests.unit.capture.fake:FakeDepthCamera"):
+            camera = SharedCamera.from_publisher(service_name)
+            camera.connect(timeout=5.0)
+            try:
+                camera.read(timeout=2.0)
+                assert camera.read_latest_rgbd()[1] is None
+                camera._camera = Config(
+                    "tests.unit.capture.fake.FakeDepthCamera",
+                    {"width": 64, "height": 48, "enable_depth": True},
+                )
+                assert camera._request_reconfigure(timeout=5.0)["ok"] is True
+                deadline = time.monotonic() + 5.0
+                depth = None
+                while depth is None and time.monotonic() < deadline:
+                    camera.read(timeout=2.0)
+                    depth = camera.read_latest_rgbd()[1]
+            finally:
+                camera.disconnect()
+        assert depth is not None
+        assert depth.data.shape == (48, 64)
