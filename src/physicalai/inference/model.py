@@ -20,7 +20,7 @@ from physicalai.inference.callbacks.base import Callback
 from physicalai.inference.component_factory import instantiate_component, resolve_artifact
 from physicalai.inference.constants import ACTION, IMAGES, RTC_INPUTS
 from physicalai.inference.data.features import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
-from physicalai.inference.manifest import ComponentSpec, Manifest
+from physicalai.inference.manifest import ComponentSpec, Manifest, ObservationHistorySpec
 from physicalai.inference.postprocessors.base import Postprocessor
 from physicalai.inference.preprocessors.base import Preprocessor
 from physicalai.inference.runners import get_runner
@@ -260,6 +260,11 @@ class InferenceModel:
     def output_features(self) -> list[InferenceFeature]:
         """Output features declared by the model manifest."""
         return self._output_features
+
+    @property
+    def observation_history(self) -> ObservationHistorySpec | None:
+        """Observation history sampling settings declared by the model manifest."""
+        return self.manifest.model.observation_history
 
     @property
     def chunk_size(self) -> int:
