@@ -20,8 +20,9 @@ if TYPE_CHECKING:
 class NoisePreprocessor(Preprocessor):
     """Add ``N(0, 1)`` start noise of shape ``(batch, *shape)`` under ``noise``, fresh on every call.
 
-    Exports take the noise as a graph input because OpenVINO's GPU plugin returns the
-    same values from in-graph random ops on every call. The batch size comes from
+    Supports exports with an explicit noise input, including those exported to
+    work around repeated GPU random values before OpenVINO 2026.5. Such exports
+    still require external noise on newer runtimes. The batch size comes from
     ``state``. Noise already present in the inputs is kept, which makes a run
     reproducible.
 
