@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from physicalai.inference.data.features import InferenceFeatureDtype
+from physicalai.inference.data.features import InferenceFeatureDtype, InferenceFeatureType
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -26,9 +26,13 @@ class RandomInputSource:
     """Generate random inputs from :class:`InferenceFeature` descriptors.
 
     Tensor-valued features are sampled with a leading batch dimension of
-    size 1 prepended to each feature's declared shape, using the dtype
-    declared by the feature (``float32`` standard-normal or ``int64``
-    uniform integers). ``STRING`` features are sampled as random strings.
+    size 1 prepended to each feature's declared shape:
+
+    - ``UINT8``: uniform integers in ``[0, 255]``.
+    - ``FLOAT32`` / ``FLOAT16``: uniform floats in ``[0, 1)`` for ``VISUAL``
+      features, standard-normal otherwise.
+    - ``INT64`` / ``BOOL``: uniform binary values (``0``/``1`` or ``False``/``True``).
+    - ``STRING``: random single-element string list.
 
     Examples:
         >>> source = RandomInputSource(model.input_features, seed=0)
@@ -90,9 +94,18 @@ class RandomInputSource:
             chars = rng.choice(RandomInputSource._LANGUAGE_ALPHABET, size=RandomInputSource._LANGUAGE_SAMPLE_LENGTH)
             return ["".join(chars.tolist())]
         shape = (1, *feature.shape)
-        if feature.dtype == InferenceFeatureDtype.FLOAT32:
-            return rng.standard_normal(size=shape, dtype=np.float32)
+        if feature.dtype == InferenceFeatureDtype.UINT8:
+            return rng.integers(low=0, high=256, size=shape, dtype=np.uint8)
+        if feature.dtype in {InferenceFeatureDtype.FLOAT32, InferenceFeatureDtype.FLOAT16}:
+            sample = (
+                rng.random(size=shape, dtype=np.float32)
+                if feature.ftype == InferenceFeatureType.VISUAL
+                else rng.standard_normal(size=shape, dtype=np.float32)
+            )
+            return sample.astype(np.float16) if feature.dtype == InferenceFeatureDtype.FLOAT16 else sample
         if feature.dtype == InferenceFeatureDtype.INT64:
             return rng.integers(low=0, high=2, size=shape, dtype=np.int64)
+        if feature.dtype == InferenceFeatureDtype.BOOL:
+            return rng.integers(low=0, high=2, size=shape, dtype=np.bool_)
         msg = f"Unsupported feature dtype: {feature.dtype!r}"
         raise ValueError(msg)

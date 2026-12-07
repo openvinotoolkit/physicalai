@@ -489,6 +489,7 @@ class TestRTCExecutionValidation:
             ({"execution_horizon": -1}, "execution_horizon must be positive"),
             ({"max_guidance_weight": -0.1}, "max_guidance_weight must be non-negative"),
             ({"fps": 0.0}, "fps must be positive"),
+            ({"fps": float("nan")}, "fps must be positive and finite"),
             ({"chunk_size": 0}, "chunk_size must be positive"),
             ({"queue_threshold": -1}, "queue_threshold must be non-negative"),
         ],
@@ -517,29 +518,19 @@ class TestRTCExecutionValidation:
             ex.start(_rtc_model(chunk_size=20), RTCActionQueue())
 
     def test_delay_clamped_to_execution_horizon(self) -> None:
-        from physicalai.runtime import RTCActionQueue, RTCExecution
+        from physicalai.runtime import RTCExecution
 
-        tracker = MagicMock()
-        tracker.compute_delay.return_value = 99
-        queue = RTCActionQueue()
-        queue.push_chunk(np.zeros((20, 3), dtype=np.float32))
-        ex = RTCExecution(chunk_size=20, execution_horizon=5, fps=30.0, latency_tracker=tracker)
-        ex._rtc_queue = queue  # noqa: SLF001
-
-        inputs = ex._inject_rtc_inputs({})  # noqa: SLF001
+        ex = RTCExecution(chunk_size=20, execution_horizon=5)
+        inputs = ex._inject_rtc_inputs({}, np.zeros((20, 3), dtype=np.float32), 99)  # noqa: SLF001
 
         assert int(inputs["inference_delay"]) == 5
 
     def test_delay_zero_when_no_previous_chunk(self) -> None:
         """With guidance suppressed there is no horizon to spend on delay."""
-        from physicalai.runtime import RTCActionQueue, RTCExecution
+        from physicalai.runtime import RTCExecution
 
-        tracker = MagicMock()
-        tracker.compute_delay.return_value = 99
-        ex = RTCExecution(chunk_size=20, execution_horizon=5, fps=30.0, latency_tracker=tracker)
-        ex._rtc_queue = RTCActionQueue()  # noqa: SLF001
-
-        inputs = ex._inject_rtc_inputs({"state": np.zeros((1, 3), dtype=np.float32)})  # noqa: SLF001
+        ex = RTCExecution(chunk_size=20, execution_horizon=5)
+        inputs = ex._inject_rtc_inputs({"state": np.zeros((1, 3), dtype=np.float32)}, None, 99)  # noqa: SLF001
 
         assert int(inputs["inference_delay"]) == 0
         # The first chunk has no real predecessor, so guidance is suppressed with
@@ -685,8 +676,7 @@ class TestRTCExecutionObsSlot:
         with patch.object(queue, "below_threshold", new=below_threshold), patch.object(queue, "merge", new=merge):
             ex.start(model, queue)
             try:
-                with ex._obs_lock:  # noqa: SLF001
-                    ex._obs_slot = ({"state": np.zeros(3, dtype=np.float32)}, ex._incarnation, None)  # noqa: SLF001
+                ex.maybe_request({"state": np.zeros(3, dtype=np.float32)})
                 assert entered.wait(timeout=5.0)
 
                 publisher = threading.Thread(
@@ -750,9 +740,7 @@ class TestRTCExecutionObsSlot:
         ex = RTCExecution(chunk_size=20, execution_horizon=5, fps=30.0)
         ex.start(model, queue)
         worker = ex._thread  # noqa: SLF001
-        with ex._obs_lock:  # noqa: SLF001
-            observation = {"state": np.zeros(3, dtype=np.float32)}
-            ex._obs_slot = (observation, ex._incarnation, None)  # noqa: SLF001
+        ex.maybe_request({"state": np.zeros(3, dtype=np.float32)})
         assert entered.wait(timeout=5.0)
 
         reset_done = threading.Event()
@@ -787,9 +775,7 @@ class TestRTCExecutionObsSlot:
         ex._model_lock.acquire()  # noqa: SLF001
         reset_thread: threading.Thread | None = None
         try:
-            with ex._obs_lock:  # noqa: SLF001
-                observation = {"state": np.zeros(3, dtype=np.float32)}
-                ex._obs_slot = (observation, ex._incarnation, None)  # noqa: SLF001
+            ex.maybe_request({"state": np.zeros(3, dtype=np.float32)})
             deadline = time.monotonic() + 5.0
             while ex._obs_slot is not None and time.monotonic() < deadline:  # noqa: SLF001
                 time.sleep(0.001)
@@ -893,6 +879,59 @@ class TestRTCExecutionObsSlot:
             ex.stop()
 
         assert queue.remaining == 0
+
+    def test_refill_merge_cancels_pending_warmup(self) -> None:
+        from physicalai.runtime import RTCActionQueue, RTCExecution
+
+        entered = threading.Event()
+        release = threading.Event()
+        chunk = np.ones((20, 3), dtype=np.float32)
+        model = _rtc_model(chunk_size=20, action_dim=3)
+
+        def predict(_inputs: dict[str, Any]) -> dict[str, np.ndarray]:
+            entered.set()
+            assert release.wait(timeout=5.0)
+            return {"action": chunk}
+
+        model.side_effect = predict
+        queue = RTCActionQueue()
+        queue.push_chunk(chunk)
+        for _ in range(16):
+            assert queue.pop() is not None
+        ex = RTCExecution(chunk_size=20, execution_horizon=5)
+        obs = {"state": np.zeros(3, dtype=np.float32)}
+        warmup_errors: list[RuntimeError] = []
+
+        def warmup() -> None:
+            try:
+                ex.warmup(obs)
+            except RuntimeError as exc:
+                warmup_errors.append(exc)
+
+        warmup_thread = threading.Thread(target=warmup)
+        ex.start(model, queue)
+        try:
+            ex.maybe_request(obs)
+            assert entered.wait(timeout=5.0)
+            warmup_thread.start()
+            deadline = time.monotonic() + 5.0
+            while ex._obs_slot is None and time.monotonic() < deadline:  # noqa: SLF001
+                time.sleep(0.001)
+            assert ex._obs_slot is not None  # noqa: SLF001
+
+            release.set()
+            warmup_thread.join(timeout=1.0)
+            assert not warmup_thread.is_alive()
+            assert [str(error) for error in warmup_errors] == [
+                "RTCExecution warmup cancelled because a refill replaced the action queue"
+            ]
+            model.assert_called_once()
+            assert queue.get_action_index() == 0
+        finally:
+            release.set()
+            ex.stop()
+            if warmup_thread.ident is not None:
+                warmup_thread.join(timeout=5.0)
 
     def test_warmup_timeout_discards_late_chunk(self) -> None:
         from physicalai.runtime import RTCActionQueue, RTCExecution
@@ -1058,6 +1097,163 @@ class TestRTCExecutionObsSlot:
             stop_thread.join(timeout=5.0)
 
 
+class TestRTCWorkerDeath:
+    """An error anywhere in the RTC worker must reach the control thread.
+
+    A chunk without an ``action`` key fails while it is merged, outside the
+    model call, which is a different path from a model that raises.
+    """
+
+    def test_warmup_fails_at_once_with_the_worker_error(self) -> None:
+        from physicalai.runtime import RTCActionQueue, RTCExecution
+        from physicalai.runtime.execution import rtc
+
+        model = _rtc_model()
+        model.return_value = {"actions": np.zeros((1, 20, 3), dtype=np.float32)}
+        ex = RTCExecution(chunk_size=20, execution_horizon=5, fps=30.0)
+
+        with patch.object(rtc, "_WARMUP_TIMEOUT_S", 10.0):
+            ex.start(model, RTCActionQueue())
+            try:
+                started = time.monotonic()
+                with pytest.raises(WorkerDiedError, match="died during warmup") as excinfo:
+                    ex.warmup({"state": np.zeros(3, dtype=np.float32)})
+                assert time.monotonic() - started < 5.0
+                assert isinstance(excinfo.value.__cause__, KeyError)
+            finally:
+                ex.stop()
+
+    def test_maybe_request_raises_after_the_worker_dies_mid_run(self) -> None:
+        from physicalai.runtime import RTCActionQueue, RTCExecution
+
+        model = _rtc_model()
+        queue = RTCActionQueue()
+        ex = RTCExecution(chunk_size=20, execution_horizon=5, fps=30.0)
+        observation = {"state": np.zeros(3, dtype=np.float32)}
+        ex.start(model, queue)
+        try:
+            ex.warmup(observation)
+            model.return_value = {"actions": np.zeros((1, 20, 3), dtype=np.float32)}
+            while queue.pop() is not None:
+                pass
+
+            ex.maybe_request(observation)
+            worker = ex._thread  # noqa: SLF001
+            assert worker is not None
+            worker.join(timeout=5.0)
+
+            assert not worker.is_alive()
+            with pytest.raises(WorkerDiedError, match="'action'"):
+                ex.maybe_request(observation)
+        finally:
+            ex.stop()
+
+    def test_error_after_the_run_ended_is_not_recorded(self) -> None:
+        from physicalai.runtime import RTCExecution
+
+        ex = RTCExecution(chunk_size=20, execution_horizon=5, fps=30.0)
+        stop_event = threading.Event()
+
+        def fail_after_stop(event: threading.Event) -> None:
+            event.set()
+            msg = "late error"
+            raise RuntimeError(msg)
+
+        with patch.object(ex, "_infer_until_stopped", side_effect=fail_after_stop):
+            ex._rtc_loop(stop_event)  # noqa: SLF001
+
+        assert ex._death_cause is None  # noqa: SLF001
+
+    def test_warmup_fails_at_once_when_the_worker_died_before_it(self) -> None:
+        from physicalai.runtime import RTCActionQueue, RTCExecution
+        from physicalai.runtime.execution import rtc
+
+        ex = RTCExecution(chunk_size=20, execution_horizon=5, fps=30.0)
+        cause = RuntimeError("worker failed at start")
+
+        with (
+            patch.object(ex, "_infer_until_stopped", side_effect=cause),
+            patch.object(rtc, "_WARMUP_TIMEOUT_S", 10.0),
+        ):
+            ex.start(_rtc_model(), RTCActionQueue())
+            try:
+                worker = ex._thread  # noqa: SLF001
+                assert worker is not None
+                worker.join(timeout=5.0)
+                assert not worker.is_alive()
+
+                started = time.monotonic()
+                with pytest.raises(WorkerDiedError, match="died before warmup") as excinfo:
+                    ex.warmup({"state": np.zeros(3, dtype=np.float32)})
+                assert time.monotonic() - started < 5.0
+                assert excinfo.value.__cause__ is cause
+            finally:
+                ex.stop()
+
+    def test_malformed_chunk_from_a_reset_episode_is_discarded(self) -> None:
+        from physicalai.runtime import RTCActionQueue, RTCExecution
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        def stale_then_good(_inputs: object) -> dict[str, np.ndarray]:
+            if not entered.is_set():
+                entered.set()
+                release.wait(timeout=5.0)
+                return {"actions": np.zeros((1, 20, 3), dtype=np.float32)}
+            return {"action": np.zeros((1, 20, 3), dtype=np.float32)}
+
+        model = _rtc_model()
+        model.side_effect = stale_then_good
+        ex = RTCExecution(chunk_size=20, execution_horizon=5, fps=30.0)
+        observation = {"state": np.zeros(3, dtype=np.float32)}
+        ex.start(model, RTCActionQueue())
+        try:
+            ex.maybe_request(observation)
+            assert entered.wait(timeout=5.0)
+            ex.reset(reset_model=False)
+            ex.maybe_request(observation)
+            release.set()
+
+            deadline = time.monotonic() + 5.0
+            while ex.inference_count == 0 and time.monotonic() < deadline:
+                time.sleep(0.01)
+
+            assert ex.inference_count == 1
+            assert ex._death_cause is None  # noqa: SLF001
+        finally:
+            ex.stop()
+
+    def test_runtime_stops_when_the_worker_dies(self) -> None:
+        from types import SimpleNamespace
+
+        from physicalai.runtime import PolicySource, RobotRuntime, RTCActionQueue, RTCExecution
+
+        robot = MagicMock()
+        robot.joint_names = ["a", "b", "c"]
+        robot.get_observation.return_value = SimpleNamespace(
+            state=np.zeros(3, dtype=np.float32),
+            joint_positions=np.zeros(3, dtype=np.float32),
+            images=None,
+        )
+        model = _rtc_model()
+        model.side_effect = [
+            {"action": np.zeros((1, 20, 3), dtype=np.float32)},
+            {"actions": np.zeros((1, 20, 3), dtype=np.float32)},
+        ]
+        source = PolicySource(
+            model=model,
+            execution=RTCExecution(chunk_size=20, execution_horizon=5, fps=30.0),
+            action_queue=RTCActionQueue(),
+        )
+        runtime = RobotRuntime(robot=robot, action_source=source, fps=30)
+
+        with runtime, pytest.raises(WorkerDiedError, match="'action'"):
+            runtime.run(duration_s=10.0)
+
+        assert runtime.last_run_reason == "error"
+
+
 def _blocking_model(entered: threading.Event, release: threading.Event, rows: int = 6) -> MagicMock:
     """Model whose inference blocks until *release* is set."""
 
@@ -1121,9 +1317,8 @@ class TestRestartAfterStop:
         ex.stop()
 
         ex._death_cause = RuntimeError("died previously")  # noqa: SLF001
-        with ex._obs_lock:  # noqa: SLF001
-            stale = {"state": np.full(3, 99.0, dtype=np.float32)}
-            ex._obs_slot = (stale, ex._incarnation, None)  # noqa: SLF001
+        ex.maybe_request({"state": np.full(3, 99.0, dtype=np.float32)})
+        assert ex._obs_slot is not None  # noqa: SLF001
 
         ex.start(model, queue)
         try:
@@ -1161,7 +1356,6 @@ class TestRestartAfterStop:
         from physicalai.runtime import RTCActionQueue, RTCExecution
 
         tracker = MagicMock()
-        tracker.compute_delay.return_value = 0
         model = _rtc_model()
         queue = RTCActionQueue()
         ex = RTCExecution(
@@ -1189,6 +1383,7 @@ class TestRestartAfterStop:
             queue.clear()
             ex.warmup({"state": np.zeros(3, dtype=np.float32)})
             tracker.on_reset.assert_not_called()
+            assert ex.inference_count == 1
         finally:
             ex.stop()
 
@@ -1259,8 +1454,7 @@ class TestStopTimeoutStraggler:
 
             model.side_effect = blocking
             ex.start(model, queue)
-            with ex._obs_lock:  # noqa: SLF001
-                ex._obs_slot = (dict(obs), ex._incarnation, None)  # noqa: SLF001
+            ex.maybe_request(dict(obs))
 
         assert entered.wait(timeout=5.0), "worker never entered inference"
         straggler = ex._thread  # noqa: SLF001

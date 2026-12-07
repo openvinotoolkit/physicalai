@@ -163,11 +163,36 @@ def run(parser: ArgumentParser, cfg: Namespace) -> int:
         raw = cfg.run
         run_kwargs = raw.as_dict() if hasattr(raw, "as_dict") else {"duration_s": raw.duration_s}
 
-    with runtime:
-        steps = runtime.run(**run_kwargs)
+    try:
+        with runtime:
+            steps = runtime.run(**run_kwargs)
+    except Exception as error:
+        _close_refused_model(runtime, error)
+        raise
 
     logger.info("Run complete: {} steps", steps)
     return 0
+
+
+def _close_refused_model(runtime: RobotRuntime, error: Exception) -> None:
+    """Close the model this command built from its config when its policy source's start was refused.
+
+    A refused ``PolicySource`` never connects, so its ``disconnect()`` leaves the model open for whoever supplied it.
+    Here that is this command, which built it, so it closes it here, once. Only that refusal counts: any other
+    error, even another ``ExecutionModeError``, came after a connect whose ``disconnect()`` closes the model.
+    """
+    from physicalai.runtime import ExecutionModeError, PolicySource  # noqa: PLC0415  # keep `run --help` fast
+
+    source = runtime.action_source
+    if not isinstance(source, PolicySource) or not isinstance(error, ExecutionModeError) or error.source is not source:
+        return
+    close = getattr(type(source.model), "close", None)
+    if close is None:
+        return
+    try:
+        close(source.model)
+    except Exception as close_error:  # noqa: BLE001  # keep the refusal as the error raised
+        error.add_note(f"Closing the model also failed: {close_error!r}")
 
 
 def register() -> SubcommandSpec:

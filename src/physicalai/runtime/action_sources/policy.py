@@ -13,12 +13,15 @@ import numpy as np
 
 from physicalai.config import export_config
 from physicalai.inference.constants import IMAGES, STATE, TASK
+from physicalai.inference.manifest import ObservationHistorySpec
 from physicalai.runtime.action_sources.base import ActionSource
 from physicalai.runtime.events import MetricsEvent
-from physicalai.runtime.execution.base import Execution
+from physicalai.runtime.execution.base import Execution, ExecutionModeError
 from physicalai.runtime.execution.queue import ChunkedActionQueue
 from physicalai.runtime.execution.sync import SyncExecution
 from physicalai.runtime.smoothers import LerpSmoother
+
+from .observation_history import ObservationHistory
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -43,8 +46,17 @@ class PolicySource(ActionSource):
         action_queue: ActionQueue | None = None,
         *,
         task: str | None = None,
+        observation_history: ObservationHistorySpec | None = None,
     ) -> None:
-        """Initialize a policy-backed action source."""
+        """Initialize a policy-backed action source.
+
+        Args:
+            model: Model used for inference.
+            execution: Inference scheduling strategy.
+            action_queue: Queue of predicted actions.
+            task: Current task instruction.
+            observation_history: Image/state history sampling settings, or None for single observations.
+        """
         self._model = model
         self._execution = execution or SyncExecution()
         self._action_queue = action_queue or ChunkedActionQueue(
@@ -57,11 +69,25 @@ class PolicySource(ActionSource):
         self._session_id: str = ""
         self._connected = False
         self._state_lock = threading.RLock()
+        self._history = (
+            ObservationHistory(ObservationHistorySpec.model_validate(observation_history))
+            if observation_history is not None
+            else None
+        )
 
     def set_task(self, task: str | None) -> None:
         """Update the task string used for the *next* inference request."""
         with self._state_lock:
             self._task = task
+
+    @property
+    def model(self) -> InferenceModel:
+        """Model this source runs. The caller that supplied it owns it; ``disconnect()`` closes it.
+
+        Returns:
+            The model passed to the constructor.
+        """
+        return self._model
 
     @property
     def action_queue(self) -> ActionQueue:
@@ -73,14 +99,24 @@ class PolicySource(ActionSource):
         return self._action_queue
 
     def connect(self, *, bus: _CallbackBus, session_id: str) -> None:
-        """Inject bus/session into execution and start it."""
+        """Inject bus/session into execution and start it.
+
+        Raises:
+            ExecutionModeError: The execution refused the model, with this source as its ``source``. A refused
+                source never connects, so ``disconnect()`` leaves the model open for its owner.
+        """
         with self._state_lock:
             if self._connected:
                 return
             self._bus = bus
             self._session_id = session_id
             self._execution.set_bus(bus, session_id)
-            self._execution.start(self._model, self._action_queue)
+            try:
+                self._execution.start(self._model, self._action_queue)
+            except ExecutionModeError as refusal:
+                # Marks the error, not this source: keeping the error here would keep its traceback's frames alive.
+                refusal.source = self
+                raise
             try:
                 if self._supports_reset:
                     self._execution.reset(reset_model=True)
@@ -90,6 +126,8 @@ class PolicySource(ActionSource):
             except BaseException:
                 self._execution.stop()
                 raise
+            if self._history is not None:
+                self._history.reset()
             self._connected = True
 
     def reset(self, *, reset_model: bool = True) -> None:
@@ -119,6 +157,8 @@ class PolicySource(ActionSource):
                 self._action_queue.reset()
                 self._last = None
                 self._warmed_up = False
+                if self._history is not None:
+                    self._history.reset()
 
     def warmup(self, observation: dict[str, Any]) -> None:
         """Seed the action queue so the next :meth:`update` does not block.
@@ -160,6 +200,9 @@ class PolicySource(ActionSource):
         """
         with self._state_lock:
             model_input = self._to_model_input(robot_state, camera_frames)
+            if self._history is not None:
+                names = tuple(sorted((robot_state.images or {}).keys() | camera_frames.keys()))
+                model_input = self._history.window(model_input, record=True, camera_names=names, stack=False)
             observe = getattr(type(self._model), "observe", None)
             if observe is not None:
                 model_input = observe(self._model, model_input)
@@ -199,6 +242,8 @@ class PolicySource(ActionSource):
                 self._execution.stop()
             finally:
                 self._connected = False
+                if self._history is not None:
+                    self._history.reset()
                 close_model = getattr(type(self._model), "close", None)
                 if close_model is not None:
                     close_model(self._model)
@@ -229,10 +274,18 @@ class PolicySource(ActionSource):
         return model_input
 
     def to_model_input(self, robot_obs: RobotObservation, camera_frames: Mapping[str, Frame]) -> dict[str, Any]:
-        """Public wrapper for model-input conversion (used by callers/tests).
+        """Preview model input without recording an observation.
+
+        With manifest history enabled, includes the supplied current observation
+        in a temporal window without advancing history. The result can be passed
+        to :meth:`warmup`; only :meth:`update` records observations.
 
         Returns:
             Dictionary ready for model inference.
         """
         with self._state_lock:
-            return self._to_model_input(robot_obs, camera_frames)
+            inputs = self._to_model_input(robot_obs, camera_frames)
+            if self._history is not None:
+                names = tuple(sorted((robot_obs.images or {}).keys() | camera_frames.keys()))
+                return self._history.window(inputs, record=False, camera_names=names, stack=False)
+            return inputs
