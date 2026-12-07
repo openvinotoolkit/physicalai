@@ -14,13 +14,13 @@ hardware: {}
 
 Fields:
 
-| Field                 | Type           | Description                               |
-| --------------------- | -------------- | ----------------------------------------- |
-| `format`              | string         | Manifest format, usually `policy_package` |
-| `version`             | string         | Manifest schema version                   |
-| `policy`              | object         | Policy identity and source metadata       |
-| `model`               | object         | Artifacts and inference pipeline          |
-| `hardware`            | object         | Expected robot and camera metadata        |
+| Field      | Type   | Description                               |
+| ---------- | ------ | ----------------------------------------- |
+| `format`   | string | Manifest format, usually `policy_package` |
+| `version`  | string | Manifest schema version                   |
+| `policy`   | object | Policy identity and source metadata       |
+| `model`    | object | Artifacts and inference pipeline          |
+| `hardware` | object | Expected robot and camera metadata        |
 
 ## Policy
 
@@ -59,15 +59,15 @@ model:
 
 Fields:
 
-| Field            | Type                  | Description                                                           |
-| ---------------- | --------------------- | --------------------------------------------------------------------- |
-| `n_obs_steps`    | integer               | Expected observation count (metadata only; does not activate history) |
-| `artifacts`      | mapping               | Logical artifact name to file path                                    |
-| `runner`         | `ComponentSpec`       | Inference runner                                                      |
-| `observation_history` | object or null    | Optional image/state collection settings                              |
-| `preprocessors`  | list[`ComponentSpec`] | Preprocessing pipeline                                                |
-| `postprocessors` | list[`ComponentSpec`] | Postprocessing pipeline                                               |
-| `callbacks`      | list[`ComponentSpec`] | Inference lifecycle callbacks                                         |
+| Field                 | Type                  | Description                                                           |
+| --------------------- | --------------------- | --------------------------------------------------------------------- |
+| `n_obs_steps`         | integer               | Expected observation count (metadata only; does not activate history) |
+| `artifacts`           | mapping               | Logical artifact name to file path                                    |
+| `runner`              | `ComponentSpec`       | Inference runner                                                      |
+| `observation_history` | object or null        | Optional image/state collection settings                              |
+| `preprocessors`       | list[`ComponentSpec`] | Preprocessing pipeline                                                |
+| `postprocessors`      | list[`ComponentSpec`] | Postprocessing pipeline                                               |
+| `callbacks`           | list[`ComponentSpec`] | Inference lifecycle callbacks                                         |
 
 ## Observation History
 
