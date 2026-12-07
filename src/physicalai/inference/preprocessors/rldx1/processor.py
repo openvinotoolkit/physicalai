@@ -347,7 +347,7 @@ class Rldx1Preprocessor(Preprocessor):
             arr = np.transpose(arr, (0, 1, 3, 4, 2))  # -> (B, T, H, W, C)
         if arr.dtype != np.uint8:
             if np.issubdtype(arr.dtype, np.floating) and arr.size > 0 and np.nanmax(arr) <= 1.0:
-                arr *= 255.0
+                arr = np.multiply(arr, 255.0)
             arr = np.clip(np.nan_to_num(arr, nan=0.0), 0, 255).astype(np.uint8)
         return [[arr[b, t] for t in range(arr.shape[1])] for b in range(arr.shape[0])]
 

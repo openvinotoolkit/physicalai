@@ -238,6 +238,18 @@ class TestInstantiateComponent:
             dtype=InferenceFeatureDtype.FLOAT32,
         )
 
+    def test_instantiate_uint8_visual_feature(self) -> None:
+        spec = ComponentSpec.model_validate({
+            "class_path": "physicalai.inference.data.features.InferenceFeature",
+            "init_args": {"ftype": "VISUAL", "shape": [224, 224, 3], "name": "images.front", "dtype": "uint8"},
+        })
+        assert instantiate_component(InferenceFeature, spec) == InferenceFeature(
+            ftype=InferenceFeatureType.VISUAL,
+            shape=(224, 224, 3),
+            name="images.front",
+            dtype=InferenceFeatureDtype.UINT8,
+        )
+
     def test_instantiate_rejects_invalid_flat_params(self) -> None:
         spec = ComponentSpec.model_validate({"type": "single_pass", "": ""})
         with pytest.raises(TypeError, match="Empty nested key"):
@@ -321,23 +333,28 @@ class TestInstantiateComponent:
 
 
 class TestObservationHistorySpec:
+    def test_history_must_be_nested_under_model(self) -> None:
+        with pytest.raises(ValidationError, match="must be declared under model"):
+            Manifest.model_validate({"observation_history": {"n_obs_steps": 2}})
+
     def test_loading_history_from_1_0_export_warns(self, tmp_path: Path) -> None:
         path = tmp_path / "manifest.json"
         path.write_text(
             json.dumps({
                 "version": "1.0",
-                "observation_history": {"n_obs_steps": 2},
+                "model": {"observation_history": {"n_obs_steps": 2}},
             })
         )
         with pytest.warns(UserWarning, match="requires manifest version 1.1 or greater"):
             manifest = Manifest.load(path)
-        assert manifest.observation_history == ObservationHistorySpec(n_obs_steps=2)
+        assert manifest.model.observation_history == ObservationHistorySpec(n_obs_steps=2)
+        assert manifest.model_dump()["model"]["observation_history"] == {"n_obs_steps": 2, "stride": 1}
 
     @pytest.mark.parametrize("version", ["1.1", "1.1.0", "1.2", "1.10", "2.0"])
     def test_supported_manifest_versions(self, version: str, recwarn: pytest.WarningsRecorder) -> None:
         manifest = Manifest.model_validate({
             "version": version,
-            "observation_history": {"n_obs_steps": 2},
+            "model": {"observation_history": {"n_obs_steps": 2}},
         })
         assert manifest.version == version
         assert not recwarn
@@ -347,20 +364,20 @@ class TestObservationHistorySpec:
         with pytest.warns(UserWarning, match="requires manifest version 1.1 or greater"):
             manifest = Manifest.model_validate({
                 "version": version,
-                "observation_history": {"n_obs_steps": 2},
+                "model": {"observation_history": {"n_obs_steps": 2}},
             })
         assert manifest.version == version
-        assert manifest.observation_history == ObservationHistorySpec(n_obs_steps=2)
+        assert manifest.model.observation_history == ObservationHistorySpec(n_obs_steps=2)
 
     @pytest.mark.parametrize("history", [None, "omitted"])
     @pytest.mark.parametrize("version", ["1.0", "legacy-version"])
     def test_no_history_preserves_legacy_version_handling(
         self, version: str, history: str | None, recwarn: pytest.WarningsRecorder
     ) -> None:
-        data = {} if history == "omitted" else {"observation_history": history}
+        data = {} if history == "omitted" else {"model": {"observation_history": history}}
         manifest = Manifest.model_validate({"version": version, **data})
         assert manifest.version == version
-        assert manifest.observation_history is None
+        assert manifest.model.observation_history is None
         assert not recwarn
 
     def test_stride_defaults_to_one(self) -> None:
@@ -379,8 +396,8 @@ class TestObservationHistorySpec:
     @pytest.mark.parametrize("value", [0, -1, True, False, 1.0, 1.5, "2", None])
     def test_requires_strict_positive_integers(self, field: str, value: Any) -> None:
         with pytest.raises(ValidationError) as exc_info:
-            Manifest.model_validate({"observation_history": {"n_obs_steps": 2, field: value}})
-        assert exc_info.value.errors()[0]["loc"] == ("observation_history", field)
+            Manifest.model_validate({"model": {"observation_history": {"n_obs_steps": 2, field: value}}})
+        assert exc_info.value.errors()[0]["loc"] == ("model", "observation_history", field)
 
     def test_requires_n_obs_steps(self) -> None:
         with pytest.raises(ValidationError, match="n_obs_steps"):
@@ -389,7 +406,7 @@ class TestObservationHistorySpec:
     def test_rejects_unknown_config_fields(self) -> None:
         with pytest.raises(ValidationError, match="extra_forbidden"):
             Manifest.model_validate({
-                "observation_history": {"n_obs_steps": 2, "strde": 3},
+                "model": {"observation_history": {"n_obs_steps": 2, "strde": 3}},
             })
 
     @pytest.mark.parametrize(
@@ -401,7 +418,9 @@ class TestObservationHistorySpec:
         ],
     )
     def test_manifest_roundtrip(self, tmp_path: Path, history: dict[str, Any] | None) -> None:
-        original = Manifest.model_validate({"model": {"n_obs_steps": 7}, "observation_history": history})
+        original = Manifest.model_validate({
+            "model": {"n_obs_steps": 7, "observation_history": history},
+        })
         path = tmp_path / "manifest.json"
 
         original.save(path)
@@ -411,30 +430,33 @@ class TestObservationHistorySpec:
         assert loaded.model.n_obs_steps == 7
         data = json.loads(path.read_text())
         assert data["version"] == "1.1"
-        assert "observation_history" not in data["model"]
+        assert "observation_history" not in data
         if history is None:
-            assert loaded.observation_history is None
-            assert "observation_history" not in data
+            assert loaded.model.observation_history is None
+            assert "observation_history" not in data["model"]
         else:
-            assert loaded.observation_history == ObservationHistorySpec.model_validate(history)
-            assert data["observation_history"] == history
+            assert loaded.model.observation_history == ObservationHistorySpec.model_validate(history)
+            assert data["model"]["observation_history"] == history
 
     @pytest.mark.parametrize("history", [None, "omitted"])
     def test_default_history_is_omitted_from_serialization(self, tmp_path: Path, history: str | None) -> None:
-        data = {} if history == "omitted" else {"observation_history": history}
+        data = {} if history == "omitted" else {"model": {"observation_history": history}}
         manifest = Manifest.model_validate(data)
-        assert manifest.observation_history is None
-        assert "observation_history" not in manifest.model_dump(exclude_defaults=True)
+        assert manifest.model.observation_history is None
+        assert "observation_history" not in manifest.model.model_dump(exclude_defaults=True)
         path = tmp_path / "manifest.json"
         manifest.save(path)
-        assert "observation_history" not in json.loads(path.read_text())
+        data = json.loads(path.read_text())
+        assert "observation_history" not in data
+        assert "observation_history" not in data.get("model", {})
 
 
 class TestModelSpec:
     def test_defaults(self) -> None:
         spec = ModelSpec()
         assert spec.n_obs_steps == 1
-        assert "observation_history" not in ModelSpec.model_fields
+        assert "observation_history" in ModelSpec.model_fields
+        assert spec.observation_history is None
         assert spec.runner is None
         assert spec.artifacts == {}
         assert spec.preprocessors == []
