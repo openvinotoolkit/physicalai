@@ -9,6 +9,7 @@ This section provides exact lookup material for commands, schemas, and public co
 - [Manifest Schema](manifest-schema.md)
 - [Inference API](inference-api.md)
 - [Runtime API](runtime-api.md)
+- [Graph](graph.md)
 - [Robot API](robot-api.md)
 - [Camera API](camera-api.md)
 - [Benchmark API](benchmark-api.md)
