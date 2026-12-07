@@ -368,9 +368,11 @@ class SharedCamera(Camera):
 
         if newest_sample is not None:
             header, frame = self._decode_sample(newest_sample)
+            # Decode depth first: if it fails, colour and depth both stay from the previous sample.
+            depth = self._decode_depth_sample(newest_sample, header)
             self._last_header = header
             self._latest = frame
-            self._latest_depth = self._decode_depth_sample(newest_sample, header)
+            self._latest_depth = depth
             self._check_config_match(header)
             # Explicitly clear 'newest_sample' to release the iceoryx2 sample borrow under IDE/debugger.
             newest_sample = None
@@ -466,7 +468,15 @@ class SharedCamera(Camera):
             raise CaptureError(msg)
 
         init_args = self._camera["init_args"]
-        settings = {key: value for key in ("width", "height", "fps") if (value := init_args.get(key)) is not None}
+        settings: dict[str, object] = {
+            key: value for key in ("width", "height", "fps") if (value := init_args.get(key)) is not None
+        }
+        if self._wants_depth():
+            # Only ever switch depth on: a colour-only subscriber must not take depth away from another one.
+            settings["enable_depth"] = True
+            settings.update({
+                key: value for key in ("depth_width", "depth_height") if (value := init_args.get(key)) is not None
+            })
         request: dict[str, object] = {
             "kind": "RECONFIGURE",
             "settings": settings,
@@ -637,17 +647,20 @@ class SharedCamera(Camera):
         want_w = init_args.get("width")
         want_h = init_args.get("height")
         want_fps = init_args.get("fps")
-        if want_w is None and want_h is None and want_fps is None:
+        want_depth = self._wants_depth()
+        if want_w is None and want_h is None and want_fps is None and not want_depth:
             return None
 
         actual_w = header.width
         actual_h = header.height
         actual_fps = header.fps
+        actual_depth = bool(getattr(header, "depth_offset", 0))
 
         w_ok = want_w is None or actual_w == want_w
         h_ok = want_h is None or actual_h == want_h
         fps_ok = want_fps is None or actual_fps in {0, want_fps}
-        if w_ok and h_ok and fps_ok:
+        depth_ok = not want_depth or actual_depth
+        if w_ok and h_ok and fps_ok and depth_ok:
             return None
 
         want_parts = []
@@ -657,7 +670,21 @@ class SharedCamera(Camera):
             want_parts.append(f"h={want_h}")
         if want_fps is not None:
             want_parts.append(f"fps={want_fps}")
-        return ", ".join(want_parts), f"{actual_w}x{actual_h}@{actual_fps}"
+        if want_depth:
+            want_parts.append("depth")
+        actual_str = f"{actual_w}x{actual_h}@{actual_fps}" + ("" if actual_depth else " without depth")
+        return ", ".join(want_parts), actual_str
+
+    def _wants_depth(self) -> bool:
+        """Check whether the requested camera Config asks for depth.
+
+        Returns:
+            ``True`` when its ``init_args`` set ``enable_depth=True``.
+        """
+        if self._camera is None:
+            return False
+        init_args = self._camera.get("init_args", {})
+        return isinstance(init_args, dict) and init_args.get("enable_depth") is True
 
     @property
     def is_connected(self) -> bool:

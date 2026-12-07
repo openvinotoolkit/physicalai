@@ -41,8 +41,11 @@ class DepthMixin:
         """
         ...
 
-    def read_rgbd(self) -> tuple[Frame, Frame]:
+    def read_rgbd(self, timeout: float = 5.0) -> tuple[Frame, Frame]:
         """Read aligned RGB and depth frames.
+
+        Args:
+            timeout: Maximum seconds to wait for a capture.
 
         Returns:
             ``(rgb_frame, depth_frame)``.  RGB is uint8, depth is uint16.
@@ -50,4 +53,4 @@ class DepthMixin:
             :meth:`read_depth` sequentially; subclasses may override for
             hardware-aligned capture.
         """
-        return self.read(), self.read_depth()  # type: ignore[attr-defined]
+        return self.read(timeout=timeout), self.read_depth()  # type: ignore[attr-defined]

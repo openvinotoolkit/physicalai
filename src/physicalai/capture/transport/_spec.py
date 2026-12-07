@@ -42,7 +42,8 @@ _PUBLISHER_ENVELOPE_KEYS = frozenset({
     "_factory_override",
 })
 _RECONFIGURE_REQUEST_KEYS = frozenset({"kind", "settings"})
-_RECONFIGURABLE_SETTINGS = frozenset({"width", "height", "fps"})
+_RECONFIGURABLE_SETTINGS = frozenset({"width", "height", "fps", "enable_depth", "depth_width", "depth_height"})
+_BOOL_RECONFIGURE_SETTINGS = frozenset({"enable_depth"})
 
 
 def validate_publisher_config(data: Mapping[str, Any]) -> Config:
@@ -70,11 +71,13 @@ def validate_publisher_config(data: Mapping[str, Any]) -> Config:
     return normalize_camera_config(camera)
 
 
-def validate_reconfigure_request(request: Mapping[str, Any]) -> dict[str, int]:
+def validate_reconfigure_request(request: Mapping[str, Any]) -> dict[str, int | bool]:
     """Validate a control-channel camera reconfigure request.
 
-    The peer may change only scalar capture settings. The publisher keeps the
-    local startup ``class_path`` and all other constructor arguments.
+    The peer may change only scalar capture settings: ``width``, ``height`` and
+    ``fps``, and for a depth camera ``enable_depth`` (a bool), ``depth_width``
+    and ``depth_height``. The publisher keeps the local startup ``class_path``
+    and all other constructor arguments.
 
     Returns:
         Validated settings to patch into the local camera recipe.
@@ -108,8 +111,14 @@ def validate_reconfigure_request(request: Mapping[str, Any]) -> dict[str, int]:
         msg = f"unknown reconfigure settings {unknown_settings}; allowed: {sorted(_RECONFIGURABLE_SETTINGS)}"
         raise ValueError(msg)
 
-    validated: dict[str, int] = {}
+    validated: dict[str, int | bool] = {}
     for key, value in settings.items():
+        if key in _BOOL_RECONFIGURE_SETTINGS:
+            if not isinstance(value, bool):
+                msg = f"reconfigure setting {key!r} must be a bool, got {type(value).__name__}"
+                raise TypeError(msg)
+            validated[key] = value
+            continue
         if isinstance(value, bool) or not isinstance(value, int):
             msg = f"reconfigure setting {key!r} must be an integer, got {type(value).__name__}"
             raise TypeError(msg)

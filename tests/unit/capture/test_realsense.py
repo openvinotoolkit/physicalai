@@ -382,6 +382,25 @@ def test_read_rgbd_single_pipeline_read(realsense_cls: tuple) -> None:
     mock_rs.pipeline.return_value.wait_for_frames.assert_called_once_with(5000)
 
 
+def test_read_rgbd_passes_timeout_and_skips_queued_captures(realsense_cls: tuple) -> None:
+    """read_rgbd() waits up to ``timeout`` and returns the newest queued capture."""
+    camera_cls, mock_rs = realsense_cls
+    camera = camera_cls(serial_number="123", enable_depth=True)
+    camera.connect()
+    pipeline = mock_rs.pipeline.return_value
+    newest = mock.MagicMock()
+    newest.get_color_frame.return_value.get_data.return_value = np.full((480, 640, 3), 7, dtype=np.uint8)
+    newest.get_depth_frame.return_value.get_data.return_value = np.full((480, 640), 9, dtype=np.uint16)
+    pipeline.wait_for_frames.reset_mock()
+    pipeline.poll_for_frames.side_effect = [mock.MagicMock(), newest, _make_falsy_sentinel()]
+
+    color, depth = camera.read_rgbd(timeout=1.0)
+
+    pipeline.wait_for_frames.assert_called_once_with(1000)
+    assert int(color.data[0, 0, 0]) == 7
+    assert int(depth.data[0, 0]) == 9
+
+
 def test_read_rgbd_returns_aligned_pair(realsense_cls: tuple) -> None:
     """read_rgbd() returns aligned color/depth Frame tuple."""
     camera_cls, _ = realsense_cls

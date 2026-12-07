@@ -273,8 +273,14 @@ class RealSenseCamera(DepthMixin, Camera):
         self._last_timestamp = time.monotonic()
         return Frame(data=depth_data, timestamp=self._last_timestamp, sequence=self._depth_sequence)
 
-    def read_rgbd(self) -> tuple[Frame, Frame]:
+    def read_rgbd(self, timeout: float = 5.0) -> tuple[Frame, Frame]:
         """Read aligned RGB and depth frames from one capture.
+
+        Waits for a capture, then skips any older captures still queued, so a
+        slow reader gets the newest capture instead of falling behind.
+
+        Args:
+            timeout: Maximum seconds to wait for a capture.
 
         Returns:
             Tuple of ``(color_frame, depth_frame)``.
@@ -290,11 +296,14 @@ class RealSenseCamera(DepthMixin, Camera):
             msg = "Depth capture is disabled; construct RealSenseCamera with enable_depth=True."
             raise CaptureError(msg)
 
+        timeout_ms = int(timeout * 1000)
         try:
-            frameset = self._pipeline.wait_for_frames(5000)
+            frameset = self._pipeline.wait_for_frames(timeout_ms)
         except RuntimeError as err:
-            msg = "Timed out waiting for RGBD frame"
+            msg = f"Timed out waiting for RGBD frame after {timeout_ms}ms"
             raise CaptureTimeoutError(msg) from err
+        while newer := self._pipeline.poll_for_frames():
+            frameset = newer
 
         frameset = self._align.process(frameset)
         color_frame = frameset.get_color_frame()

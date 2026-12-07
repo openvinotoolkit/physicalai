@@ -443,7 +443,7 @@ class RerunCallback:
             if self._image_max_dim is not None:
                 data = _downsample_to_max_dim(data, self._image_max_dim)
 
-            if data.dtype.name == "uint16":
+            if data.dtype.name == "uint16" and (data.ndim == 2 or (data.ndim == 3 and data.shape[2] == 1)):  # noqa: PLR2004
                 # A depth map in millimetres; JPEG cannot carry 16 bits, so it is logged uncompressed.
                 rr.log(f"camera/{name}", rr.DepthImage(data.reshape(data.shape[:2]), meter=1000.0))
                 continue
