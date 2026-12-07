@@ -5,11 +5,14 @@
 
 from __future__ import annotations
 
+import sys
 import time
+import types
 
 import numpy as np
 import pytest
 
+from physicalai.benchmark.performance import inference_benchmark
 from physicalai.benchmark.performance.inference_benchmark import InferenceLatencyBenchmark
 from physicalai.benchmark.performance.input_sources import RandomInputSource
 from physicalai.inference import InferenceModel
@@ -144,6 +147,81 @@ class TestInferenceLatencyBenchmark:
 
         assert metrics["num_iters"] == 1
         assert metrics["std_iter_time"] == 0.0
+
+    def test_percentiles_are_ordered(self, features: list[InferenceFeature]) -> None:
+        model = FakeModel(input_features=features)
+        benchmark = InferenceLatencyBenchmark(max_iters=50, warmup_iters=1, max_duration=None)
+
+        metrics = benchmark.run(model)
+
+        assert (
+            metrics["min_iter_time"]
+            <= metrics["median_iter_time"]
+            <= metrics["p95_iter_time"]
+            <= metrics["p99_iter_time"]
+            <= metrics["max_iter_time"]
+        )
+
+    def test_percentiles_equal_the_only_time_for_single_iteration(self, features: list[InferenceFeature]) -> None:
+        model = FakeModel(input_features=features)
+        benchmark = InferenceLatencyBenchmark(max_iters=1, warmup_iters=1, max_duration=None)
+
+        metrics = benchmark.run(model)
+
+        assert metrics["num_iters"] == 1
+        assert metrics["p95_iter_time"] == metrics["min_iter_time"] == metrics["max_iter_time"]
+        assert metrics["p99_iter_time"] == metrics["min_iter_time"]
+
+    def test_rss_metrics_reported_when_rss_is_measurable(
+        self,
+        features: list[InferenceFeature],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        mb = 1024 * 1024
+        readings = iter([100 * mb, 120 * mb, 110 * mb, 105 * mb])
+        monkeypatch.setattr(inference_benchmark, "_process_rss_bytes", lambda: next(readings))
+        model = FakeModel(input_features=features)
+        benchmark = InferenceLatencyBenchmark(max_iters=2, warmup_iters=1, max_duration=None)
+
+        metrics = benchmark.run(model)
+
+        assert metrics["peak_rss_mb"] == pytest.approx(120.0)
+        assert metrics["rss_delta_mb"] == pytest.approx(5.0)
+
+    def test_rss_metrics_omitted_when_rss_is_not_measurable(
+        self,
+        features: list[InferenceFeature],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(inference_benchmark, "_process_rss_bytes", lambda: None)
+        model = FakeModel(input_features=features)
+        benchmark = InferenceLatencyBenchmark(max_iters=3, warmup_iters=1, max_duration=None)
+
+        metrics = benchmark.run(model)
+
+        assert "peak_rss_mb" not in metrics
+        assert "rss_delta_mb" not in metrics
+        assert "p95_iter_time" in metrics
+
+    @pytest.mark.parametrize("error_type", ["psutil", "os"])
+    def test_process_rss_falls_back_when_psutil_query_fails(
+        self,
+        error_type: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        class FakePsutilError(Exception):
+            pass
+
+        error = FakePsutilError("access denied") if error_type == "psutil" else OSError("query failed")
+
+        def failing_process() -> None:
+            raise error
+
+        fake_psutil = types.SimpleNamespace(Error=FakePsutilError, Process=failing_process)
+        monkeypatch.setitem(sys.modules, "psutil", fake_psutil)
+        monkeypatch.setattr(inference_benchmark, "_linux_rss_bytes", lambda: 123)
+
+        assert inference_benchmark._process_rss_bytes() == 123
 
     def test_run_without_inputs_raises_when_model_has_no_features(self) -> None:
         model = FakeModel(input_features=[])
