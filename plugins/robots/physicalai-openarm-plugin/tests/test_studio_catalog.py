@@ -106,3 +106,52 @@ def test_fingers_follow_the_gripper_motor(definitions, side: str, limits: tuple[
         # The gripper fully open (65 motor degrees) turns the finger to its 45 degree stop.
         assert math.degrees(open_finger) == pytest.approx(45.0 if side == "left" else -45.0)
         assert float(finger_limit.get("lower")) <= open_finger <= float(finger_limit.get("upper")) + 1e-6
+
+
+def _run(coroutine):
+    import asyncio
+
+    return asyncio.run(coroutine)
+
+
+def test_gripper_gain_defaults_to_12_and_reaches_every_follower() -> None:
+    from types import SimpleNamespace
+
+    from physicalai_openarm_plugin.studio_catalog import _build_bimanual_follower, _build_follower
+
+    single = _run(_build_follower(SimpleNamespace(payload={"port": "can0", "side": "left"}), None))
+    tuned = _run(
+        _build_follower(SimpleNamespace(payload={"port": "can0", "side": "right", "gripper_position_kp": 20.0}), None)
+    )
+    pair = _run(
+        _build_bimanual_follower(
+            SimpleNamespace(payload={"left_port": "can1", "right_port": "can0", "gripper_position_kp": 8.0}), None
+        )
+    )
+
+    assert single.position_kp[-1] == 12.0
+    assert tuned.position_kp[-1] == 20.0
+    assert pair.left.position_kp[-1] == pair.right.position_kp[-1] == 8.0
+    assert pair.left.position_kp[:-1] == single.position_kp[:-1]
+
+
+@pytest.mark.parametrize("payload_name", ["OpenArmPayload", "BimanualOpenArmPayload"])
+def test_can_and_gripper_settings_are_advanced(payload_name: str) -> None:
+    from physicalai_openarm_plugin import studio_catalog
+
+    properties = getattr(studio_catalog, payload_name).model_json_schema()["properties"]
+    advanced = {
+        name for name, schema in properties.items() if schema.get("x-physicalai-ui", {}).get("advanced_configuration")
+    }
+
+    assert advanced == {
+        "can_adapter",
+        "dm_serial_baud",
+        "use_can_fd",
+        "can_bitrate",
+        "can_data_bitrate",
+        "disable_torque_on_disconnect",
+        "max_relative_target",
+        "gripper_position_kp",
+    }
+    assert properties["gripper_position_kp"]["default"] == 12.0

@@ -115,7 +115,8 @@ Followers need `side: left` or `side: right` and clip targets to the joint
 limits in `constants.py`; the two sides differ only in gripper direction. The
 gripper is the motor angle: 0 closed, 65 open on the left and -65 open on the
 right. Set `max_relative_target` (degrees) to cap how far a single step may
-move. Leaders are read-only; force feedback is not implemented.
+move. `gripper_position_kp` (default 12) is the gripper's position gain: higher
+grips harder, but a long squeeze at 25 has overheated the gripper motor. Leaders are read-only; force feedback is not implemented.
 
 ### Posing by hand
 
@@ -155,7 +156,7 @@ Installing the plugin next to Studio's backend registers four robot types:
 | `BimanualOpenArm_Leader`   | KER: `transport`, `port` (serial), `use_hampel` |
 
 The CAN settings (`can_adapter`, bitrates, `max_relative_target`,
-`disable_torque_on_disconnect`) have defaults; on the single-arm types they are
+`disable_torque_on_disconnect`) and `gripper_position_kp` have defaults and are
 under the advanced settings. Studio cannot discover CAN interfaces, so enter
 the interface names yourself. The plugin never probes the motors to report a
 robot online: it validates all eight motors when Studio connects.

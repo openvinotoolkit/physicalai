@@ -112,3 +112,17 @@ def test_bimanual_holds_neither_arm_when_one_still_moves() -> None:
     _ = left_transport
     left.disconnect()
     right.disconnect()
+
+
+def test_gripper_gain_is_its_own_setting() -> None:
+    transport = FakeTransport()
+    follower = OpenArmFollower("can0", side="left", gripper_position_kp=20.0, control_hz=1000.0, _transport=transport)
+    follower.connect()
+    time.sleep(0.02)
+
+    assert transport.commands["gripper"][0] == pytest.approx(20.0)
+    assert transport.commands["wrist_roll"][0] == pytest.approx(DEFAULT_POSITION_KP[6])
+    assert OpenArmFollower("can0", side="left", _transport=FakeTransport()).position_kp[-1] == 12.0
+    with pytest.raises(ValueError, match="gripper_position_kp"):
+        OpenArmFollower("can0", side="left", gripper_position_kp=-1.0, _transport=FakeTransport())
+    follower.disconnect()

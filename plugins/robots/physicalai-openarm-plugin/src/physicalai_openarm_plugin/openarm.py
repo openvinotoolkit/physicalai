@@ -17,6 +17,7 @@ import numpy as np
 
 from physicalai.config import export_config
 from physicalai_openarm_plugin.constants import (
+    DEFAULT_GRIPPER_POSITION_KP,
     DEFAULT_POSITION_KD,
     DEFAULT_POSITION_KP,
     LEFT_JOINT_LIMITS_DEG,
@@ -160,6 +161,10 @@ class OpenArmFollower(_OpenArmBase):
     jumping at full (motor-PD-limited) speed whenever a caller's targets are
     far apart, without ever blocking the caller.
 
+    ``gripper_position_kp`` sets the gripper's position gain apart from the arm's
+    (``position_kp``): the default, 12, closes and holds without overheating the
+    gripper motor during a long squeeze.
+
     :meth:`set_released` releases the arm for posing by hand ("manual
     release"): every joint, the gripper included, keeps its damping
     (``position_kd``) but loses its stiffness, so a released arm sinks under
@@ -183,6 +188,7 @@ class OpenArmFollower(_OpenArmBase):
         max_relative_target: float | None = None,
         position_kp: tuple[float, ...] = DEFAULT_POSITION_KP,
         position_kd: tuple[float, ...] = DEFAULT_POSITION_KD,
+        gripper_position_kp: float = DEFAULT_GRIPPER_POSITION_KP,
         control_hz: float = 200.0,
         _transport: DamiaoSocketCAN | DamiaoSerial | None = None,
     ) -> None:
@@ -194,6 +200,9 @@ class OpenArmFollower(_OpenArmBase):
             raise ValueError(msg)
         if len(position_kp) != self.NUM_JOINTS or len(position_kd) != self.NUM_JOINTS:
             msg = f"position_kp and position_kd must each contain {self.NUM_JOINTS} values"
+            raise ValueError(msg)
+        if not math.isfinite(gripper_position_kp) or gripper_position_kp < 0:
+            msg = "gripper_position_kp must be a finite number of at least 0"
             raise ValueError(msg)
         if not math.isfinite(control_hz) or control_hz <= 0:
             msg = "control_hz must be a finite positive number"
@@ -211,7 +220,8 @@ class OpenArmFollower(_OpenArmBase):
         self.side = side
         self.disable_torque_on_disconnect = disable_torque_on_disconnect
         self.max_relative_target = max_relative_target
-        self.position_kp = position_kp
+        # The gripper's gain is its own setting: it replaces the last entry of ``position_kp``.
+        self.position_kp = (*position_kp[:-1], float(gripper_position_kp))
         self.position_kd = position_kd
         self._limits = LEFT_JOINT_LIMITS_DEG if side == "left" else RIGHT_JOINT_LIMITS_DEG
 

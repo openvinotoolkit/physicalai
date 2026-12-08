@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from physicalai_openarm_plugin import get_urdf_path
 from physicalai_openarm_plugin.bimanual import BimanualOpenArmFollower, BimanualOpenArmLeader
-from physicalai_openarm_plugin.constants import OPENARM_JOINT_ORDER
+from physicalai_openarm_plugin.constants import DEFAULT_GRIPPER_POSITION_KP, OPENARM_JOINT_ORDER
 from physicalai_openarm_plugin.openarm import OpenArmFollower, OpenArmLeader
 
 if TYPE_CHECKING:
@@ -102,6 +102,12 @@ class OpenArmPayload(BaseModel):
         default=None,
         json_schema_extra=robot_field_ui({"advanced_configuration": True}),
     )
+    gripper_position_kp: float = Field(  # pyrefly: ignore [no-matching-overload]
+        default=DEFAULT_GRIPPER_POSITION_KP,
+        ge=0.0,
+        description="Follower gripper position gain; higher grips harder and heats the gripper motor more.",
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
 
     @model_validator(mode="after")
     def _validate_follower_configuration(self) -> Self:
@@ -116,13 +122,40 @@ class BimanualOpenArmPayload(BaseModel):
 
     left_port: str
     right_port: str
-    can_adapter: Literal["socketcan", "damiao"] = "socketcan"
-    dm_serial_baud: int = 921_600
-    use_can_fd: bool = True
-    can_bitrate: int = 1_000_000
-    can_data_bitrate: int = 5_000_000
-    disable_torque_on_disconnect: bool = True
-    max_relative_target: float | None = None
+    can_adapter: Literal["socketcan", "damiao"] = Field(  # pyrefly: ignore [no-matching-overload]
+        default="socketcan",
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
+    dm_serial_baud: int = Field(  # pyrefly: ignore [no-matching-overload]
+        default=921_600,
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
+    use_can_fd: bool = Field(  # pyrefly: ignore [no-matching-overload]
+        default=True,
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
+    can_bitrate: int = Field(  # pyrefly: ignore [no-matching-overload]
+        default=1_000_000,
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
+    can_data_bitrate: int = Field(  # pyrefly: ignore [no-matching-overload]
+        default=5_000_000,
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
+    disable_torque_on_disconnect: bool = Field(  # pyrefly: ignore [no-matching-overload]
+        default=True,
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
+    max_relative_target: float | None = Field(  # pyrefly: ignore [no-matching-overload]
+        default=None,
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
+    gripper_position_kp: float = Field(  # pyrefly: ignore [no-matching-overload]
+        default=DEFAULT_GRIPPER_POSITION_KP,
+        ge=0.0,
+        description="Gripper position gain of both arms; higher grips harder and heats the gripper motors more.",
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
 
     @model_validator(mode="after")
     def _validate_ports(self) -> Self:
@@ -204,6 +237,7 @@ async def _build_single(
         side=payload.side,
         disable_torque_on_disconnect=payload.disable_torque_on_disconnect,
         max_relative_target=payload.max_relative_target,
+        gripper_position_kp=payload.gripper_position_kp,
         **shared,
     )
 
@@ -235,6 +269,7 @@ async def _build_bimanual_follower(
             side="left",
             disable_torque_on_disconnect=payload.disable_torque_on_disconnect,
             max_relative_target=payload.max_relative_target,
+            gripper_position_kp=payload.gripper_position_kp,
             **shared,
         ),
         OpenArmFollower(
@@ -242,6 +277,7 @@ async def _build_bimanual_follower(
             side="right",
             disable_torque_on_disconnect=payload.disable_torque_on_disconnect,
             max_relative_target=payload.max_relative_target,
+            gripper_position_kp=payload.gripper_position_kp,
             **shared,
         ),
     )

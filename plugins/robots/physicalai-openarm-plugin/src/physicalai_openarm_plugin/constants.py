@@ -37,8 +37,18 @@ MOTOR_LIMITS: Final[dict[str, tuple[float, float, float]]] = {
     "dm8009": (12.5, 45.0, 54.0),
 }
 
-# The gripper's kp is 12, not 25: at 25 a sustained squeeze overheats its DM4310.
-DEFAULT_POSITION_KP: Final[tuple[float, ...]] = (240.0, 240.0, 240.0, 240.0, 24.0, 31.0, 25.0, 12.0)
+DEFAULT_GRIPPER_POSITION_KP: Final[float] = 12.0
+"""The gripper's position gain: 12, not 25, since at 25 a sustained squeeze overheats its DM4310."""
+DEFAULT_POSITION_KP: Final[tuple[float, ...]] = (
+    240.0,
+    240.0,
+    240.0,
+    240.0,
+    24.0,
+    31.0,
+    25.0,
+    DEFAULT_GRIPPER_POSITION_KP,
+)
 DEFAULT_POSITION_KD: Final[tuple[float, ...]] = (5.0, 5.0, 5.0, 5.0, 0.5, 0.5, 0.5, 0.5)
 
 LEFT_JOINT_LIMITS_DEG: Final[dict[str, tuple[float, float]]] = {
