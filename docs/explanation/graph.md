@@ -28,7 +28,7 @@ When you connect two ports, the graph checks that they belong to registered node
 
 When you call `compile()`, the graph:
 
-1. Validates each rate and converts it to a target period. It checks that every input is connected and that the node accepts exactly the declared input names as keyword arguments.
+1. Validates each rate and converts it to a target period. It checks that every input is connected and that the node can be called with the declared inputs as keyword arguments, including through `**kwargs`.
 2. Orders producers before their consumers and rejects cycles. For the example above, the counter precedes the printer.
 3. Assigns nodes to thread schedules, preserving that order within each thread, and identifies edges that cross thread boundaries. By default, every node runs on the caller. Explicit placement must assign every node exactly once.
 

@@ -43,6 +43,13 @@ class PositionalOnlyInput(Node):
         pass
 
 
+class UnwiredRequiredParameter(Node):
+    inputs = {"value": int}
+
+    def __call__(self, *, extra: int, **inputs: int) -> None:
+        pass
+
+
 def test_node_can_be_called_directly() -> None:
     assert Source("source")() == {"value": 3}
 
@@ -53,14 +60,41 @@ def test_default_port_mapping_is_read_only(ports: str) -> None:
         getattr(Node, ports)["value"] = int
 
 
-@pytest.mark.parametrize("sink_type", [WrongInputName, PositionalOnlyInput])
+def test_constructor_declared_ports_override_defaults_and_route_values() -> None:
+    class Double(Node):
+        inputs = {"old_input": float}
+        outputs = {"old_output": float}
+
+        def __call__(self, number: int) -> dict[str, int]:
+            return {"doubled": number * 2}
+
+    graph = Graph()
+    source = graph.add_node(Source("source"), rate_hz=100)
+    double = graph.add_node(Double("double", inputs={"number": int}, outputs={"doubled": int}), rate_hz=100)
+    sink = graph.add_node(Sink("sink"), rate_hz=100)
+    graph.connect(source.output("value"), double.input("number"))
+    graph.connect(double.output("doubled"), sink.input("value"))
+
+    with GraphExecutor(graph.compile()) as executor:
+        executor.run(duration_s=0.1)
+
+    assert sink.received == 6
+    assert {port.name for port in Double("with_defaults").ports} == {"old_input", "old_output"}
+
+
+def test_empty_constructor_mappings_remove_default_ports() -> None:
+    assert Sink("sink", inputs={}).ports == ()
+    assert Source("source", outputs={}).ports == ()
+
+
+@pytest.mark.parametrize("sink_type", [WrongInputName, PositionalOnlyInput, UnwiredRequiredParameter])
 def test_compile_rejects_input_that_cannot_be_passed_by_name(sink_type: type[Node]) -> None:
     graph = Graph()
     source = graph.add_node(Source("source"), rate_hz=100)
     sink = graph.add_node(sink_type("sink"), rate_hz=100)
     graph.connect(source.output("value"), sink.input("value"))
 
-    with pytest.raises(ValueError, match="must accept exactly these input names as keyword arguments"):
+    with pytest.raises(ValueError, match="cannot be called with these input names as keyword arguments"):
         graph.compile()
 
 

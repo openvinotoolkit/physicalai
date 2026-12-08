@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from heapq import heapify, heappop, heappush
-from inspect import Parameter, signature
+from inspect import signature
 from math import isfinite
 from typing import TYPE_CHECKING
 
@@ -224,11 +224,11 @@ def _validate_inputs(node: Node, incoming: list[Edge]) -> None:
         raise ValueError(msg)
 
     call_signature = signature(node)
-    params = call_signature.parameters
-    keyword_kinds = (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
-    if set(params) != input_names or any(param.kind not in keyword_kinds for param in params.values()):
+    try:
+        call_signature.bind(**dict.fromkeys(input_names))
+    except TypeError as exc:
         msg = (
-            f"{node.name}{call_signature} must accept exactly "
-            f"these input names as keyword arguments: {sorted(input_names)}"
+            f"{node.name}{call_signature} cannot be called with these input names "
+            f"as keyword arguments: {sorted(input_names)}"
         )
-        raise ValueError(msg)
+        raise ValueError(msg) from exc

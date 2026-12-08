@@ -101,10 +101,11 @@ class Node(ABC):
     """A unit of work scheduled at a rate set by the graph.
 
     Subclasses declare port names and types in the class-level ``inputs``
-    and ``outputs`` mappings. The executor calls the node with its input
-    values as keyword arguments. Implement ``__call__()`` to return a mapping
-    keyed by output port name or ``None`` to publish nothing. The executor runs
-    the optional ``setup()`` and ``stop()`` hooks on the node's assigned thread.
+    and ``outputs`` mappings or pass them to the constructor. The executor
+    calls the node with its input values as keyword arguments. Implement
+    ``__call__()`` to return a mapping keyed by output port name or ``None``
+    to publish nothing. The executor runs the optional ``setup()`` and ``stop()``
+    hooks on the node's assigned thread.
     Calling the node directly does not run those hooks or route its outputs.
 
     Examples:
@@ -121,12 +122,26 @@ class Node(ABC):
     inputs: ClassVar[Mapping[str, type]] = MappingProxyType({})
     outputs: ClassVar[Mapping[str, type]] = MappingProxyType({})
 
-    def __init__(self, name: str) -> None:
-        """Initialize the node with a name."""
+    def __init__(
+        self,
+        name: str,
+        *,
+        inputs: Mapping[str, type] | None = None,
+        outputs: Mapping[str, type] | None = None,
+    ) -> None:
+        """Create the node's ports from constructor declarations or class defaults.
+
+        Args:
+            name: Name of the node within its graph.
+            inputs: Input types for this instance. An empty mapping declares no inputs.
+            outputs: Output types for this instance. An empty mapping declares no outputs.
+        """
         self._name = name
 
-        self._inputs = {port: Port(self, port, "input", data_type) for port, data_type in self.inputs.items()}
-        self._outputs = {port: Port(self, port, "output", data_type) for port, data_type in self.outputs.items()}
+        input_types = self.inputs if inputs is None else inputs
+        output_types = self.outputs if outputs is None else outputs
+        self._inputs = {port: Port(self, port, "input", data_type) for port, data_type in input_types.items()}
+        self._outputs = {port: Port(self, port, "output", data_type) for port, data_type in output_types.items()}
 
     @property
     def name(self) -> str:
