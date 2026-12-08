@@ -48,10 +48,19 @@ class BinaryGripperPostprocessor(Postprocessor):
             outputs: Runner output dictionary containing an ``"action"`` array.
 
         Returns:
-            A shallow copy of ``outputs`` with a newly copied, thresholded ``"action"`` array.
+            A shallow copy of ``outputs`` with a newly copied, thresholded floating-point
+            ``"action"`` array.
+
+        Raises:
+            ValueError: If the gripper action values contain NaN or infinite values.
         """
-        actions = np.array(outputs[ACTION], copy=True)
+        raw = np.asarray(outputs[ACTION])
+        dtype = raw.dtype if np.issubdtype(raw.dtype, np.floating) else np.result_type(raw.dtype, np.float32)
+        actions = np.array(raw, dtype=dtype, copy=True)
         gripper = actions[..., self._index]
+        if not np.isfinite(gripper).all():
+            msg = f"Gripper action at index {self._index} contains non-finite values."
+            raise ValueError(msg)
         midpoint = (self._open_command + self._close_command) / 2.0
         actions[..., self._index] = np.where(
             gripper > self._threshold,

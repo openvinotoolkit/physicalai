@@ -70,6 +70,13 @@ def test_extract_images_and_to_hwc_uint8() -> None:
     assert to_hwc_uint8(np.ones((4, 6, 1), dtype=np.uint8)).shape == (4, 6, 3)
     assert to_hwc_uint8(np.ones((4, 6, 4), dtype=np.uint8)).shape == (4, 6, 3)
 
+    # Explicit layout disambiguates CHW images whose width matches a channel count
+    ambiguous_chw = np.zeros((3, 8, 4), dtype=np.uint8)
+    assert to_hwc_uint8(ambiguous_chw, layout="chw").shape == (8, 4, 3)
+    assert to_hwc_uint8(ambiguous_chw, layout="hwc").shape == (3, 8, 3)
+    with pytest.raises(ValueError, match="Invalid image layout"):
+        to_hwc_uint8(ambiguous_chw, layout="invalid")  # type: ignore[arg-type]
+
     with pytest.raises(ValueError, match="finite"):
         to_hwc_uint8(np.array([[[np.nan, 0.0, 0.0]]], dtype=np.float32))
     with pytest.raises(ValueError, match="1, 3, or 4"):

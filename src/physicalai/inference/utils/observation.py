@@ -9,7 +9,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -65,20 +65,33 @@ def extract_images(
     return images
 
 
-def to_hwc_uint8(image: np.ndarray) -> np.ndarray:
+def to_hwc_uint8(
+    image: np.ndarray,
+    *,
+    layout: Literal["auto", "hwc", "chw"] = "auto",
+) -> np.ndarray:
     """Normalize an image array into contiguous ``(H, W, 3)`` ``uint8`` RGB.
 
     Rejects empty or non-finite images, squeezes a unit batch dimension on 4D inputs,
-    transposes ``CHW`` to ``HWC`` when needed, scales floating-point values in
+    transposes ``CHW`` to ``HWC`` according to *layout*, scales floating-point values in
     ``[0, 1]`` by ``255``, expands grayscale to 3 channels, and drops alpha channels.
+
+    Args:
+        image: 3D image (or 4D with batch size 1).
+        layout: Channel axis order: ``"hwc"``, ``"chw"``, or ``"auto"`` (default).
+            Pass ``"chw"`` or ``"hwc"`` explicitly when spatial dimensions overlap
+            channel counts (for example, a ``(3, 8, 4)`` CHW image).
 
     Returns:
         Contiguous ``(H, W, 3)`` ``np.uint8`` image array.
 
     Raises:
-        ValueError: If *image* is empty, non-finite, not 3D (after squeezing batch 1),
-            or has an unsupported channel count.
+        ValueError: If *layout* is invalid, or *image* is empty, non-finite, not 3D
+            (after squeezing batch 1), or has an unsupported channel count.
     """
+    if layout not in {"auto", "hwc", "chw"}:
+        msg = f"Invalid image layout {layout!r}; expected 'auto', 'hwc', or 'chw'."
+        raise ValueError(msg)
     arr = np.asarray(image)
     if arr.size == 0 or not np.isfinite(arr).all():
         msg = "Expected a non-empty image with finite pixel values."
@@ -89,7 +102,9 @@ def to_hwc_uint8(image: np.ndarray) -> np.ndarray:
         msg = f"Expected a 3D image (or 4D with batch size 1), got shape {arr.shape}."
         raise ValueError(msg)
 
-    if arr.shape[0] in _CHANNEL_COUNTS and arr.shape[-1] not in _CHANNEL_COUNTS:
+    if layout == "chw" or (
+        layout == "auto" and arr.shape[0] in _CHANNEL_COUNTS and arr.shape[-1] not in _CHANNEL_COUNTS
+    ):
         arr = np.transpose(arr, (1, 2, 0))
 
     if arr.dtype != np.uint8:
