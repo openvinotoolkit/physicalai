@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import os
+import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Self
 
@@ -53,16 +55,29 @@ _BIMANUAL_JOINT_MAP = {
 }
 _BIMANUAL_JOINT_MAP.update({f"{side}_gripper.pos": [f"openarm_{side}_gripper_joint"] for side in ("left", "right")})
 
+WRIST_CAMERAS_ENV = "PHYSICALAI_OPENARM_WRIST_CAMERAS"
+"""``d405`` (default): draw a RealSense D405 on its printed mount on each hand; ``none``: the stock arms."""
+
+
+def _urdf_suffix() -> str:
+    choice = os.environ.get(WRIST_CAMERAS_ENV, "d405").strip().lower()
+    if choice not in {"d405", "none"}:
+        warnings.warn(f"{WRIST_CAMERAS_ENV}={choice!r} is neither 'd405' nor 'none'; drawing the D405s", stacklevel=2)
+        choice = "d405"
+    return "_d405" if choice == "d405" else ""
+
+
+_SUFFIX = _urdf_suffix()
 # A single arm is drawn as a right arm: Studio picks one model per robot type, and the left arm is its mirror
 # image (``openarm_left.urdf``), with joints 1 and 6 and the gripper turning the other way.
 _SINGLE_ASSET = RobotAsset(
-    urdf_relative_path=Path("openarm/openarm_right.urdf"),
+    urdf_relative_path=Path(f"openarm/openarm_right{_SUFFIX}.urdf"),
     packages={"openarm": Path("openarm")},
     joint_map=_SINGLE_JOINT_MAP,
     root_resolver=get_urdf_path,
 )
 _BIMANUAL_ASSET = RobotAsset(
-    urdf_relative_path=Path("openarm/openarm_bimanual.urdf"),
+    urdf_relative_path=Path(f"openarm/openarm_bimanual{_SUFFIX}.urdf"),
     packages={"openarm": Path("openarm")},
     joint_map=_BIMANUAL_JOINT_MAP,
     root_resolver=get_urdf_path,

@@ -10,10 +10,20 @@ plugin's OpenArm twin runs, whose joints the real arms' readings drive as
 MJCF's axis, range and actuator force range; body and geom poses carry over unchanged, so the
 URDF's forward kinematics are the twin's.
 
-Visuals: every visual geom is one binary STL, decimated, coloured by its MJCF material. The left
-arm's meshes are mirrored copies (the MJCF mirrors them with ``scale="1 -1 1"``), written mirrored
-so that no viewer has to handle a negative scale. There are no collision geometries; the URDFs are
-for display.
+Visuals: every visual geom is one COLLADA (``.dae``) mesh, decimated and smooth-shaded (normals
+split at creases sharper than 30 degrees), with its MJCF material as a Phong material: the
+colour, the specular and the shininess the MuJoCo plugin draws it with. Studio's urdf-loader
+reads COLLADA with its own materials and normals; STL would leave every face flat and take the
+colour from the URDF, which it brightens (it reads URDF colours as linear, COLLADA ones as sRGB).
+The left arm's meshes are mirrored copies (the MJCF mirrors them with ``scale="1 -1 1"``), written
+mirrored so that no viewer has to handle a negative scale. There are no collision geometries; the
+URDFs are for display.
+
+Wrist cameras: the ``_d405`` URDFs add the Intel RealSense D405 on its printed mount
+(``scripts/assets/d405_wrist_mount.stl``, millimetres) on each hand, where the vials simulation puts
+it: optical axis 40 degrees down from the hand's -x towards the fingertips, through the closed grip's
+centre, 139 mm from it. Each sits on an ``openarm_<side>_wrist_camera`` link: the camera's optical
+frame (z forward, x right, y down). The other URDFs are the stock arm.
 
 The gripper: the driver reports the gripper motor in degrees, 0 (closed) to 65 (open) on the left
 and 0 to -65 on the right. Each side has a virtual ``openarm_<side>_gripper_joint`` (``revolute``,
@@ -24,8 +34,8 @@ degrees (left; -45 right) from closed to open. That map is linear, like the MuJo
 Run it from the package directory with the source archive (its SHA-256 is checked):
 
     curl -LO https://files.pythonhosted.org/packages/d7/cf/d4ce0f428aef402af4adbdb0d2c22392b644c7d9853d066fb5652d757735/openarm_mujoco-2.3.0.tar.gz
-    uv run --no-project --with trimesh==4.8.3 --with fast-simplification==0.2.0 --with numpy --with defusedxml \
-        python scripts/build_openarm_urdf.py openarm_mujoco-2.3.0.tar.gz
+    uv run --no-project --with trimesh==4.8.3 --with fast-simplification==0.2.0 --with numpy --with scipy \
+        --with networkx --with defusedxml python scripts/build_openarm_urdf.py openarm_mujoco-2.3.0.tar.gz
 """  # noqa: INP001
 
 from __future__ import annotations
@@ -71,17 +81,50 @@ FACE_RATIO = 0.3
 MIN_FACES = 400
 """Meshes with fewer faces than this are kept whole."""
 
-MATERIALS = {
-    "matte_black": (0.247, 0.247, 0.247, 1.0),
-    "pale_silver": (0.752941, 0.752941, 0.752941, 1.0),
-    "metal_silver": (0.65, 0.65, 0.65, 1.0),
-    "mount_grey": (0.35, 0.36, 0.38, 1.0),
-}
+CREASE_DEG = 30.0
+"""Faces meeting at a sharper angle than this keep a hard edge; the rest are shaded smooth."""
+SPECULAR_SCALE = 0.5
+"""COLLADA specular colour per unit of MuJoCo ``specular`` (MuJoCo's lights add their own 0.3 to 0.5)."""
+SHININESS_SCALE = 128.0
+"""Phong exponent per unit of MuJoCo ``shininess``, as MuJoCo's own renderer uses it."""
+
+
+@dataclass(frozen=True)
+class Material:
+    """A Phong material: sRGB diffuse colour, specular grey level and exponent."""
+
+    name: str
+    rgb: tuple[float, float, float]
+    specular: float
+    shininess: float
+
+
+CELL_BLACK = Material("cell_black", (0.247, 0.247, 0.247), 0.5 * SPECULAR_SCALE, 0.5 * SHININESS_SCALE)
+"""The Cell's lifter, which the arm's MJCF does not draw: ``cell_black`` of the MuJoCo plugin's ``openarm_cell``."""
+
+D405_ASSET = Path(__file__).resolve().parent / "assets" / "d405_wrist_mount.stl"
+D405_GRIP = np.array([0.0, 0.0, -0.161])
+"""Closed-grip centre in the hand frame (``ee_base_link``), on the held object's axis."""
+D405_DIR = np.array([-0.766, 0.0, -0.643])
+"""Optical axis in the hand frame: 40 degrees from -x towards the fingertips (-z)."""
+D405_DIST = 0.139
+"""Lens to grip centre: with the mount's disc flat on top of the hand."""
+MOUNT_LENS = np.array([-0.0323, 0.0, 0.014])
+"""The D405's lens centre in the mount part's frame (metres)."""
+MOUNT_VIEW = np.array([0.0, 0.0, -1.0])
+"""The optical axis in the mount part's frame (the cradle's open side)."""
+MOUNT_DISC = np.array([-0.64, 0.0, 0.77])
+"""The mount disc's normal in the part's frame, from the hand into the mount."""
+D405_PARTS = (
+    ("d405_mount", Material("d405_mount_black", (0.04, 0.04, 0.045), 0.1, 20.0)),
+    ("d405_body", Material("d405_body_grey", (0.2, 0.2, 0.22), 0.3, 40.0)),
+    ("d405_glass", Material("d405_glass", (0.01, 0.01, 0.02), 0.8, 90.0)),
+)
 
 
 @dataclass(frozen=True)
 class Visual:
-    """One visual geom: its STL (relative to the URDF), material and pose in the link."""
+    """One visual geom: its mesh name, material name and pose in the link."""
 
     mesh: str
     material: str
@@ -177,6 +220,25 @@ class Source:
         return member.read()
 
 
+def parse_materials(root: Element) -> dict[str, Material]:
+    """Read the MJCF's materials, with MuJoCo's defaults for what they leave out.
+
+    Returns:
+        The materials by name.
+    """
+    materials = {}
+    for element in root.iter("material"):
+        name = element.get("name", "")
+        rgba = _vec(element.get("rgba"), (1.0, 1.0, 1.0, 1.0))
+        materials[name] = Material(
+            name,
+            (float(rgba[0]), float(rgba[1]), float(rgba[2])),
+            float(element.get("specular", "0.5")) * SPECULAR_SCALE,
+            float(element.get("shininess", "0.5")) * SHININESS_SCALE,
+        )
+    return materials
+
+
 def parse_arm(root: Element, side: str) -> tuple[list[Body], dict[str, tuple[str, np.ndarray]]]:
     """Read one arm's bodies, from ``openarm_<side>_base_link`` down, and the meshes they use.
 
@@ -243,8 +305,83 @@ def parse_arm(root: Element, side: str) -> tuple[list[Body], dict[str, tuple[str
     return bodies, meshes
 
 
-def build_mesh(source: Source, file: str, scale: np.ndarray, out: Path) -> tuple[int, int]:
-    """Load one OBJ, scale (mirror) it, decimate it and write it as binary STL.
+def _numbers(values: np.ndarray, decimals: int) -> str:
+    return " ".join(_fmt_short(value, decimals) for value in np.asarray(values).ravel())
+
+
+def _fmt_short(value: float, decimals: int) -> str:
+    text = f"{value:.{decimals}f}".rstrip("0").rstrip(".")
+    return "0" if text in {"-0", ""} else text
+
+
+def write_dae(path: Path, parts: list[tuple[trimesh.Trimesh, Material]]) -> None:
+    """Write *parts* as one COLLADA 1.4.1 file: one geometry each, with vertex normals and a Phong material.
+
+    Positions are rounded to 0.01 mm and normals to 0.001; the file is in metres, Z up.
+    """
+    effects, materials, geometries, nodes = [], [], [], []
+    for index, (mesh, material) in enumerate(parts):
+        r, g, b = material.rgb
+        spec = material.specular
+        effects.append(
+            f'<effect id="e{index}"><profile_COMMON><technique sid="common"><phong>'
+            f"<diffuse><color>{_fmt(r)} {_fmt(g)} {_fmt(b)} 1</color></diffuse>"
+            f"<specular><color>{_fmt(spec)} {_fmt(spec)} {_fmt(spec)} 1</color></specular>"
+            f"<shininess><float>{_fmt(material.shininess)}</float></shininess>"
+            "</phong></technique></profile_COMMON></effect>"
+        )
+        materials.append(f'<material id="m{index}" name={quoteattr(material.name)}><instance_effect url="#e{index}"/></material>')
+        vertices = np.asarray(mesh.vertices)
+        normals = np.asarray(mesh.vertex_normals)
+        faces = np.asarray(mesh.faces)
+        count = len(vertices)
+        geometries.append(
+            f'<geometry id="g{index}"><mesh>'
+            f'<source id="g{index}p"><float_array id="g{index}pa" count="{count * 3}">{_numbers(vertices, 5)}</float_array>'
+            f'<technique_common><accessor source="#g{index}pa" count="{count}" stride="3">'
+            '<param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>'
+            "</accessor></technique_common></source>"
+            f'<source id="g{index}n"><float_array id="g{index}na" count="{count * 3}">{_numbers(normals, 3)}</float_array>'
+            f'<technique_common><accessor source="#g{index}na" count="{count}" stride="3">'
+            '<param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>'
+            "</accessor></technique_common></source>"
+            f'<vertices id="g{index}v"><input semantic="POSITION" source="#g{index}p"/>'
+            f'<input semantic="NORMAL" source="#g{index}n"/></vertices>'
+            f'<triangles material="m{index}" count="{len(faces)}"><input semantic="VERTEX" source="#g{index}v" offset="0"/>'
+            f"<p>{' '.join(str(int(v)) for v in faces.ravel())}</p></triangles>"
+            "</mesh></geometry>"
+        )
+        nodes.append(
+            f'<node id="n{index}"><instance_geometry url="#g{index}"><bind_material><technique_common>'
+            f'<instance_material symbol="m{index}" target="#m{index}"/></technique_common></bind_material>'
+            "</instance_geometry></node>"
+        )
+    text = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">\n'
+        '<asset><unit name="meter" meter="1"/><up_axis>Z_UP</up_axis></asset>\n'
+        f"<library_effects>{''.join(effects)}</library_effects>\n"
+        f"<library_materials>{''.join(materials)}</library_materials>\n"
+        f"<library_geometries>\n{chr(10).join(geometries)}\n</library_geometries>\n"
+        f'<library_visual_scenes><visual_scene id="scene">{"".join(nodes)}</visual_scene></library_visual_scenes>\n'
+        '<scene><instance_visual_scene url="#scene"/></scene>\n'
+        "</COLLADA>\n"
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def smooth(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """Split *mesh*'s vertices at creases, so that its vertex normals shade the rest smooth.
+
+    Returns:
+        The split mesh.
+    """
+    return trimesh.graph.smooth_shade(mesh, angle=math.radians(CREASE_DEG), facet_minarea=None)
+
+
+def build_mesh(source: Source, file: str, scale: np.ndarray, material: Material, out: Path) -> tuple[int, int]:
+    """Load one OBJ, scale (mirror) it, decimate it and write it as COLLADA with *material*.
 
     Returns:
         The face counts before and after decimation.
@@ -260,9 +397,49 @@ def build_mesh(source: Source, file: str, scale: np.ndarray, out: Path) -> tuple
         mesh = trimesh.Trimesh(np.asarray(mesh.vertices) * scale, np.asarray(mesh.faces)[:, ::-1], process=True)
     else:
         mesh = trimesh.Trimesh(np.asarray(mesh.vertices) * scale, np.asarray(mesh.faces), process=True)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    mesh.export(out, file_type="stl")
+    write_dae(out, [(smooth(mesh), material)])
     return before, len(mesh.faces)
+
+
+def _frame(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Columns: *a*, the part of *b* normal to it, and their cross product, all unit length.
+
+    Returns:
+        The 3x3 rotation matrix.
+    """
+    a = a / np.linalg.norm(a)
+    b = b - (b @ a) * a
+    b = b / np.linalg.norm(b)
+    return np.stack([a, b, np.cross(a, b)], 1)
+
+
+def d405_pose() -> tuple[np.ndarray, np.ndarray]:
+    """The D405's optical frame in the hand frame: position and rotation (columns x right, y down, z forward).
+
+    Returns:
+        The lens position and the rotation matrix.
+    """
+    forward = D405_DIR / np.linalg.norm(D405_DIR)
+    up = np.array([1.0, 0.0, 0.0])  # image up: towards the held object's top
+    up = up - forward * (up @ forward)
+    up /= np.linalg.norm(up)
+    right = np.cross(forward, up)
+    return D405_GRIP - forward * D405_DIST, np.stack([right, -up, forward], 1)
+
+
+def build_d405(out: Path) -> None:
+    """Write the D405 on its mount, in the camera's optical frame, as one COLLADA file."""
+    _, optical = d405_pose()
+    forward = optical[:, 2]
+    part = trimesh.load(D405_ASSET, force="mesh")
+    to_hand = _frame(forward, np.array([1.0, 0.0, 0.0])) @ _frame(MOUNT_VIEW, MOUNT_DISC).T  # part -> hand frame
+    mount_vertices = (np.asarray(part.vertices) / 1000.0 - MOUNT_LENS) @ to_hand.T @ optical
+    mount = trimesh.Trimesh(mount_vertices, np.asarray(part.faces), process=True)
+    # The camera (42 x 42 x 23 mm) behind its lens face, and the lens window in front, in the optical frame.
+    body = trimesh.creation.box(extents=(0.042, 0.042, 0.023), transform=trimesh.transformations.translation_matrix((0, 0, -0.0115)))
+    glass = trimesh.creation.box(extents=(0.034, 0.016, 0.001), transform=trimesh.transformations.translation_matrix((0, 0, 0.0003)))
+    meshes = {"d405_mount": smooth(mount), "d405_body": smooth(body), "d405_glass": smooth(glass)}
+    write_dae(out, [(meshes[name], material) for name, material in D405_PARTS])
 
 
 class UrdfWriter:
@@ -290,8 +467,7 @@ class UrdfWriter:
             lines += [
                 "    <visual>",
                 f"      {_origin(visual.pos, visual.rotation)}",
-                f'      <geometry><mesh filename="meshes/{visual.mesh}.stl"/></geometry>',
-                f"      <material name={quoteattr(visual.material)}/>",
+                f'      <geometry><mesh filename="meshes/{visual.mesh}.dae"/></geometry>',
                 "    </visual>",
             ]
         lines += [*extra_visuals, "  </link>"]
@@ -331,25 +507,20 @@ class UrdfWriter:
 
     def text(self) -> str:
         """Return the URDF document."""
-        materials = "\n".join(
-            f'  <material name="{name}"><color rgba="{" ".join(_fmt(v) for v in rgba)}"/></material>'
-            for name, rgba in MATERIALS.items()
-        )
         header = (
             '<?xml version="1.0"?>\n'
             "<!-- Generated by scripts/build_openarm_urdf.py from openarm-mujoco 2.3.0 (v2/openarm_bimanual.xml),\n"
             "     Copyright 2026 Enactic, Inc., Apache-2.0. Do not edit by hand. -->\n"
             f"<robot name={quoteattr(self.robot)}>\n"
         )
-        return header + materials + "\n" + "\n".join(self.parts) + "\n</robot>\n"
+        return header + "\n".join(self.parts) + "\n</robot>\n"
 
 
-def _box(size: tuple[float, float, float], pos: tuple[float, float, float]) -> str:
+def _mesh_visual(mesh: str, pos: np.ndarray | None = None, rotation: np.ndarray | None = None) -> str:
     return (
         "    <visual>\n"
-        f"      {_origin(np.array(pos))}\n"
-        f'      <geometry><box size="{" ".join(_fmt(v) for v in size)}"/></geometry>\n'
-        '      <material name="mount_grey"/>\n'
+        f"      {_origin(np.zeros(3) if pos is None else pos, rotation)}\n"
+        f'      <geometry><mesh filename="meshes/{mesh}.dae"/></geometry>\n'
         "    </visual>"
     )
 
@@ -362,8 +533,12 @@ def add_arm(
     prefix: str,
     parent: str,
     base_offset: np.ndarray,
+    wrist_camera: bool,
 ) -> None:
-    """Add one arm, its links and joints renamed from ``openarm_<side>_`` to *prefix*, under *parent*."""
+    """Add one arm, its links and joints renamed from ``openarm_<side>_`` to *prefix*, under *parent*.
+
+    With *wrist_camera*, the D405 on its mount hangs from the hand at ``<prefix>wrist_camera``.
+    """
 
     def rename(name: str) -> str:
         return prefix + name.removeprefix(f"openarm_{side}_")
@@ -377,6 +552,10 @@ def add_arm(
         if body.joint is None:
             urdf.joint(f"{link}_fixed" if index else f"{prefix}mount_joint", "fixed", parent_link, link, origin)
             continue
+        if wrist_camera and body.name.endswith("_ee_base_link"):
+            camera = f"{prefix}wrist_camera"
+            urdf.link(camera, extra_visuals=(_mesh_visual("d405_wrist"),))
+            urdf.joint(f"{camera}_joint", "fixed", link, camera, _origin(*d405_pose()))
         joint = rename(body.joint)
         lower, upper = body.joint_range or (0.0, 0.0)
         effort = body.effort or 0.0
@@ -422,6 +601,7 @@ def build(archive: Path, out: Path) -> None:
     """Write the meshes and the URDFs to *out*."""
     source = Source(archive)
     root = fromstring(source.read("openarm_bimanual.xml"))
+    materials = parse_materials(root)
     arms = {side: parse_arm(root, side) for side in ("left", "right")}
 
     total_before = total_after = 0
@@ -429,27 +609,46 @@ def build(archive: Path, out: Path) -> None:
         for body in bodies:
             for visual in body.visuals:
                 file, scale = meshes[visual.mesh]
-                before, after = build_mesh(source, file, scale, out / "meshes" / f"{visual.mesh}.stl")
+                material = materials[visual.material]
+                before, after = build_mesh(source, file, scale, material, out / "meshes" / f"{visual.mesh}.dae")
                 total_before += before
                 total_after += after
     print(f"meshes: {total_before} -> {total_after} faces")  # noqa: T201
+    build_d405(out / "meshes" / "d405_wrist.dae")
+    size, centre = LIFTER
+    write_dae(out / "meshes" / "cell_lifter.dae", [(smooth(trimesh.creation.box(extents=size)), CELL_BLACK)])
 
     mount = np.array([0.0, 0.0, MOUNT_HEIGHT])
-    size, centre = LIFTER
+    for suffix, wrist_camera in (("", False), ("_d405", True)):
+        bimanual = UrdfWriter("openarm_v2_bimanual")
+        bimanual.link("base_link", extra_visuals=(_mesh_visual("cell_lifter", np.array(centre) + mount),))
+        for side, (bodies, _) in arms.items():
+            add_arm(
+                bimanual,
+                bodies,
+                side,
+                prefix=f"openarm_{side}_",
+                parent="base_link",
+                base_offset=mount,
+                wrist_camera=wrist_camera,
+            )
+        (out / f"openarm_bimanual{suffix}.urdf").write_text(bimanual.text(), encoding="utf-8")
 
-    bimanual = UrdfWriter("openarm_v2_bimanual")
-    bimanual.link("base_link", extra_visuals=(_box(size, tuple(np.array(centre) + mount)),))
-    for side, (bodies, _) in arms.items():
-        add_arm(bimanual, bodies, side, prefix=f"openarm_{side}_", parent="base_link", base_offset=mount)
-    (out / "openarm_bimanual.urdf").write_text(bimanual.text(), encoding="utf-8")
-
-    for side, (bodies, _) in arms.items():
-        single = UrdfWriter(f"openarm_v2_{side}")
-        # The MJCF puts each arm's base 31 mm to its side of the shoulder frame; one arm hangs above the origin.
-        shift = mount - bodies[0].pos
-        single.link("base_link")
-        add_arm(single, bodies, side, prefix="openarm_", parent="base_link", base_offset=shift)
-        (out / f"openarm_{side}.urdf").write_text(single.text(), encoding="utf-8")
+        for side, (bodies, _) in arms.items():
+            single = UrdfWriter(f"openarm_v2_{side}")
+            # The MJCF puts each arm's base 31 mm to its side of the shoulder frame; one arm hangs above the origin.
+            shift = mount - bodies[0].pos
+            single.link("base_link")
+            add_arm(
+                single,
+                bodies,
+                side,
+                prefix="openarm_",
+                parent="base_link",
+                base_offset=shift,
+                wrist_camera=wrist_camera,
+            )
+            (out / f"openarm_{side}{suffix}.urdf").write_text(single.text(), encoding="utf-8")
 
 
 def main() -> None:

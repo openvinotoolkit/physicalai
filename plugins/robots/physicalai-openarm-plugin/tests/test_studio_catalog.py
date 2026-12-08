@@ -59,6 +59,8 @@ def test_asset_urdf_and_meshes_exist(definitions, robot_type: str) -> None:
     assert path.is_file()
     assert len(meshes) > 20
     for filename in meshes:
+        # COLLADA: Studio's urdf-loader takes its materials and normals from the file.
+        assert filename.endswith(".dae"), filename
         assert (path.parent / filename).is_file(), filename
 
 
@@ -155,3 +157,34 @@ def test_can_and_gripper_settings_are_advanced(payload_name: str) -> None:
         "gripper_position_kp",
     }
     assert properties["gripper_position_kp"]["default"] == 12.0
+
+
+@pytest.mark.parametrize("robot_type", ["OpenArm_Follower", "BimanualOpenArm_Follower"])
+def test_default_model_has_the_d405_wrist_cameras(definitions, robot_type: str) -> None:
+    path, robot = _urdf(definitions[robot_type])
+    joints = _joints(robot)
+    cameras = [name for name in joints if name.endswith("wrist_camera_joint")]
+
+    assert path.name.endswith("_d405.urdf")
+    assert len(cameras) == (2 if robot_type.startswith("Bimanual") else 1)
+    for name in cameras:
+        assert joints[name].get("type") == "fixed"
+        assert joints[name].find("parent").get("link").endswith("ee_base_link")
+
+
+def test_wrist_cameras_can_be_left_out(monkeypatch) -> None:
+    import importlib
+
+    from physicalai_openarm_plugin import studio_catalog
+
+    monkeypatch.setenv(studio_catalog.WRIST_CAMERAS_ENV, "none")
+    stock = importlib.reload(studio_catalog)
+    try:
+        paths = {str(d.asset.urdf_relative_path) for d in stock._definitions()}
+        assert paths == {"openarm/openarm_right.urdf", "openarm/openarm_bimanual.urdf"}
+        for definition in stock._definitions():
+            _, robot = _urdf(definition)
+            assert not [name for name in _joints(robot) if "wrist_camera" in name]
+    finally:
+        monkeypatch.delenv(studio_catalog.WRIST_CAMERAS_ENV)
+        importlib.reload(studio_catalog)
