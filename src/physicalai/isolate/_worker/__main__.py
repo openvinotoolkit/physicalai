@@ -144,6 +144,7 @@ class _BaseContext:
             return
         parse = _try_json if parse_line is None else parse_line
         # A stray non-UTF-8 byte in framework output must not abort the run.
+        # nosemgrep: python.lang.compatibility.python36.python36-compatibility-Popen1 - Runtime requires Python 3.11+.
         process = subprocess.Popen(  # noqa: S603  # nosec B603  # ruff: ignore[noqa-comments] - fixed argv.
             argv,
             stdout=subprocess.PIPE,
@@ -259,9 +260,11 @@ def _load_target(entrypoint: Path, handler_spec: str) -> Any:  # noqa: ANN401  #
         folder = str(entrypoint.resolve())
         if folder not in sys.path:
             sys.path.insert(0, folder)
-        if not module_name:
-            msg = f"Folder worker entrypoint {entrypoint} requires a handler module name."
+        if not module_name or not all(part.isidentifier() for part in module_name.split(".")):
+            msg = f"Folder worker entrypoint {entrypoint} requires a valid handler module name, got {module_name!r}."
             raise ValueError(msg)
+        # Handler module comes from the trusted host caller for a staged plugin folder.
+        # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import - trusted plugin handler.
         module = importlib.import_module(module_name)
     else:
         spec = importlib.util.spec_from_file_location("_physicalai_plugin_worker", entrypoint.resolve())
