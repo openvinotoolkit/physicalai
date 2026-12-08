@@ -18,10 +18,16 @@ It also registers single-arm and bimanual OpenArm entries in PhysicalAI Studio.
 OpenArm is powerful hardware. Secure each arm, keep clear of its reach, keep an
 emergency stop within reach, and follow OpenArm's official safety guide.
 
+- Connecting a follower enables its motors and holds every joint where it is.
+  Support the arms before you connect, and expect them to stiffen.
+- Disconnecting a follower disables its motors (`disable_torque_on_disconnect`,
+  default on), and the arms drop. Support them first.
 - Only one process may use a CAN interface at a time. Do not run this plugin
   alongside LeRobot, ROS 2 or another OpenArm controller on the same bus.
 - The plugin does not set motor IDs, write motor parameters, calibrate or zero
   encoders. Do that with OpenArm's own tools before the first run.
+- Test a new setup with `max_relative_target` set (the examples use 5 degrees
+  per step) before running a policy.
 
 ## Installation
 
@@ -29,8 +35,10 @@ emergency stop within reach, and follow OpenArm's official safety guide.
 pip install "physicalai[plugin-openarm]"
 ```
 
-Linux only. The plugin defaults to OpenArm's CAN-FD configuration: 1 Mbps
-arbitration and 5 Mbps data rate.
+or `pip install physicalai-openarm-plugin`. Python 3.12 or newer. The CAN
+drivers need Linux SocketCAN; the package installs anywhere, so Studio can show
+the robot types and their 3D model on any machine. The plugin defaults to
+OpenArm's CAN-FD configuration: 1 Mbps arbitration and 5 Mbps data rate.
 
 ## CAN setup
 
@@ -66,6 +74,32 @@ Set `port` to a SocketCAN interface such as `can0`. USB-CAN adapters work when
 the host exposes them as SocketCAN, including `slcand` adapters (which appear as
 `slcan0`).
 
+`can_adapter: damiao` (with `port: /dev/ttyACM0` and `dm_serial_baud`) drives a
+Damiao USB-CAN serial adapter directly through `motorbridge`. It is
+experimental: it has not been tested with OpenArm's eight motors per bus or
+CAN-FD timing. Keep to SocketCAN for real work.
+
+## KER leader
+
+`BimanualOpenArmLeader` reads Enactic's KER exoskeleton through `openarm-ker`
+and retargets its 16 encoder angles onto the bimanual follower's joints, in
+degrees. It is read-only.
+
+- `transport: usb` (default) opens the device (USB ID `303a:4002`) through
+  libusb, not a serial port. Give your user access with a udev rule, for example
+  `/etc/udev/rules.d/99-m5stack.rules` containing
+  `SUBSYSTEM=="usb", ATTRS{idVendor}=="303a", MODE="0666"`, then
+  `sudo udevadm control --reload-rules` and replug the device.
+- `transport: serial` with `port: /dev/ttyACM0` uses the serial link instead.
+- Plug the KER into a port on the computer itself. On a front-panel hub it has
+  been seen to drop out after its bootloader starts (`303a:1001`) and never come
+  back as `303a:4002`. Check with `lsusb -d 303a:`.
+- `use_hampel: true` filters single-sample encoder spikes.
+
+The leader's grippers read 60 degrees open and -10 fully squeezed on the left
+(-60 and 10 on the right); the follower clips them to its 0 to 65 (0 to -65)
+range.
+
 ## Joints
 
 Positions are in **degrees**, in this order:
@@ -78,9 +112,21 @@ The bimanual classes use the left arm's eight joints followed by the right arm's
 prefixed `left_` and `right_`.
 
 Followers need `side: left` or `side: right` and clip targets to the joint
-limits in `constants.py`; the two sides differ only in gripper direction. Set
-`max_relative_target` (degrees) to cap how far a single step may move. Leaders
-are read-only; force feedback is not implemented.
+limits in `constants.py`; the two sides differ only in gripper direction. The
+gripper is the motor angle: 0 closed, 65 open on the left and -65 open on the
+right. Set `max_relative_target` (degrees) to cap how far a single step may
+move. Leaders are read-only; force feedback is not implemented.
+
+### Posing by hand
+
+`OpenArmFollower.set_released(released=True)` (on the bimanual follower, one
+`side` or both) drops the stiffness of every joint, the gripper included, and
+keeps the damping, so you can pose the arm by hand. It is not a torque-off: the
+motors stay enabled and nothing compensates gravity, so a released arm sinks,
+damped, unless you hold it. `send_action` raises while an arm is released.
+`set_released(released=False)` holds the arm where it is: it refuses while a
+joint still moves faster than 15 deg/s, then brings the stiffness back over
+0.5 s.
 
 ## Run
 
@@ -97,16 +143,57 @@ uv run physicalai run --config plugins/robots/physicalai-openarm-plugin/examples
 
 Add `--print_config` to check a config without hardware.
 
-## Studio assets
+## Physical AI Studio
 
-The bundled parallel-gripper URDFs are plugin-authored kinematic models for
-Studio visualization, not OpenArm's CAD or mesh assets. OpenArm software is
-Apache-2.0; its hardware design data is licensed separately under
-CERN-OHL-S-2.0.
+Installing the plugin next to Studio's backend registers four robot types:
+
+| Type                       | Settings                                        |
+| -------------------------- | ----------------------------------------------- |
+| `OpenArm_Follower`         | `port` (e.g. `can0`), `side` (`left`/`right`)   |
+| `OpenArm_Leader`           | `port`                                          |
+| `BimanualOpenArm_Follower` | `left_port`, `right_port`                       |
+| `BimanualOpenArm_Leader`   | KER: `transport`, `port` (serial), `use_hampel` |
+
+The CAN settings (`can_adapter`, bitrates, `max_relative_target`,
+`disable_torque_on_disconnect`) have defaults; on the single-arm types they are
+under the advanced settings. Studio cannot discover CAN interfaces, so enter
+the interface names yourself. The plugin never probes the motors to report a
+robot online: it validates all eight motors when Studio connects.
+
+### 3D model
+
+Studio draws OpenArm v2 from the bundled URDFs in `urdf/openarm/`:
+`openarm_bimanual.urdf` for the bimanual types, and `openarm_right.urdf` for the
+single-arm types (Studio picks one model per robot type, so a left arm is drawn
+as a right arm; `openarm_left.urdf` is its mirror image). The shoulders hang
+335 mm above the floor, as on the OpenArm Cell's lifter above its table, so
+arms that hang straight down reach below Studio's floor.
+
+Studio turns each joint's degrees into radians. The gripper motor turns 65
+degrees from closed to open while the fingers turn 45, so each gripper drives a
+virtual `gripper_joint` that both fingers follow (`mimic`) at 45/65.
+
+The URDFs and meshes are generated by `scripts/build_openarm_urdf.py` from
+`v2/openarm_bimanual.xml` in Enactic's
+[`openarm-mujoco`](https://github.com/enactic/openarm_mujoco) 2.3.0, the model
+the MuJoCo plugin's OpenArm twin runs, so the joints move the same way. Enactic
+publishes that model and its meshes under Apache-2.0; `NOTICE` lists the
+source and what was changed (converted to URDF and STL, decimated, the left
+arm's meshes mirrored). OpenArm's CAD in `openarm_hardware` is under
+CERN-OHL-S-2.0 and is not used here.
 
 ## Development
 
 ```bash
-uv sync
-uv run pytest plugins/robots/physicalai-openarm-plugin/tests/
+uv sync --all-packages --extra tests
+uv run pytest --import-mode=importlib plugins/robots/physicalai-openarm-plugin/tests/
+```
+
+To rebuild the 3D model, download the source archive (its SHA-256 is checked)
+and run the build script from this directory:
+
+```bash
+curl -LO https://files.pythonhosted.org/packages/d7/cf/d4ce0f428aef402af4adbdb0d2c22392b644c7d9853d066fb5652d757735/openarm_mujoco-2.3.0.tar.gz
+uv run --no-project --with trimesh==4.8.3 --with fast-simplification==0.2.0 --with numpy \
+    python scripts/build_openarm_urdf.py openarm_mujoco-2.3.0.tar.gz
 ```
