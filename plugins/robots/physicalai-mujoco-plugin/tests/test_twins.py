@@ -152,7 +152,7 @@ class TestProfiles:
 
     def test_scenes_list_the_twins(self) -> None:
         assert set(list_scenes_naming("trossen_wxai")) == {"single_pick_place", "bucket_sort"}
-        assert set(list_scenes_naming("rebot_b601")) == {"single_pick_place", "bucket_sort"}
+        assert set(list_scenes_naming("rebot_b601")) == {"single_pick_place", "bucket_sort", "honeycomb_two_blocks"}
         for name in ("so101", "trossen_wxai", "rebot_b601"):
             assert supported_arm_counts(get_profile(name)) == (1, 2)
 
@@ -306,14 +306,24 @@ def test_rebot_wrist_camera_sits_on_the_d405_mount() -> None:
         link6 = model.body("link6").id
         assert int(model.cam_bodyid[wrist]) == link6  # rolls with the gripper
         assert model.cam_fovy[wrist] == pytest.approx(58.0)  # the D405's vertical field of view
-        # In link6 (+z = roll axis toward the fingers): the front face 104 mm off the axis on the
-        # assumed +x side, 39 mm along it; looking 30 degrees toward the axis, image up away from it.
+        # In link6 (+z = roll axis toward the fingers): d405.urdf's colour optical frame, 108 mm off the
+        # axis on +x, 57 mm along it; looking 31 degrees toward the axis, image up away from it.
         frame = data.xmat[link6].reshape(3, 3)
         camera = frame.T @ data.cam_xmat[wrist].reshape(3, 3)
-        np.testing.assert_allclose(frame.T @ (data.cam_xpos[wrist] - data.xpos[link6]), [0.10414, 0, 0.03915], atol=1e-9)
-        np.testing.assert_allclose(-camera[:, 2], [-0.5, 0, np.sqrt(3) / 2], atol=1e-9)  # forward
-        np.testing.assert_allclose(camera[:, 1], [np.sqrt(3) / 2, 0, 0.5], atol=1e-9)  # image up
-        np.testing.assert_allclose(camera[:, 0], [0, 1, 0], atol=1e-9)  # image right
+        np.testing.assert_allclose(
+            frame.T @ (data.cam_xpos[wrist] - data.xpos[link6]), [0.107614, -0.009075, 0.057483], atol=1e-6
+        )
+        np.testing.assert_allclose(-camera[:, 2], [-0.512, 0.005, 0.859], atol=2e-3)  # forward
+        np.testing.assert_allclose(camera[:, 1], [0.859, 0.007, 0.512], atol=2e-3)  # image up
+        # The mount and the camera body hang on the gripper; only the camera's box collides.
+        for name in ("d405_mount", "d405", "d405_collision"):
+            assert model.body(int(model.geom_bodyid[model.geom(name).id])).name == "gripper_end"
+        assert model.geom("d405_mount").contype[0] == 0
+        assert model.geom("d405_collision").contype[0] == 1
+        # The camera sits at the left imager's lens: 4 mm behind the front glass, 9 mm off the body's centre.
+        box = model.geom("d405_collision").id
+        lens_in_box = data.geom_xmat[box].reshape(3, 3).T @ (data.cam_xpos[wrist] - data.geom_xpos[box])
+        np.testing.assert_allclose(lens_in_box, [0.0078, 0.009, 0.0], atol=1e-4)
     finally:
         robot.disconnect()
 

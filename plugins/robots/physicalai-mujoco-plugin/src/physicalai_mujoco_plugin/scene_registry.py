@@ -36,6 +36,8 @@ from physicalai_mujoco_plugin.compose import (
     robot_layout,
 )
 from physicalai_mujoco_plugin.conveyor import park_items, pool_item_names
+from physicalai_mujoco_plugin.honeycomb import BLOCKS as HONEYCOMB_BLOCKS
+from physicalai_mujoco_plugin.honeycomb import honeycomb_reset
 from physicalai_mujoco_plugin.profiles import SO101_PROFILE
 from physicalai_mujoco_plugin.spawn import (
     ARM_CLEARANCE,
@@ -765,6 +767,20 @@ _SCENES: dict[str, SceneConfig] = {
         # view instead of a small robot in the middle of the floor.
         viewer_view=ViewerView(position=(-0.25, 1.42, 1.00), look_at=(0.32, 0.0, 0.22), fov_deg=51.6),
     ),
+    "honeycomb_two_blocks": SceneConfig(
+        scene_id="honeycomb_two_blocks",
+        display_name="Honeycomb Two Blocks",
+        description="Move two wooden blocks from a HiveBoard honeycomb's outer cells onto the key base in its centre",
+        scene_xml_relpath="scenes/honeycomb_two_blocks/scene.xml",
+        free_joints=tuple(f"{name}:joint" for name in HONEYCOMB_BLOCKS),
+        # A twin of one real reBot setup: the board and the overview camera are calibrated to it.
+        robots=("rebot_b601",),
+        arm_counts=(1,),
+        # The real arm's rest pose: folded, every joint at its zero.
+        profile_home_qpos=(("rebot_b601", tuple((f"joint{i}", 0.0) for i in range(1, 7))),),
+        floor_depth=0.75,
+        viewer_view=ViewerView(position=(0.75, 0.55, 0.60), look_at=(0.25, 0.0, 0.08), fov_deg=50.0),
+    ),
     "openarm_cell": SceneConfig(
         scene_id="openarm_cell",
         display_name="OpenArm Cell",
@@ -803,6 +819,9 @@ _RESET_FUNCTIONS: dict[str, Callable[[SceneConfig, RobotProfile, int, tuple[int,
     "conveyor_sort": lambda scene, profile, arms, _roots: _conveyor_sort_reset(scene.home_pose(arms, profile)),
     "bucket_sort": lambda scene, profile, arms, roots: _bucket_sort_reset(
         scene.home_pose(arms, profile), roots, scene.task_layout(profile, arms)
+    ),
+    "honeycomb_two_blocks": lambda scene, profile, arms, _roots: honeycomb_reset(
+        lambda model, data: _set_arm_pose(model, data, scene.home_pose(arms, profile))
     ),
 }
 """Reset builders by scene id, for the scene, the profile, its number of arms and the root body of every robot."""

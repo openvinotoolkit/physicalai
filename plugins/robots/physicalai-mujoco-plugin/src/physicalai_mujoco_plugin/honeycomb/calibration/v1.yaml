@@ -1,0 +1,36 @@
+# Honeycomb twin calibration v1: the values scene.xml and the reBot profile ship with.
+# Applying it to the scene changes nothing; copy it to a new version when the setup is re-measured.
+version: v1
+board:
+  # Panel centre on the table in the robot base frame (m), and its yaw.
+  xy: [0.3611, 0.0149]
+  yaw_deg: 89.790
+cameras:
+  overview:
+    # Rig pose in the world: fitted to the panel outline and the arm silhouette over 27 real frames.
+    pos: [0.4971, 0.389, 0.6718]
+    quat: [0.252208, 0.127312, 0.324313, 0.902776]
+    fovy_deg: 40.16
+    width: 640
+    height: 480
+  wrist:
+    # Pose in link6: the colour optical frame of Seeed's Camera/urdf/d405.urdf on the D405 / 305 mount.
+    pos: [0.107614, -0.009075, 0.057483]
+    quat: [0.190297, 0.679891, 0.683499, 0.185377]
+    fovy_deg: 58.0
+    width: 640
+    height: 480
+block:
+  size_mm: [25.57, 22.21, 16.23]
+  mass_kg: 0.005
+  friction: [0.8, 0.01, 0.0001]
+# Real reading minus the model's, per channel: shoulder_pan ... wrist_roll, gripper.
+joint_offsets_deg: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+sources:
+  board: measured - forward kinematics of every grasp and release in the real dataset
+  cameras.overview: fitted - panel outline and arm silhouette in the real overview images
+  cameras.wrist: provisional - Seeed's Camera/urdf/d405.urdf assembly; not yet checked against real wrist images
+  block.size_mm: measured - calipers
+  block.mass_kg: provisional - estimated from typical wood density; weigh a block
+  block.friction: provisional - typical wood on printed PLA
+  joint_offsets_deg: provisional - zero; the arm is zero-calibrated in the folded pose

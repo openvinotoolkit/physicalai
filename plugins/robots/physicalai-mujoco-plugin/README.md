@@ -587,13 +587,14 @@ These warnings are typically non-fatal on Wayland and can be ignored if simulati
 
 The plugin ships with built-in scenes that provide different environments for the robot:
 
-| Scene ID                      | Description                              | Free objects | Target      | Arms |
-| ----------------------------- | ---------------------------------------- | ------------ | ----------- | ---- |
-| `single_pick_place` (default) | One block and a target disc              | 1 cube       | target disc | 1, 2 |
-| `yahtzee`                     | Six dice and a cup                       | 6 dice       | cup         | 1, 2 |
-| `conveyor_sort`               | Sort items off a moving belt into bins   | 24-item pool | 4 bins      | 1, 2 |
-| `bucket_sort` (arms)          | Put the named object in the named bucket | 3 objects    | 3 buckets   | 1, 2 |
-| `floor_flat`                  | A flat floor for a floating-base robot   | none         | none        | 1    |
+| Scene ID                       | Description                               | Free objects | Target      | Arms |
+| ------------------------------ | ----------------------------------------- | ------------ | ----------- | ---- |
+| `single_pick_place` (default)  | One block and a target disc               | 1 cube       | target disc | 1, 2 |
+| `yahtzee`                      | Six dice and a cup                        | 6 dice       | cup         | 1, 2 |
+| `conveyor_sort`                | Sort items off a moving belt into bins    | 24-item pool | 4 bins      | 1, 2 |
+| `bucket_sort` (arms)           | Put the named object in the named bucket  | 3 objects    | 3 buckets   | 1, 2 |
+| `honeycomb_two_blocks` (reBot) | Two blocks into a honeycomb's centre slot | 2 blocks     | centre slot | 1    |
+| `floor_flat`                   | A flat floor for a floating-base robot    | none         | none        | 1    |
 
 Start with a specific scene:
 
@@ -666,6 +667,35 @@ See the [dimensioned schematic and IRL setup checklist](docs/bucket-sort-camera-
 The meshes come from the source CAD with `scripts/build_bucket_sort_meshes.py`, which decimates them, converts them to metres, splits each object by material so MuJoCo can colour it, and writes them in MuJoCo's binary MSH format (about half the size of the same meshes as OBJ, and binary in diffs; the repository sends `*.stl` to Git LFS, `*.msh` is committed as is). The CPU export holds one leg, which the script copies into the body's other five leg sockets, and the script cuts the resistor's bands out of its body mesh. It needs trimesh, pymeshlab and shapely, which the plugin does not depend on; its docstring has the command.
 
 The buckets collide as box primitives in `scene.xml` (keep them in sync with `bucket_sort.BUCKET_INTERIOR`): a 6 mm bottom that stands on the table, walls on it and the sloped lip. Their contacts are stiffer than MuJoCo's default (`solref` 4 ms), so an object dropped from the hand stops in the 6 mm bottom instead of sinking through it. Each object collides as the convex hull of its mesh.
+
+### Honeycomb two blocks (reBot B601 twin)
+
+`honeycomb_two_blocks` is a twin of a real reBot B601-RS setup (`start --profile rebot_b601 --scene honeycomb_two_blocks`): a HiveBoard honeycomb with four outer slots and the key base in the centre slot, and two wooden blocks in two outer slots. The task, word for word the real dataset's: pick both blocks, the leftmost first (the uppermost when tied), and put them in the centre slot. Slots are labelled as the overview camera sees them, `A C / E / B D`, so the pick priority is A, B, C, D; the six configurations are `A+B` ... `C+D`, and `A+C` is held out of training by default (`honeycomb.DEFAULT_HELD_OUT`).
+
+The `physicalai_mujoco_plugin.honeycomb` package generates demonstrations headlessly:
+
+- **Calibration** (`honeycomb/calibration/v1.yaml`): the board pose, both cameras, the blocks and the joint offsets, each with its source; values marked provisional were estimated, not measured. Copy it to a new version when the setup is re-measured; every episode records the version and a digest.
+- **Expert** (`honeycomb/expert.py`): a phase script (select, move to pre-grasp, descend, close, verify grasp, lift, move to centre, descend, release, retract, the same for the second block, return to the folded rest pose) on privileged state. Top-down IK with the gripper leaning up to 14 degrees where the wrist cannot stay vertical, closing across the block side that needs the least wrist roll; vertical lines for every descent and lift; a minimum-jerk profile under the real joints' speeds; every pose checked for 2 mm clearance from the board, the table and the other block, with the held block carried along. Blocks go side by side on the key base, released about 1 cm above it as the real operators do.
+- **Evaluator** (`honeycomb/evaluate.py`): success and per-category failures (`honeycomb.FAILURE_CATEGORIES`) from the simulation alone: slots emptied, both blocks at rest in the centre, pick order, drops, the first block disturbed, the robot pressing on the scene, the terminal pose.
+- **Randomisation** (`honeycomb/randomise.py`): `nominal` varies only where the blocks lie in their slots; `default` adds block mass and friction, the start pose, joint damping, friction and stiffness, gripper stiffness, latency, tracking noise, lights (intensity, colour temperature, direction, shadows), colours, camera poses and field of view, exposure, pixel noise, and every motion parameter (heights, offsets, waypoints, speed, timing). A YAML file overrides either (`base: nominal`, then sections `objects`, `robot`, `visual`, `trajectory`). Motion blur and texture swaps are not modelled.
+
+```bash
+# 10 successful episodes of each training configuration; resume by running it again
+MUJOCO_GL=egl python scripts/generate_honeycomb_demos.py out/honeycomb_debug --size debug --workers 8
+# One episode per configuration with a side-by-side debug video (phase written on it)
+MUJOCO_GL=egl python scripts/generate_honeycomb_demos.py out/check --episodes 1 --debug
+# An evaluation set of the held-out configuration
+MUJOCO_GL=egl python scripts/generate_honeycomb_demos.py out/heldout --episodes 30 --configurations A+C --allow-held-out
+```
+
+Sizes are `debug` (10 per configuration), `small` (40), `medium` (100), `large` (200), `xl` (500) and `xxl` (1000). Each attempt is stored in `attempts/<configuration>/<index>/` (`meta.json`, `data.npz` with privileged block poses, and the two videos for successes); `stats.json` has the expert's success rate, failure counts and throughput, and `accepted.json` the first successes of each configuration by attempt index, so a dataset is the same however many workers made it. A worker runs about real time (one 20 s episode in about 20 s with both cameras).
+
+Export the accepted episodes to a LeRobot dataset with the real dataset's features (`observation.state`, `action`, `observation.images.overview` and `.wrist`, 30 fps, `ReBot_B601_RS_Follower`); the privileged metadata goes to `meta/honeycomb_episodes.jsonl`, not into the features. The exporter needs `lerobot` but not MuJoCo, and refuses held-out configurations:
+
+```bash
+/path/to/physical-ai-studio/library/.venv/bin/python scripts/export_honeycomb_lerobot.py \
+    out/honeycomb_debug out/lerobot/honeycomb_sim_debug --repo-id local/honeycomb-sim-debug
+```
 
 ### Switching scenes at runtime
 

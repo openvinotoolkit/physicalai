@@ -21,3 +21,21 @@ poses from v2/cell/cell.xml of https://github.com/enactic/openarm_mujoco
 (openarm-mujoco 2.3.0, Copyright 2026 Enactic, Inc.), released under Apache-2.0.
 The OpenArm model itself is not distributed with this package; it is downloaded
 from the openarm-mujoco source archive on PyPI when first used.
+
+urdf/scenes/honeycomb_two_blocks/assets/*.msh and collision.xml are built by
+scripts/build_honeycomb_assets.py from STL/Honeycomb/Honeycomb_Panel_M.stl and
+STL/Key/Key_Base.stl of HiveBoard, https://github.com/hiveboard-bench/HiveBoard
+at commit deba14d248acc139e88337b0a5af994dc01641f9, Copyright (c) 2026 EESC/USP
+Mobile Robotics Laboratory, released under the MIT License (assets/LICENSE-HiveBoard).
+They are scaled to metres and converted to MuJoCo's MSH format.
+
+urdf/rebot_b601/assets/*.msh are built by scripts/build_rebot_wrist_camera_meshes.py from
+Rebot_Arm_description/Camera of reBot-DevArm, https://github.com/Seeed-Projects/reBot-DevArm
+at commit 09cfa74a4b77ab00af4c291f483de755e4046075, and placed as its Camera/urdf/d405.urdf
+assembles them. They are scaled to metres and converted to MuJoCo's MSH format.
+- d405_mount.msh: meshes/mounts/D405_305_Mount.stl, the D405 / 305 mount designed by
+  Seeed-Projects (reBot-DevArm), released under the CERN Open Hardware Licence Version 2 -
+  Weakly Reciprocal (assets/LICENSE-CERN-OHL-W-2.0).
+- d405.msh: meshes/realsense/d405.stl from realsense2_description of
+  https://github.com/realsenseai/realsense-ros at commit 9215f26e8348ad5922a608b77882a9bfe05940f0,
+  released under Apache-2.0.
