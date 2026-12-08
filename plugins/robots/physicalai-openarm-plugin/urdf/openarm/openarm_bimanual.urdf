@@ -52,7 +52,7 @@
     <parent link="openarm_left_base_link"/>
     <child link="openarm_left_link1"/>
     <axis xyz="0 1 0"/>
-    <limit lower="-3.4907" upper="1.3963" effort="40" velocity="16.755"/>
+    <limit lower="-3.054326191" upper="3.054326191" effort="40" velocity="16.755"/>
   </joint>
   <link name="openarm_left_link2">
     <inertial>
@@ -78,7 +78,7 @@
     <parent link="openarm_left_link1"/>
     <child link="openarm_left_link2"/>
     <axis xyz="-1 0 0"/>
-    <limit lower="-3.3161" upper="0.17453" effort="40" velocity="16.755"/>
+    <limit lower="-1.570796327" upper="1.570796327" effort="40" velocity="16.755"/>
   </joint>
   <link name="openarm_left_link3">
     <inertial>
@@ -104,7 +104,7 @@
     <parent link="openarm_left_link2"/>
     <child link="openarm_left_link3"/>
     <axis xyz="0 0 -1"/>
-    <limit lower="-1.5708" upper="1.5708" effort="27" velocity="5.4454"/>
+    <limit lower="-1.483529864" upper="1.483529864" effort="27" velocity="5.4454"/>
   </joint>
   <link name="openarm_left_link4">
     <inertial>
@@ -130,7 +130,7 @@
     <parent link="openarm_left_link3"/>
     <child link="openarm_left_link4"/>
     <axis xyz="0 -1 0"/>
-    <limit lower="0" upper="2.4435" effort="27" velocity="5.4454"/>
+    <limit lower="0" upper="2.35619449" effort="27" velocity="5.4454"/>
   </joint>
   <link name="openarm_left_link5">
     <inertial>
@@ -156,7 +156,7 @@
     <parent link="openarm_left_link4"/>
     <child link="openarm_left_link5"/>
     <axis xyz="0 0 -1"/>
-    <limit lower="-1.5708" upper="1.5708" effort="7" velocity="20.944"/>
+    <limit lower="-1.483529864" upper="1.483529864" effort="7" velocity="20.944"/>
   </joint>
   <link name="openarm_left_link6">
     <inertial>
@@ -182,7 +182,7 @@
     <parent link="openarm_left_link5"/>
     <child link="openarm_left_link6"/>
     <axis xyz="0 -1 0"/>
-    <limit lower="-0.7854" upper="0.7854" effort="7" velocity="20.944"/>
+    <limit lower="-0.698131701" upper="0.698131701" effort="7" velocity="20.944"/>
   </joint>
   <link name="openarm_left_ee_base_link">
     <inertial>
@@ -208,7 +208,7 @@
     <parent link="openarm_left_link6"/>
     <child link="openarm_left_ee_base_link"/>
     <axis xyz="1 0 0"/>
-    <limit lower="-1.5708" upper="1.5708" effort="7" velocity="20.944"/>
+    <limit lower="-1.396263402" upper="1.396263402" effort="7" velocity="20.944"/>
   </joint>
   <link name="openarm_left_gripper_motor">
   </link>
@@ -217,7 +217,7 @@
     <parent link="openarm_left_ee_base_link"/>
     <child link="openarm_left_gripper_motor"/>
     <axis xyz="1 0 0"/>
-    <limit lower="0" upper="1.134464" effort="7" velocity="5"/>
+    <limit lower="0" upper="1.134464014" effort="7" velocity="5"/>
   </joint>
   <link name="openarm_left_ee_inner_finger">
     <inertial>
@@ -317,7 +317,7 @@
     <parent link="openarm_right_base_link"/>
     <child link="openarm_right_link1"/>
     <axis xyz="0 -1 0"/>
-    <limit lower="-1.3963" upper="3.4907" effort="40" velocity="16.755"/>
+    <limit lower="-3.054326191" upper="3.054326191" effort="40" velocity="16.755"/>
   </joint>
   <link name="openarm_right_link2">
     <inertial>
@@ -343,7 +343,7 @@
     <parent link="openarm_right_link1"/>
     <child link="openarm_right_link2"/>
     <axis xyz="-1 0 0"/>
-    <limit lower="-0.17453" upper="3.3161" effort="40" velocity="16.755"/>
+    <limit lower="-1.570796327" upper="1.570796327" effort="40" velocity="16.755"/>
   </joint>
   <link name="openarm_right_link3">
     <inertial>
@@ -369,7 +369,7 @@
     <parent link="openarm_right_link2"/>
     <child link="openarm_right_link3"/>
     <axis xyz="0 0 -1"/>
-    <limit lower="-1.5708" upper="1.5708" effort="27" velocity="5.4454"/>
+    <limit lower="-1.483529864" upper="1.483529864" effort="27" velocity="5.4454"/>
   </joint>
   <link name="openarm_right_link4">
     <inertial>
@@ -395,7 +395,7 @@
     <parent link="openarm_right_link3"/>
     <child link="openarm_right_link4"/>
     <axis xyz="0 -1 0"/>
-    <limit lower="0" upper="2.4435" effort="27" velocity="5.4454"/>
+    <limit lower="0" upper="2.35619449" effort="27" velocity="5.4454"/>
   </joint>
   <link name="openarm_right_link5">
     <inertial>
@@ -421,7 +421,7 @@
     <parent link="openarm_right_link4"/>
     <child link="openarm_right_link5"/>
     <axis xyz="0 0 -1"/>
-    <limit lower="-1.5708" upper="1.5708" effort="7" velocity="20.944"/>
+    <limit lower="-1.483529864" upper="1.483529864" effort="7" velocity="20.944"/>
   </joint>
   <link name="openarm_right_link6">
     <inertial>
@@ -447,7 +447,7 @@
     <parent link="openarm_right_link5"/>
     <child link="openarm_right_link6"/>
     <axis xyz="0 1 0"/>
-    <limit lower="-0.7854" upper="0.7854" effort="7" velocity="20.944"/>
+    <limit lower="-0.698131701" upper="0.698131701" effort="7" velocity="20.944"/>
   </joint>
   <link name="openarm_right_ee_base_link">
     <inertial>
@@ -473,7 +473,7 @@
     <parent link="openarm_right_link6"/>
     <child link="openarm_right_ee_base_link"/>
     <axis xyz="1 0 0"/>
-    <limit lower="-1.5708" upper="1.5708" effort="7" velocity="20.944"/>
+    <limit lower="-1.396263402" upper="1.396263402" effort="7" velocity="20.944"/>
   </joint>
   <link name="openarm_right_gripper_motor">
   </link>
@@ -482,7 +482,7 @@
     <parent link="openarm_right_ee_base_link"/>
     <child link="openarm_right_gripper_motor"/>
     <axis xyz="1 0 0"/>
-    <limit lower="-1.134464" upper="0" effort="7" velocity="5"/>
+    <limit lower="-1.134464014" upper="0" effort="7" velocity="5"/>
   </joint>
   <link name="openarm_right_ee_inner_finger">
     <inertial>

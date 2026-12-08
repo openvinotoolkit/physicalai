@@ -189,3 +189,19 @@ def test_d405_wrist_cameras_can_be_drawn(monkeypatch, robot_type: str) -> None:
     finally:
         monkeypatch.delenv(studio_catalog.WRIST_CAMERAS_ENV)
         importlib.reload(studio_catalog)
+
+
+@pytest.mark.parametrize("urdf", ["openarm_bimanual", "openarm_bimanual_d405", "openarm_left", "openarm_left_d405", "openarm_right", "openarm_right_d405"])
+def test_urdf_limits_are_the_drivers(urdf: str) -> None:
+    # Studio's joint controls offer the URDF limits of each observation's joint: exactly what the driver accepts.
+    robot = ET.parse(get_urdf_path() / "openarm" / f"{urdf}.urdf").getroot()
+    joints = _joints(robot)
+    sides = ("left", "right") if "bimanual" in urdf else (urdf.split("_")[1],)
+    for side in sides:
+        limits = LEFT_JOINT_LIMITS_DEG if side == "left" else RIGHT_JOINT_LIMITS_DEG
+        prefix = f"openarm_{side}_" if len(sides) == 2 else "openarm_"
+        targets = [f"{prefix}joint{index}" for index in range(1, 8)] + [f"{prefix}gripper_joint"]
+        for name, target in zip(OPENARM_JOINT_ORDER, targets, strict=True):
+            limit = joints[target].find("limit")
+            degrees = (math.degrees(float(limit.get("lower"))), math.degrees(float(limit.get("upper"))))
+            assert degrees == pytest.approx(limits[name], abs=1e-6), (urdf, target)

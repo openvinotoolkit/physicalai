@@ -31,6 +31,12 @@ moving nothing) in those units, which Studio sets to ``radians(reading)`` like a
 and both fingers ``mimic`` it with ``45 / 65`` as multiplier: the model's fingers turn 0 to 45
 degrees (left; -45 right) from closed to open. That map is linear, like the MuJoCo plugin's.
 
+Joint limits: the arm joints and the gripper take the driver's limits (``LEFT_JOINT_LIMITS_DEG`` and
+``RIGHT_JOINT_LIMITS_DEG`` in ``constants.py``), so Studio's joint controls, which read them from the
+URDF, offer exactly the targets the driver accepts. Enactic's MJCF ranges differ (joint 2, for one,
+is -190 to 10 degrees on the left), and the joint convention is the same (the real arms' readings drive
+the MJCF as ``radians(degrees)``), so only the limit values change. The fingers keep the MJCF's range.
+
 Run it from the package directory with the source archive (its SHA-256 is checked):
 
     curl -LO https://files.pythonhosted.org/packages/d7/cf/d4ce0f428aef402af4adbdb0d2c22392b644c7d9853d066fb5652d757735/openarm_mujoco-2.3.0.tar.gz
@@ -42,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import io
 import math
 import tarfile
@@ -61,6 +68,8 @@ OUT = Path(__file__).resolve().parent.parent / "urdf" / "openarm"
 SOURCE_SHA256 = "2e32cfac261d3f4dcbb5ebfa7e2ba2d7205dd5a9655798cff13170a0cf1b5339"
 SOURCE_ROOT = "openarm_mujoco-2.3.0/v2"
 
+CONSTANTS = Path(__file__).resolve().parent.parent / "src" / "physicalai_openarm_plugin" / "constants.py"
+"""The driver's constants: joint order and per-side joint limits."""
 GRIPPER_OPEN_DEG = 65.0
 """How far the gripper motor turns from closed to open (the driver's limits): +65 left, -65 right."""
 FINGER_OPEN_DEG = 45.0
@@ -497,7 +506,8 @@ class UrdfWriter:
         if limit is not None:
             lower, upper, effort, velocity = limit
             lines.append(
-                f'    <limit lower="{_fmt(lower)}" upper="{_fmt(upper)}" effort="{_fmt(effort)}"'
+                # 9 decimals: Studio shows these in degrees, and 1.570796 rad would read 89.99998.
+                f'    <limit lower="{_fmt_short(lower, 9)}" upper="{_fmt_short(upper, 9)}" effort="{_fmt(effort)}"'
                 f' velocity="{_fmt(velocity)}"/>'
             )
         if mimic is not None:
@@ -525,6 +535,32 @@ def _mesh_visual(mesh: str, pos: np.ndarray | None = None, rotation: np.ndarray 
     )
 
 
+def driver_limits(side: str) -> dict[int, tuple[float, float]]:
+    """Read the driver's joint limits for *side* from ``constants.py``, in radians.
+
+    Returns:
+        ``(lower, upper)`` by joint number: 1 to 7 for the arm, 8 for the gripper.
+
+    Raises:
+        ValueError: The gripper's travel is not :data:`GRIPPER_OPEN_DEG`, which the finger mimic assumes.
+    """
+    spec = importlib.util.spec_from_file_location("openarm_constants", CONSTANTS)
+    if spec is None or spec.loader is None:
+        msg = f"Cannot load {CONSTANTS}"
+        raise ValueError(msg)
+    constants = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(constants)
+    limits = constants.LEFT_JOINT_LIMITS_DEG if side == "left" else constants.RIGHT_JOINT_LIMITS_DEG
+    lower, upper = limits["gripper"]
+    if upper - lower != GRIPPER_OPEN_DEG:
+        msg = f"The {side} gripper's limits {lower}..{upper} do not span {GRIPPER_OPEN_DEG} degrees"
+        raise ValueError(msg)
+    return {
+        number: (math.radians(limits[name][0]), math.radians(limits[name][1]))
+        for number, name in enumerate(constants.OPENARM_JOINT_ORDER, start=1)
+    }
+
+
 def add_arm(
     urdf: UrdfWriter,
     bodies: list[Body],
@@ -542,6 +578,8 @@ def add_arm(
 
     def rename(name: str) -> str:
         return prefix + name.removeprefix(f"openarm_{side}_")
+
+    limits = driver_limits(side)
 
     for index, body in enumerate(bodies):
         link = rename(body.name)
@@ -579,13 +617,11 @@ def add_arm(
             link,
             origin,
             axis=body.axis,
-            limit=(lower, upper, effort, ARM_VELOCITY[number]),
+            limit=(*limits[number], effort, ARM_VELOCITY[number]),
         )
         if number == 7:  # noqa: PLR2004 - the gripper hangs from the last arm link
             motor = f"{prefix}gripper_motor"
             urdf.link(motor)
-            sign = 1.0 if side == "left" else -1.0
-            opened = math.radians(GRIPPER_OPEN_DEG) * sign
             urdf.joint(
                 f"{prefix}gripper_joint",
                 "revolute",
@@ -593,7 +629,7 @@ def add_arm(
                 motor,
                 _origin(np.zeros(3)),
                 axis=np.array([1.0, 0.0, 0.0]),
-                limit=(min(0.0, opened), max(0.0, opened), effort, GRIPPER_VELOCITY),
+                limit=(*limits[8], effort, GRIPPER_VELOCITY),
             )
 
 
