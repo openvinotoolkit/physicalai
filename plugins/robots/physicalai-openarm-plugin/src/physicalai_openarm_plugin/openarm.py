@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import threading
 import time
@@ -342,24 +343,37 @@ class OpenArmFollower(_OpenArmBase):
             return self._tick_sent.wait_for(lambda: self._ticks >= target, timeout=timeout)
 
     def connect(self) -> None:
-        """Connect, validate all eight motors, and start the motion loop."""
+        """Connect, validate all eight motors, and start the motion loop.
+
+        Connecting a connected follower does nothing: a released arm stays released. If the
+        start-up fails after the motors were enabled, they are disabled again and the bus closed.
+        """
+        if self._transport.is_connected:
+            return
         self._transport.connect()
-        with self._transport_lock:
-            states = self._transport.read_states()
-        commanded = np.array([states[name].position for name in self.JOINT_ORDER], dtype=np.float64)
-        with self._motion_lock:
-            self._commanded = commanded
-            self._traj_start = commanded.copy()
-            self._traj_goal = commanded.copy()
-            self._traj_start_time = time.monotonic()
-            self._traj_goal_time = 0.0
-            self._motion_error = None
-            self._released = False
-            self._stiff_since = None
-        if self._motion_thread is None or not self._motion_thread.is_alive():
-            self._stop_event.clear()
-            self._motion_thread = threading.Thread(target=self._motion_loop, daemon=True)
-            self._motion_thread.start()
+        try:
+            with self._transport_lock:
+                states = self._transport.read_states()
+            commanded = np.array([states[name].position for name in self.JOINT_ORDER], dtype=np.float64)
+            with self._motion_lock:
+                self._commanded = commanded
+                self._traj_start = commanded.copy()
+                self._traj_goal = commanded.copy()
+                self._traj_start_time = time.monotonic()
+                self._traj_goal_time = 0.0
+                self._motion_error = None
+                self._released = False
+                self._stiff_since = None
+            if self._motion_thread is None or not self._motion_thread.is_alive():
+                self._stop_event.clear()
+                self._motion_thread = threading.Thread(target=self._motion_loop, daemon=True)
+                self._motion_thread.start()
+        except BaseException:
+            with self._motion_lock:
+                self._commanded = None
+            with contextlib.suppress(Exception):
+                self._transport.disconnect(disable_torque=True)
+            raise
 
     def disconnect(self) -> None:
         """Stop the motion loop and release the CAN transport, disabling torque by default."""
@@ -510,10 +524,22 @@ class OpenArmLeader(_OpenArmBase):
         self.manual_control = manual_control
 
     def connect(self) -> None:
-        """Connect and leave torque disabled when configured for hand guidance."""
+        """Connect and leave torque disabled when configured for hand guidance.
+
+        If disabling the torque fails, the bus is closed (disabling once more on the way) before the error
+        is raised, so no motor is left enabled behind a failed connection.
+        """
+        if self._transport.is_connected:
+            return
         self._transport.connect()
-        if self.manual_control:
+        if not self.manual_control:
+            return
+        try:
             self._transport.disable_torque()
+        except BaseException:
+            with contextlib.suppress(Exception):
+                self._transport.disconnect(disable_torque=True)
+            raise
 
     def disconnect(self) -> None:
         """Release the leader bus and retain its manual-control torque state."""

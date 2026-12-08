@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 
+import can
 import numpy as np
 import pytest
 from openarm_ker.ker_stream import CMD_STREAM
@@ -188,3 +189,25 @@ def test_bimanual_leader_connect_times_out_without_frames() -> None:
         leader.connect()
     assert not stream.is_connected
 
+
+def test_leader_closes_the_bus_when_disabling_torque_fails() -> None:
+    transport = FakeTransport()
+    calls: list[bool] = []
+
+    def fail() -> None:
+        msg = "torque disable not acknowledged"
+        raise can.CanOperationError(msg)
+
+    def disconnect(*, disable_torque: bool) -> None:
+        calls.append(disable_torque)
+        transport.is_connected = False
+
+    transport.disable_torque = fail  # type: ignore[method-assign]
+    transport.disconnect = disconnect  # type: ignore[method-assign]
+    leader = OpenArmLeader("can1", _transport=transport)
+
+    with pytest.raises(can.CanOperationError):
+        leader.connect()
+
+    assert calls == [True]
+    assert not leader.is_connected()

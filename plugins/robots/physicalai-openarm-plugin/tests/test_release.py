@@ -141,6 +141,39 @@ def test_gripper_gain_is_its_own_setting() -> None:
 
 
 
+def test_connecting_again_keeps_a_released_arm_released() -> None:
+    follower, transport = _follower()
+    follower.set_released(released=True)
+
+    follower.connect()
+    time.sleep(0.02)
+
+    assert follower.released
+    for kp, _, _ in transport.commands.values():
+        assert kp == 0.0
+    follower.disconnect()
+
+
+def test_failed_start_disables_the_motors_and_closes_the_bus() -> None:
+    transport = FakeTransport()
+
+    def fail(*, fresh: bool = False) -> dict[str, MotorState]:
+        _ = fresh
+        msg = "No state response from OpenArm motors: elbow"
+        raise ConnectionError(msg)
+
+    transport.read_states = fail  # type: ignore[method-assign]
+    follower = OpenArmFollower("can0", side="left", control_hz=1000.0, _transport=transport)
+
+    with pytest.raises(ConnectionError):
+        follower.connect()
+
+    assert transport.disconnects == [True]
+    assert not follower.is_connected()
+    with pytest.raises(RuntimeError, match="connected"):
+        follower.send_action(np.zeros(8, dtype=np.float32))
+
+
 def test_observation_fails_once_the_motion_loop_stopped() -> None:
     follower, transport = _follower()
     follower.get_observation()
