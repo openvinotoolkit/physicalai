@@ -159,32 +159,33 @@ def test_can_and_gripper_settings_are_advanced(payload_name: str) -> None:
     assert properties["gripper_position_kp"]["default"] == 12.0
 
 
+def test_default_model_is_the_stock_arm(definitions) -> None:
+    paths = {str(d.asset.urdf_relative_path) for d in definitions.values()}
+    assert paths == {"openarm/openarm_right.urdf", "openarm/openarm_bimanual.urdf"}
+    for definition in definitions.values():
+        _, robot = _urdf(definition)
+        assert not [name for name in _joints(robot) if "wrist_camera" in name]
+
+
 @pytest.mark.parametrize("robot_type", ["OpenArm_Follower", "BimanualOpenArm_Follower"])
-def test_default_model_has_the_d405_wrist_cameras(definitions, robot_type: str) -> None:
-    path, robot = _urdf(definitions[robot_type])
-    joints = _joints(robot)
-    cameras = [name for name in joints if name.endswith("wrist_camera_joint")]
-
-    assert path.name.endswith("_d405.urdf")
-    assert len(cameras) == (2 if robot_type.startswith("Bimanual") else 1)
-    for name in cameras:
-        assert joints[name].get("type") == "fixed"
-        assert joints[name].find("parent").get("link").endswith("ee_base_link")
-
-
-def test_wrist_cameras_can_be_left_out(monkeypatch) -> None:
+def test_d405_wrist_cameras_can_be_drawn(monkeypatch, robot_type: str) -> None:
     import importlib
 
     from physicalai_openarm_plugin import studio_catalog
 
-    monkeypatch.setenv(studio_catalog.WRIST_CAMERAS_ENV, "none")
-    stock = importlib.reload(studio_catalog)
+    monkeypatch.setenv(studio_catalog.WRIST_CAMERAS_ENV, "d405")
+    with_cameras = importlib.reload(studio_catalog)
     try:
-        paths = {str(d.asset.urdf_relative_path) for d in stock._definitions()}
-        assert paths == {"openarm/openarm_right.urdf", "openarm/openarm_bimanual.urdf"}
-        for definition in stock._definitions():
-            _, robot = _urdf(definition)
-            assert not [name for name in _joints(robot) if "wrist_camera" in name]
+        definition = {d.type: d for d in with_cameras._definitions()}[robot_type]
+        path, robot = _urdf(definition)
+        joints = _joints(robot)
+        cameras = [name for name in joints if name.endswith("wrist_camera_joint")]
+
+        assert path.name.endswith("_d405.urdf")
+        assert len(cameras) == (2 if robot_type.startswith("Bimanual") else 1)
+        for name in cameras:
+            assert joints[name].get("type") == "fixed"
+            assert joints[name].find("parent").get("link").endswith("ee_base_link")
     finally:
         monkeypatch.delenv(studio_catalog.WRIST_CAMERAS_ENV)
         importlib.reload(studio_catalog)

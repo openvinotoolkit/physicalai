@@ -56,14 +56,16 @@ _BIMANUAL_JOINT_MAP = {
 _BIMANUAL_JOINT_MAP.update({f"{side}_gripper.pos": [f"openarm_{side}_gripper_joint"] for side in ("left", "right")})
 
 WRIST_CAMERAS_ENV = "PHYSICALAI_OPENARM_WRIST_CAMERAS"
-"""``d405`` (default): draw a RealSense D405 on its printed mount on each hand; ``none``: the stock arms."""
+"""``none`` (default): the stock arms; ``d405``: draw a RealSense D405 on its printed mount on each hand."""
 
 
 def _urdf_suffix() -> str:
-    choice = os.environ.get(WRIST_CAMERAS_ENV, "d405").strip().lower()
+    choice = os.environ.get(WRIST_CAMERAS_ENV, "none").strip().lower()
     if choice not in {"d405", "none"}:
-        warnings.warn(f"{WRIST_CAMERAS_ENV}={choice!r} is neither 'd405' nor 'none'; drawing the D405s", stacklevel=2)
-        choice = "d405"
+        warnings.warn(
+            f"{WRIST_CAMERAS_ENV}={choice!r} is neither 'd405' nor 'none'; drawing the stock arms", stacklevel=2
+        )
+        choice = "none"
     return "_d405" if choice == "d405" else ""
 
 

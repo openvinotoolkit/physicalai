@@ -164,17 +164,17 @@ robot online: it validates all eight motors when Studio connects.
 ### 3D model
 
 Studio draws OpenArm v2 from the bundled URDFs in `urdf/openarm/`:
-`openarm_bimanual_d405.urdf` for the bimanual types, and `openarm_right_d405.urdf`
+`openarm_bimanual.urdf` for the bimanual types, and `openarm_right.urdf`
 for the single-arm types (Studio picks one model per robot type, so a left arm
-is drawn as a right arm; `openarm_left_d405.urdf` is its mirror image). The
+is drawn as a right arm; `openarm_left.urdf` is its mirror image). The
 shoulders hang 335 mm above the floor, as on the OpenArm Cell's lifter above
 its table, so arms that hang straight down reach below Studio's floor.
 
-The `_d405` models carry an Intel RealSense D405 on a printed mount on each
-hand, as on our arms, with its optical frame as the `openarm_<side>_wrist_camera`
-link (z forward, x right, y down). For stock arms without them, start Studio's
-backend with `PHYSICALAI_OPENARM_WRIST_CAMERAS=none`: Studio then draws
-`openarm_bimanual.urdf` and `openarm_right.urdf`.
+If your arms carry an Intel RealSense D405 on each hand, start Studio's backend
+with `PHYSICALAI_OPENARM_WRIST_CAMERAS=d405`: Studio then draws the `_d405`
+models (`openarm_bimanual_d405.urdf`, `openarm_right_d405.urdf`), with the
+camera on its printed mount and its optical frame as the
+`openarm_<side>_wrist_camera` link (z forward, x right, y down).
 
 The meshes are COLLADA files with the colours, specular highlights and smooth
 shading of the MuJoCo plugin's OpenArm.
