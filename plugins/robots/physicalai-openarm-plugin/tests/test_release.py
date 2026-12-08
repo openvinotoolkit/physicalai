@@ -16,22 +16,33 @@ class FakeTransport:
         self.is_connected = False
         self.commands: dict[str, tuple[float, float, float]] = {}
         self.states = {name: MotorState(float(index), 1.0, 0.0, 30.0, 31.0) for index, name in enumerate(OPENARM_JOINT_ORDER)}
+        self.stale = False
+        """Fresh reads fail: a motor answers no refresh (only cached states would be left)."""
+        self.acknowledged = True
+        self.send_error: Exception | None = None
+        self.disconnects: list[bool] = []
 
     def connect(self) -> None:
         self.is_connected = True
 
     def disconnect(self, *, disable_torque: bool) -> None:
-        _ = disable_torque
+        self.disconnects.append(disable_torque)
         self.is_connected = False
 
     def disable_torque(self) -> None:
         pass
 
-    def read_states(self) -> dict[str, MotorState]:
+    def read_states(self, *, fresh: bool = False) -> dict[str, MotorState]:
+        if fresh and self.stale:
+            msg = "No state response from OpenArm motors: elbow"
+            raise ConnectionError(msg)
         return self.states
 
-    def send_positions(self, commands: dict[str, tuple[float, float, float]]) -> None:
+    def send_positions(self, commands: dict[str, tuple[float, float, float]]) -> bool:
+        if self.send_error is not None:
+            raise self.send_error
         self.commands = commands
+        return self.acknowledged
 
     def move(self, offset: float, velocity: float = 1.0) -> None:
         self.states = {
@@ -126,3 +137,35 @@ def test_gripper_gain_is_its_own_setting() -> None:
     with pytest.raises(ValueError, match="gripper_position_kp"):
         OpenArmFollower("can0", side="left", gripper_position_kp=-1.0, _transport=FakeTransport())
     follower.disconnect()
+
+
+
+
+def test_observation_fails_once_the_motion_loop_stopped() -> None:
+    follower, transport = _follower()
+    follower.get_observation()
+
+    transport.send_error = ConnectionError("No state response from OpenArm motors: elbow")
+    time.sleep(0.05)
+
+    with pytest.raises(RuntimeError, match="motion loop stopped"):
+        follower.get_observation()
+    follower.disconnect()
+
+
+def test_bimanual_refuses_a_partly_invalid_action_before_either_arm_moves() -> None:
+    left, left_transport = _follower("left")
+    right, _ = _follower("right")
+    robot = BimanualOpenArmFollower(left, right)
+    time.sleep(0.02)
+    before = dict(left_transport.commands)
+    action = np.full(16, 10.0, dtype=np.float32)
+    action[12] = np.nan  # right arm only
+
+    with pytest.raises(ValueError, match="finite"):
+        robot.send_action(action, goal_time=0.0)
+    time.sleep(0.02)
+
+    assert left_transport.commands == before
+    left.disconnect()
+    right.disconnect()

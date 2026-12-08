@@ -370,16 +370,23 @@ class OpenArmFollower(_OpenArmBase):
         self._transport.disconnect(disable_torque=self.disable_torque_on_disconnect)
 
     def get_observation(self) -> RobotObservation:
-        """Return positions, velocities, and torques from all motors."""
+        """Return positions, velocities, and torques from all motors.
+
+        Raises ``RuntimeError`` (:meth:`check_motion`) once the motion loop stopped on a transport error:
+        the arm no longer follows commands, so its owner should tear the driver down.
+        """
+        self.check_motion()
         return self._observation()
 
-    def send_action(self, action: np.ndarray, *, goal_time: float = 0.1) -> None:
-        """Clip a full 8-element degree position target and hand it to the motion loop.
+    def check_motion(self) -> None:
+        """Raise ``RuntimeError`` if the motion loop stopped on a transport error."""
+        error = self._motion_error
+        if error is not None:
+            msg = f"The {self.side} arm's motion loop stopped: {error}"
+            raise RuntimeError(msg) from error
 
-        Returns immediately without touching the transport. The background
-        motion loop ramps toward ``action`` over ``goal_time`` seconds
-        (``0`` requests an immediate jump, matched at the next control tick).
-        """
+    def validate_action(self, action: np.ndarray, goal_time: float) -> None:
+        """Raise ``ValueError`` unless ``action`` is a finite 8-element target and ``goal_time`` is valid."""
         if action.shape != (self.NUM_JOINTS,):
             msg = f"Expected action shape ({self.NUM_JOINTS},), got {action.shape}"
             raise ValueError(msg)
@@ -389,6 +396,15 @@ class OpenArmFollower(_OpenArmBase):
         if not math.isfinite(goal_time) or goal_time < 0:
             msg = "goal_time must be a finite, non-negative number"
             raise ValueError(msg)
+
+    def send_action(self, action: np.ndarray, *, goal_time: float = 0.1) -> None:
+        """Clip a full 8-element degree position target and hand it to the motion loop.
+
+        Returns immediately without touching the transport. The background
+        motion loop ramps toward ``action`` over ``goal_time`` seconds
+        (``0`` requests an immediate jump, matched at the next control tick).
+        """
+        self.validate_action(action, goal_time)
         if self._motion_error is not None:
             raise self._motion_error
         self.check_not_released()
@@ -439,7 +455,7 @@ class OpenArmFollower(_OpenArmBase):
                 try:
                     with self._transport_lock:
                         self._transport.send_positions(commands)
-                except Exception as error:  # noqa: BLE001 - surfaced to the caller via send_action
+                except Exception as error:  # noqa: BLE001 - surfaced via send_action and get_observation
                     self._motion_error = error
                     return
                 with self._motion_lock:

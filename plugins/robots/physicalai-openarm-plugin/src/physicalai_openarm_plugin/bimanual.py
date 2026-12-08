@@ -143,8 +143,12 @@ class BimanualOpenArmFollower(_BimanualOpenArm[OpenArmFollower]):
         if action.shape != (self.NUM_JOINTS,):
             msg = f"Expected action shape ({self.NUM_JOINTS},), got {action.shape}"
             raise ValueError(msg)
-        self.left.check_not_released()  # before either arm moves: never one arm of a pair
-        self.right.check_not_released()
+        # Everything either arm would refuse is checked before either arm moves: never one arm of a pair.
+        self.left.validate_action(action[:NUM_OPENARM_JOINTS], goal_time)
+        self.right.validate_action(action[NUM_OPENARM_JOINTS:], goal_time)
+        for arm in (self.left, self.right):
+            arm.check_motion()
+            arm.check_not_released()
         self.left.send_action(action[:NUM_OPENARM_JOINTS], goal_time=goal_time)
         self.right.send_action(action[NUM_OPENARM_JOINTS:], goal_time=goal_time)
 

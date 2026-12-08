@@ -35,7 +35,8 @@ class FakeTransport:
     def disable_torque(self) -> None:
         self.disable_calls += 1
 
-    def read_states(self) -> dict[str, MotorState]:
+    def read_states(self, *, fresh: bool = False) -> dict[str, MotorState]:
+        _ = fresh
         return self.states
 
     def send_positions(self, commands: dict[str, tuple[float, float, float]]) -> None:
@@ -186,3 +187,4 @@ def test_bimanual_leader_connect_times_out_without_frames() -> None:
     with pytest.raises(TimeoutError, match="No data"):
         leader.connect()
     assert not stream.is_connected
+
