@@ -217,6 +217,21 @@ def test_hardware_detection_prefers_verified_nvidia_over_intel_igpu(
     assert resolve_accelerator("auto", allowed=("cpu", "xpu")) == "xpu"
 
 
+def test_auto_accelerator_probes_hardware_when_torch_backend_is_not_allowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Hybrid host with CUDA-only host torch loaded, but environment only supports cpu/xpu.
+    monkeypatch.setattr(_accelerator, "_torch_accelerators", lambda: {"xpu": False, "cuda": True})
+    monkeypatch.setattr(_accelerator, "_hardware_accelerators", lambda: ("xpu", "cuda"))
+    assert resolve_accelerator("auto", allowed=("cpu", "xpu")) == "xpu"
+    # Existing runtime candidate still wins when allowed.
+    assert resolve_accelerator("auto", allowed=("cpu", "cuda", "xpu")) == "cuda"
+    # When hardware really has no allowed GPU, still raise rather than silently falling back to cpu.
+    monkeypatch.setattr(_accelerator, "_hardware_accelerators", lambda: ("cuda",))
+    with pytest.raises(ValueError, match="Detected CUDA hardware"):
+        resolve_accelerator("auto", allowed=("cpu", "xpu"))
+
+
 def test_environment_record_and_require_environment(tmp_path: Path) -> None:
     from physicalai.isolate import environment_record, require_environment
 

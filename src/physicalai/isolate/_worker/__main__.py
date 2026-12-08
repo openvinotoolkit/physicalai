@@ -177,6 +177,19 @@ class _BaseContext:
                     self.progress(rec_step, rec_total, metrics)
             returncode = process.wait()
         finally:
+            if process.poll() is None:
+                with contextlib.suppress(OSError):
+                    process.terminate()
+                try:
+                    process.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(OSError):
+                        process.kill()
+                    with contextlib.suppress(OSError):
+                        process.wait(timeout=5.0)
+            if process.stdout is not None:
+                with contextlib.suppress(OSError):
+                    process.stdout.close()
             with self._lock:
                 if process in self._processes:
                     self._processes.remove(process)
@@ -298,19 +311,22 @@ def _resolve_callable(target: Any, method: str) -> Callable[..., Any]:  # noqa: 
     raise AttributeError(msg)
 
 
-def _accepts_ctx(fn: Callable[..., Any]) -> bool:
+def _ctx_parameter(fn: Callable[..., Any]) -> inspect.Parameter | None:
     try:
         signature = inspect.signature(fn)
     except (TypeError, ValueError):
-        return False
-    return "ctx" in signature.parameters
+        return None
+    return signature.parameters.get("ctx")
 
 
 def _invoke(target: Any, method: str, kwargs: Mapping[str, Any], ctx: _BaseContext) -> Any:  # noqa: ANN401  # ruff: ignore[noqa-comments] - arbitrary handler return value.
     fn = _resolve_callable(target, method)
-    if _accepts_ctx(fn):
+    ctx_param = _ctx_parameter(fn)
+    if ctx_param is None:
+        return fn(**kwargs)
+    if ctx_param.kind is inspect.Parameter.POSITIONAL_ONLY:
         return fn(ctx, **kwargs)
-    return fn(**kwargs)
+    return fn(**{**kwargs, "ctx": ctx})
 
 
 def _handle_hello(message: Mapping[str, Any]) -> dict[str, Any]:
@@ -349,6 +365,7 @@ def _dispatch_rpc_call(
         target = get_target()
         method, kwargs = _extract_call_args(frame)
         value = _invoke(target, method, kwargs, ctx)
+        send({"op": "ok", "id": call_id, "value": value})
     except _WorkerCancelledError as exc:
         send({"op": "cancelled", "id": call_id, "step": exc.step, "data": exc.data})
     except SystemExit as exc:
@@ -362,8 +379,6 @@ def _dispatch_rpc_call(
         else:
             traceback.print_exc(file=sys.stderr)
             send({"op": "error", "id": call_id, "error": type(exc).__name__, "message": str(exc)})
-    else:
-        send({"op": "ok", "id": call_id, "value": value})
 
 
 def _reply_hello(frame: Mapping[str, Any], call_id: int, send: Callable[[Mapping[str, Any]], None]) -> None:
@@ -379,6 +394,8 @@ def _read_commands(
     commands: queue.Queue[dict[str, Any] | None],
     state_lock: threading.Lock,
     active_ctx: list[_RpcContext | None],
+    queued_calls: set[int],
+    pending_cancels: set[int],
 ) -> None:
     try:
         while True:
@@ -386,14 +403,24 @@ def _read_commands(
             if frame is None:
                 commands.put(None)
                 return
-            if frame.get("op") == "cancel":
+            op = frame.get("op")
+            frame_id = frame.get("id")
+            if op == "cancel":
+                target_ctx: _RpcContext | None = None
                 with state_lock:
                     current = active_ctx[0]
-                if current is not None:
-                    current._cancel()  # noqa: SLF001
+                    if current is not None and (frame_id is None or current._call_id == frame_id):  # noqa: SLF001
+                        target_ctx = current
+                    elif isinstance(frame_id, int) and not isinstance(frame_id, bool) and frame_id in queued_calls:
+                        pending_cancels.add(frame_id)
+                if target_ctx is not None:
+                    target_ctx._cancel()  # noqa: SLF001
                 continue
+            if op == "call" and isinstance(frame_id, int) and not isinstance(frame_id, bool):
+                with state_lock:
+                    queued_calls.add(frame_id)
             commands.put(frame)
-            if frame.get("op") == "close":
+            if op == "close":
                 return
     except Exception:  # noqa: BLE001  # ruff: ignore[noqa-comments] - reader exits cleanly on broken pipe.
         commands.put(None)
@@ -404,6 +431,8 @@ def _serve_rpc(entrypoint: Path, handler_spec: str) -> int:
     write_lock = threading.Lock()
     state_lock = threading.Lock()
     active_ctx: list[_RpcContext | None] = [None]
+    queued_calls: set[int] = set()
+    pending_cancels: set[int] = set()
     commands: queue.Queue[dict[str, Any] | None] = queue.Queue()
 
     def send(message: Mapping[str, Any]) -> None:
@@ -412,7 +441,7 @@ def _serve_rpc(entrypoint: Path, handler_spec: str) -> int:
 
     threading.Thread(
         target=_read_commands,
-        args=(proto_in, commands, state_lock, active_ctx),
+        args=(proto_in, commands, state_lock, active_ctx, queued_calls, pending_cancels),
         name="physicalai-worker-reader",
         daemon=True,
     ).start()
@@ -435,12 +464,18 @@ def _serve_rpc(entrypoint: Path, handler_spec: str) -> int:
             elif op == "call":
                 ctx = _RpcContext(call_id, send)
                 with state_lock:
+                    queued_calls.discard(call_id)
                     active_ctx[0] = ctx
+                    already_cancelled = call_id in pending_cancels
+                    pending_cancels.discard(call_id)
+                if already_cancelled:
+                    ctx._cancel()  # noqa: SLF001
                 try:
                     _dispatch_rpc_call(frame, call_id, ctx, get_target, send)
                 finally:
                     with state_lock:
                         active_ctx[0] = None
+                        pending_cancels.discard(call_id)
             else:
                 send({"op": "error", "id": call_id, "error": "ValueError", "message": f"Unknown op {op!r}."})
     finally:

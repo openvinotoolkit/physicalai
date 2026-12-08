@@ -141,7 +141,7 @@ def _pack(value: Any, buffers: list[bytes]) -> Any:  # noqa: ANN401  # ruff: ign
     numpy = sys.modules.get("numpy")
     if numpy is not None:
         if isinstance(value, numpy.ndarray):
-            array = numpy.ascontiguousarray(value)
+            array = value if value.flags["C_CONTIGUOUS"] else numpy.ascontiguousarray(value).reshape(value.shape)
             if array.dtype.byteorder == ">":
                 array = array.astype(array.dtype.newbyteorder("<"))
             dtype_str = array.dtype.str

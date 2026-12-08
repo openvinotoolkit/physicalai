@@ -87,12 +87,16 @@ def _automatic_accelerator(allowed: set[str] | None) -> str:
         return next(iter(allowed))
     runtime = _torch_accelerators()
     candidates = [device for device in ("xpu", "cuda") if runtime.get(device, False)]
-    if not candidates:
+    if not candidates or (allowed is not None and not any(device in allowed for device in candidates)):
         hardware = _hardware_accelerators()
-        if isinstance(hardware, (set, frozenset)):
-            candidates = [device for device in ("xpu", "cuda") if device in hardware]
-        else:
-            candidates = list(hardware)
+        hardware_candidates = (
+            [device for device in ("xpu", "cuda") if device in hardware]
+            if isinstance(hardware, (set, frozenset))
+            else list(hardware)
+        )
+        for device in hardware_candidates:
+            if device not in candidates:
+                candidates.append(device)
     if allowed is None:
         return candidates[0] if candidates else "cpu"
     for candidate in candidates:

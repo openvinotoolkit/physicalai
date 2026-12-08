@@ -6,9 +6,11 @@ from __future__ import annotations
 import io
 import json
 import os
+import queue
 import struct
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 from importlib.metadata import version
@@ -426,3 +428,138 @@ def test_host_callback_error_aborts_busy_worker_without_waiting_close_timeout(tm
         assert worker.closed
     elapsed = time.monotonic() - started
     assert elapsed < 5.0
+
+
+def test_unencodable_return_value_raises_worker_error_and_keeps_worker_usable(tmp_path: Path) -> None:
+    script = tmp_path / "unencodable_worker.py"
+    script.write_text(
+        "from pathlib import Path\n"
+        "def bad():\n"
+        "    return Path('/tmp/not-encodable')\n"
+        "def ok():\n"
+        "    return 'alive'\n",
+        encoding="utf-8",
+    )
+
+    with Worker(ExternalInterpreter(sys.executable), script) as worker:
+        with pytest.raises(WorkerError, match="ProtocolError"):
+            worker.call("bad")
+        assert worker.call("ok") == "alive"
+
+
+@posix_only
+def test_run_subprocess_terminates_child_when_parse_line_raises(tmp_path: Path) -> None:
+    pid_file = tmp_path / "child.pid"
+    script = tmp_path / "leak_worker.py"
+    script.write_text(
+        "import sys\n"
+        "def _boom(_line: str):\n"
+        "    raise RuntimeError('parse boom')\n"
+        "def run_job(ctx, pid_path: str):\n"
+        "    child_code = (\n"
+        "        'import os, pathlib, time; '\n"
+        "        f'pathlib.Path({pid_path!r}).write_text(str(os.getpid()), encoding=\"ascii\"); '\n"
+        "        'print(\"tick\", flush=True); '\n"
+        "        'time.sleep(60)'\n"
+        "    )\n"
+        "    ctx.run_subprocess(['python', '-c', child_code], parse_line=_boom)\n",
+        encoding="utf-8",
+    )
+
+    with Worker(ExternalInterpreter(sys.executable), script) as worker:
+        with pytest.raises(WorkerError, match="parse boom"):
+            worker.call("run_job", pid_path=str(pid_file))
+
+    pid = int(pid_file.read_text(encoding="ascii").strip())
+    # Give OS a brief window to finish process teardown if needed; child must not still be alive.
+    deadline = time.monotonic() + 2.0
+    alive = True
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            alive = False
+            break
+        time.sleep(0.05)
+    assert not alive, f"Subprocess {pid} leaked after parse_line exception"
+
+
+def test_invoke_passes_ctx_for_keyword_only_non_leading_and_positional_only_handlers(tmp_path: Path) -> None:
+    script = tmp_path / "ctx_variants.py"
+    script.write_text(
+        "def kw_only(*, ctx, x: int) -> dict:\n"
+        "    return {'hosted': ctx.hosted, 'x': x}\n"
+        "def non_leading(x: int, ctx) -> dict:\n"
+        "    return {'hosted': ctx.hosted, 'x': x}\n"
+        "def pos_only(ctx, /, x: int) -> dict:\n"
+        "    return {'hosted': ctx.hosted, 'x': x}\n",
+        encoding="utf-8",
+    )
+    interp = ExternalInterpreter(sys.executable)
+
+    assert call(interp, script, "kw_only", kwargs={"x": 1}) == {"hosted": True, "x": 1}
+    assert call(interp, script, "non_leading", kwargs={"x": 2}) == {"hosted": True, "x": 2}
+    assert call(interp, script, "pos_only", kwargs={"x": 3}) == {"hosted": True, "x": 3}
+    assert run_handler(interp, script, "kw_only", kwargs={"x": 4}) == 0
+    assert run_handler(interp, script, "non_leading", kwargs={"x": 5}) == 0
+    assert run_handler(interp, script, "pos_only", kwargs={"x": 6}) == 0
+
+
+def test_early_cancel_before_context_install_is_preserved_and_applied(tmp_path: Path) -> None:
+    from physicalai.isolate._worker import __main__ as worker_main  # noqa: PLC0415
+
+    # White-box: reader processes call(id=7) and cancel(id=7) before active_ctx is installed.
+    raw = _protocol.encode({"op": "call", "id": 7, "method": "noop", "kwargs": {}}) + _protocol.encode(
+        {"op": "cancel", "id": 7}
+    )
+    commands: queue.Queue[dict[str, object] | None] = queue.Queue()
+    state_lock = threading.Lock()
+    active_ctx: list[worker_main._RpcContext | None] = [None]
+    queued_calls: set[int] = set()
+    pending_cancels: set[int] = set()
+
+    worker_main._read_commands(io.BytesIO(raw), commands, state_lock, active_ctx, queued_calls, pending_cancels)
+
+    assert 7 in queued_calls
+    assert 7 in pending_cancels
+
+    # End-to-end: immediate should_stop triggers cooperative cancellation and leaves worker alive.
+    script = tmp_path / "early_cancel.py"
+    script.write_text(
+        "import time\n"
+        "def job(ctx):\n"
+        "    for step in range(200):\n"
+        "        ctx.raise_if_cancelled(step=step)\n"
+        "        time.sleep(0.01)\n"
+        "    return 'finished'\n"
+        "def ping():\n"
+        "    return 'pong'\n",
+        encoding="utf-8",
+    )
+    with Worker(ExternalInterpreter(sys.executable), script) as worker:
+        with pytest.raises(WorkerCancelledError):
+            worker.call("job", should_stop=lambda: True)
+        assert worker.call("ping") == "pong"
+
+
+def test_protocol_preserves_zero_dimensional_scalar_ndarray_shape(tmp_path: Path) -> None:
+    scalar = np.array(3.5, dtype=np.float32)
+    decoded = _protocol.read_frame(io.BytesIO(_protocol.encode({"val": scalar})))
+    assert decoded is not None
+    assert isinstance(decoded["val"], np.ndarray)
+    assert decoded["val"].shape == ()
+    assert decoded["val"].dtype == np.float32
+    assert float(decoded["val"]) == pytest.approx(3.5)
+
+    script = tmp_path / "scalar_worker.py"
+    script.write_text(
+        "import numpy as np\n"
+        "def echo(x):\n"
+        "    return {'shape': list(x.shape), 'arr': x}\n",
+        encoding="utf-8",
+    )
+    result = call(ExternalInterpreter(sys.executable), script, "echo", kwargs={"x": scalar})
+    assert result["shape"] == []
+    assert isinstance(result["arr"], np.ndarray)
+    assert result["arr"].shape == ()
+    assert float(result["arr"]) == pytest.approx(3.5)
