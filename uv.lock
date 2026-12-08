@@ -2127,7 +2127,7 @@ requires-dist = [
     { name = "physicalai-studio-plugin", editable = "plugins/physicalai-studio-plugin" },
     { name = "pydantic", specifier = ">=2.0" },
     { name = "pytest", marker = "extra == 'tests'" },
-    { name = "python-can", specifier = ">=4.2,<5" },
+    { name = "python-can", specifier = ">=4.3,<5" },
 ]
 provides-extras = ["tests"]
 

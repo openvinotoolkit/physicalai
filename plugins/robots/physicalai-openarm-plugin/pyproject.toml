@@ -17,7 +17,7 @@ dependencies = [
     "motorbridge>=0.4.4",
     "openarm-ker>=0.3.0",
     "pydantic>=2.0",
-    "python-can>=4.2,<5",
+    "python-can>=4.3,<5",  # 4.2 imports pkg_resources, which Python 3.12 venvs lack
 ]
 
 [project.optional-dependencies]
