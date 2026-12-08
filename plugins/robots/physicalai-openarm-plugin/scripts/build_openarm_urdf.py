@@ -24,7 +24,7 @@ degrees (left; -45 right) from closed to open. That map is linear, like the MuJo
 Run it from the package directory with the source archive (its SHA-256 is checked):
 
     curl -LO https://files.pythonhosted.org/packages/d7/cf/d4ce0f428aef402af4adbdb0d2c22392b644c7d9853d066fb5652d757735/openarm_mujoco-2.3.0.tar.gz
-    uv run --no-project --with trimesh==4.8.3 --with fast-simplification==0.2.0 --with numpy \
+    uv run --no-project --with trimesh==4.8.3 --with fast-simplification==0.2.0 --with numpy --with defusedxml \
         python scripts/build_openarm_urdf.py openarm_mujoco-2.3.0.tar.gz
 """  # noqa: INP001
 
@@ -35,13 +35,17 @@ import hashlib
 import io
 import math
 import tarfile
-import xml.etree.ElementTree as ET  # noqa: S405 - parses the pinned, hash-checked MJCF only
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from xml.sax.saxutils import quoteattr  # nosec B406 - escapes the attribute values written here
 
 import numpy as np
 import trimesh
+from defusedxml.ElementTree import fromstring
+
+if TYPE_CHECKING:
+    from xml.etree.ElementTree import Element  # nosec B405 - type annotations only
 
 OUT = Path(__file__).resolve().parent.parent / "urdf" / "openarm"
 SOURCE_SHA256 = "2e32cfac261d3f4dcbb5ebfa7e2ba2d7205dd5a9655798cff13170a0cf1b5339"
@@ -173,7 +177,7 @@ class Source:
         return member.read()
 
 
-def parse_arm(root: ET.Element, side: str) -> tuple[list[Body], dict[str, tuple[str, np.ndarray]]]:
+def parse_arm(root: Element, side: str) -> tuple[list[Body], dict[str, tuple[str, np.ndarray]]]:
     """Read one arm's bodies, from ``openarm_<side>_base_link`` down, and the meshes they use.
 
     Returns:
@@ -196,7 +200,7 @@ def parse_arm(root: ET.Element, side: str) -> tuple[list[Body], dict[str, tuple[
         raise ValueError(msg)
     bodies: list[Body] = []
 
-    def walk(element: ET.Element, parent: str | None) -> None:
+    def walk(element: Element, parent: str | None) -> None:
         name = element.get("name", "")
         joints = element.findall("joint")
         joint = joints[0] if joints else None
@@ -417,7 +421,7 @@ def add_arm(
 def build(archive: Path, out: Path) -> None:
     """Write the meshes and the URDFs to *out*."""
     source = Source(archive)
-    root = ET.fromstring(source.read("openarm_bimanual.xml"))  # noqa: S314 - pinned, hash-checked source
+    root = fromstring(source.read("openarm_bimanual.xml"))
     arms = {side: parse_arm(root, side) for side in ("left", "right")}
 
     total_before = total_after = 0
