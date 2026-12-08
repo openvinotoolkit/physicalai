@@ -57,6 +57,8 @@ def msgpack_default(value: object) -> object:
     """
     if isinstance(value, np.ndarray):
         return encode_numpy(value)
+    if isinstance(value, np.bool_):
+        return bool(value)
     if isinstance(value, np.integer):
         return int(value)
     if isinstance(value, np.floating):

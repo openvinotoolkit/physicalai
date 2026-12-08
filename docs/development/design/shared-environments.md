@@ -157,7 +157,15 @@ session = start(prepared, INFER_WORKER, stdin=PIPE, stdout=PIPE)
 session.close()                                              # stdin, then SIGTERM, then SIGKILL
 ```
 
-One prepared environment may back several sessions over time. `run` waits for a finite job; `start` retains a process for repeated requests. The message protocol over a session's pipes belongs to the consumer (Engine, Runtime adapter), not to `physicalai.isolate`.
+One prepared environment may back several sessions over time. A session that inherits the host's terminal as stdin gets the terminal's foreground while it runs, as a shell job does; otherwise its own process group would be stopped (SIGTTIN) the moment it read a prompt. `run` waits for a finite job; `start` retains a process for repeated requests.
+
+For structured calls across the process boundary — both finite jobs (training, export) and persistent serving (inference) — `physicalai.isolate` provides a single framed RPC primitive, `Worker` (plus one-shot `call`, direct terminal `run_handler`, and `run_command`):
+
+- `Worker` launches `isolate`'s built-in standard-library worker runner, claims private non-inheritable (`O_CLOEXEC`) copies of `stdin`/`stdout`, and redirects `fd 0` to `/dev/null` and `fd 1` to `fd 2` before loading any plugin code. Framework `print()` / C++ logs go cleanly to `stderr`, and child processes (`torchrun` ranks, native subprocesses) never inherit protocol descriptors or corrupt frames.
+- Messages use bounded, pickle-free `PAI1` frames (`MAGIC | header_len | UTF-8 JSON | contiguous raw NumPy buffers`), staying pure standard library whenever no arrays are carried and accepting only fixed-size numeric/boolean dtypes when arrays cross.
+- The `hello` handshake verifies the framework package version against `uv.lock` before any plugin handler code is imported.
+- Handlers are plain Python callables/classes inside a single file or a staged worker folder; handlers that accept `ctx` receive streaming `ctx.progress()` / `ctx.emit()`, cooperative `ctx.cancelled`, and `ctx.run_subprocess()`.
+- `Environment` accepts either one concrete `SyncProfile` or per-accelerator `profiles` (`cpu`, `cuda`, `xpu`), plus optional cache metadata (`name`, `owner`, `package`, `distribution`), so engines and tools share one declaration type and one canonical cache key.
 
 **Do not** put the worker script on the Environment declaration. Plugins already use different entrypoints on the same environment (train vs export vs infer). Those paths live next to the engine or adapter and are passed at launch.
 

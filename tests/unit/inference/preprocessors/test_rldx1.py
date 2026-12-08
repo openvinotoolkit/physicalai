@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from physicalai.inference.constants import NOISE, TASK
 from physicalai.inference.preprocessors.rldx1 import IMAGE_GRID_THW, PIXEL_VALUES, Rldx1Preprocessor
@@ -125,3 +126,42 @@ def test_no_noise_without_noise_shape() -> None:
     outputs = preprocessor({"images": np.zeros((1, 1, 32, 32, 3), dtype=np.uint8), "task": "a"})
 
     assert NOISE not in outputs
+
+@pytest.mark.parametrize(
+    "shape",
+    [(1, 1, 32, 32, 3), (1, 1, 3, 32, 32), (1, 32, 32, 3), (1, 3, 32, 32)],
+    ids=["BTHWC", "BTCHW", "BHWC", "BCHW"],
+)
+def test_float_images_are_not_modified_in_place(shape: tuple[int, ...]) -> None:
+    """Scaling float frames to uint8 leaves the caller's image array unchanged."""
+    preprocessor = Rldx1Preprocessor(image_resolution=(32, 32), num_views=1, num_frames=1)
+    image = np.full(shape, 0.5, dtype=np.float32)
+    original = image.copy()
+
+    preprocessor({"images": image, "task": "Pick up block"})
+
+    np.testing.assert_array_equal(image, original)
+
+
+def test_read_only_float_images_are_accepted() -> None:
+    """Read-only float frames are scaled without writing to the input."""
+    preprocessor = Rldx1Preprocessor(image_resolution=(32, 32), num_views=1, num_frames=1)
+    image = np.full((1, 1, 32, 32, 3), 0.5, dtype=np.float32)
+    image.flags.writeable = False
+
+    outputs = preprocessor({"images": image, "task": "Pick up block"})
+
+    assert outputs[PIXEL_VALUES].shape == (4, 1536)
+
+
+def test_float_images_match_their_uint8_equivalent() -> None:
+    """A float frame in [0, 1] produces the same pixel values as its uint8 version."""
+    preprocessor = Rldx1Preprocessor(image_resolution=(32, 32), num_views=1, num_frames=1)
+    rng = np.random.default_rng(0)
+    image_uint8 = rng.integers(0, 256, size=(1, 1, 32, 32, 3), dtype=np.uint8)
+    image_float = image_uint8.astype(np.float32) / 255.0
+
+    from_float = preprocessor({"images": image_float, "task": "Pick up block"})
+    from_uint8 = preprocessor({"images": image_uint8, "task": "Pick up block"})
+
+    np.testing.assert_allclose(from_float[PIXEL_VALUES], from_uint8[PIXEL_VALUES], atol=1e-2)

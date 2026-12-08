@@ -27,7 +27,7 @@ print(manifest.model.artifacts)
 
 ## Enable observation history
 
-See the [observation history example](../../reference/manifest-schema.md#observation-history) for collection settings and preprocessing.
+Set `model.observation_history` in the manifest to configure collection; `PolicySource` reads it from `InferenceModel` automatically. See the [observation history example](../../reference/manifest-schema.md#observation-history) for the sampling settings and formatter.
 
 ## Declare inference callbacks
 

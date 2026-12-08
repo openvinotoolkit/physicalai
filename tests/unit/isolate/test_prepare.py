@@ -21,6 +21,7 @@ from physicalai.isolate import (
     SyncProfile,
     UvProvider,
     _environment,
+    locked_version,
     prepare,
 )
 
@@ -441,3 +442,26 @@ def test_prepare_accepts_a_cache_directory_behind_a_symbolic_link(
     prepared = prepare(environment, provider=UvProvider(cache_dir=link, uv=sys.executable))
 
     assert prepared.path.parent == target.resolve()
+
+
+def test_locked_version_reads_one_package_from_the_lock(tmp_path: Path) -> None:
+    (tmp_path / "uv.lock").write_text(
+        'version = 1\n[[package]]\nname = "Flux_Action"\nversion = "0.3.0"\n[[package]]\nname = "torch"\nversion = "2.10.0"\n',
+        encoding="utf-8",
+    )
+
+    assert locked_version(tmp_path, "flux-action") == "0.3.0"
+    with pytest.raises(ValueError, match="found \\[\\]"):
+        locked_version(tmp_path, "numpy")
+    with pytest.raises(FileNotFoundError, match="no uv.lock"):
+        locked_version(tmp_path / "missing", "torch")
+
+
+def test_uv_comes_from_the_uv_package_before_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    packaged = tmp_path / "packaged-uv"
+    packaged.write_text("", encoding="utf-8")
+    packaged.chmod(0o755)
+    monkeypatch.setattr(_environment, "_packaged_uv", lambda: str(packaged))
+
+    assert UvProvider()._uv_executable() == str(packaged)
+    assert UvProvider(uv=sys.executable)._uv_executable() == sys.executable
