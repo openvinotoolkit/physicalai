@@ -130,6 +130,7 @@ component_registry.register("joint_frame_preprocess", "physicalai.inference.prep
 component_registry.register("denormalize", "physicalai.inference.postprocessors.StatsDenormalizer")
 component_registry.register("xr0_denormalize", "physicalai.inference.postprocessors.XR0Postprocessor")
 component_registry.register("action_chunk_trimmer", "physicalai.inference.postprocessors.ActionChunkTrimmer")
+component_registry.register("binary_gripper", "physicalai.inference.postprocessors.BinaryGripperPostprocessor")
 component_registry.register("molmoact2_postprocess", "physicalai.inference.postprocessors.MolmoAct2Postprocessor")
 component_registry.register("joint_frame_postprocess", "physicalai.inference.postprocessors.JointFramePostprocessor")
 
