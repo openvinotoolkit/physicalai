@@ -202,11 +202,11 @@
   <link name="openarm_wrist_camera">
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry><mesh filename="meshes/d405_wrist.dae"/></geometry>
+      <geometry><mesh filename="meshes/d405_wrist_left.dae"/></geometry>
     </visual>
   </link>
   <joint name="openarm_wrist_camera_joint" type="fixed">
-    <origin xyz="0.106463 0 -0.071632" rpy="2.269119 0 -1.570796"/>
+    <origin xyz="0.113105 -0.015178 -0.096165" rpy="2.264256 0.162238 -1.570797"/>
     <parent link="openarm_ee_base_link"/>
     <child link="openarm_wrist_camera"/>
   </joint>
