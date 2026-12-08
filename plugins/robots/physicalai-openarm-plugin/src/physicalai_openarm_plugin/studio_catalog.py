@@ -37,31 +37,32 @@ if TYPE_CHECKING:
         def register_robot(self, definition: RobotCatalogDefinition) -> None: ...
 
 
-# Canonical joint names in motor order: joint N drives URDF ``openarm_jointN``.
+# Canonical joint names in motor order: joint N drives URDF ``openarm_jointN`` (``openarm_<side>_jointN``),
+# which Studio sets to ``radians(degrees)``. The gripper drives the URDF's virtual ``gripper_joint`` in motor
+# degrees the same way; both fingers mimic it, turning 45 degrees while the motor turns 65 (see the URDF).
 _ARM_JOINTS = OPENARM_JOINT_ORDER[:-1]
 
 _SINGLE_JOINT_MAP = {
     **{f"{name}.pos": [f"openarm_joint{index}"] for index, name in enumerate(_ARM_JOINTS, start=1)},
-    "gripper.pos": ["openarm_finger_joint1", "openarm_finger_joint2"],
+    "gripper.pos": ["openarm_gripper_joint"],
 }
 _BIMANUAL_JOINT_MAP = {
     f"{side}_{name}.pos": [f"openarm_{side}_joint{index}"]
     for side in ("left", "right")
     for index, name in enumerate(_ARM_JOINTS, start=1)
 }
-_BIMANUAL_JOINT_MAP.update({
-    f"{side}_gripper.pos": [f"openarm_{side}_finger_joint1", f"openarm_{side}_finger_joint2"]
-    for side in ("left", "right")
-})
+_BIMANUAL_JOINT_MAP.update({f"{side}_gripper.pos": [f"openarm_{side}_gripper_joint"] for side in ("left", "right")})
 
+# A single arm is drawn as a right arm: Studio picks one model per robot type, and the left arm is its mirror
+# image (``openarm_left.urdf``), with joints 1 and 6 and the gripper turning the other way.
 _SINGLE_ASSET = RobotAsset(
-    urdf_relative_path=Path("openarm/openarm_parallel_gripper.urdf"),
+    urdf_relative_path=Path("openarm/openarm_right.urdf"),
     packages={"openarm": Path("openarm")},
     joint_map=_SINGLE_JOINT_MAP,
     root_resolver=get_urdf_path,
 )
 _BIMANUAL_ASSET = RobotAsset(
-    urdf_relative_path=Path("openarm/openarm_bimanual_parallel_gripper.urdf"),
+    urdf_relative_path=Path("openarm/openarm_bimanual.urdf"),
     packages={"openarm": Path("openarm")},
     joint_map=_BIMANUAL_JOINT_MAP,
     root_resolver=get_urdf_path,

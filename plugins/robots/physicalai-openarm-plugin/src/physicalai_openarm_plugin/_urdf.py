@@ -13,9 +13,14 @@ if TYPE_CHECKING:
 
 
 def get_urdf_path() -> Path:
-    """Return the directory containing the bundled OpenArm URDF assets."""
+    """Return the directory containing the bundled OpenArm URDF assets.
+
+    Installed, they are inside the package (``physicalai_openarm_plugin/urdf``); in a source checkout,
+    next to ``src``.
+    """
     with ir.as_file(ir.files("physicalai_openarm_plugin")) as package_path:
-        for candidate in (package_path.parent / "urdf", package_path.parent.parent / "urdf"):
+        candidates = (package_path / "urdf", package_path.parent.parent / "urdf")
+        for candidate in candidates:
             if candidate.exists():
                 return candidate
-    return package_path.parent / "urdf"
+        return candidates[1]

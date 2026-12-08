@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+import math
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+
+from physicalai_openarm_plugin import get_urdf_path
+from physicalai_openarm_plugin.constants import LEFT_JOINT_LIMITS_DEG, OPENARM_JOINT_ORDER, RIGHT_JOINT_LIMITS_DEG
+from physicalai_openarm_plugin.studio_catalog import _definitions
+
+
+class _Registry:
+    def __init__(self) -> None:
+        self.definitions = []
+
+    def register_robot(self, definition) -> None:
+        self.definitions.append(definition)
+
+
+def _urdf(definition) -> tuple[Path, ET.Element]:
+    asset = definition.asset
+    root = asset.root_resolver() if asset.root_resolver is not None else get_urdf_path()
+    path = root / asset.urdf_relative_path
+    return path, ET.parse(path).getroot()
+
+
+def _joints(robot: ET.Element) -> dict[str, ET.Element]:
+    return {joint.get("name"): joint for joint in robot.iter("joint")}
+
+
+@pytest.fixture(scope="module")
+def definitions():
+    from physicalai_openarm_plugin.studio_catalog import register_physicalai_studio_plugin
+
+    registry = _Registry()
+    register_physicalai_studio_plugin(registry)
+    return {definition.type: definition for definition in registry.definitions}
+
+
+def test_registers_single_and_bimanual_types(definitions) -> None:
+    assert set(definitions) == {
+        "OpenArm_Follower",
+        "OpenArm_Leader",
+        "BimanualOpenArm_Follower",
+        "BimanualOpenArm_Leader",
+    }
+    assert len(_definitions()) == len(definitions)
+
+
+@pytest.mark.parametrize(
+    "robot_type", ["OpenArm_Follower", "OpenArm_Leader", "BimanualOpenArm_Follower", "BimanualOpenArm_Leader"]
+)
+def test_asset_urdf_and_meshes_exist(definitions, robot_type: str) -> None:
+    path, robot = _urdf(definitions[robot_type])
+    meshes = [mesh.get("filename") for mesh in robot.iter("mesh")]
+
+    assert path.is_file()
+    assert len(meshes) > 20
+    for filename in meshes:
+        assert (path.parent / filename).is_file(), filename
+
+
+@pytest.mark.parametrize(
+    ("robot_type", "observations"),
+    [
+        ("OpenArm_Follower", [f"{name}.pos" for name in OPENARM_JOINT_ORDER]),
+        (
+            "BimanualOpenArm_Follower",
+            [f"{side}_{name}.pos" for side in ("left", "right") for name in OPENARM_JOINT_ORDER],
+        ),
+    ],
+)
+def test_joint_map_covers_observations_with_moving_urdf_joints(definitions, robot_type, observations) -> None:
+    definition = definitions[robot_type]
+    _, robot = _urdf(definition)
+    joints = _joints(robot)
+
+    assert sorted(definition.asset.joint_map) == sorted(observations)
+    for observation, targets in definition.asset.joint_map.items():
+        assert targets, observation
+        for target in targets:
+            # Studio sets a revolute joint to radians(degrees): every observation is in degrees.
+            assert joints[target].get("type") == "revolute", (observation, target)
+            assert joints[target].find("mimic") is None, (observation, target)
+
+
+@pytest.mark.parametrize(
+    ("side", "limits"), [("left", LEFT_JOINT_LIMITS_DEG["gripper"]), ("right", RIGHT_JOINT_LIMITS_DEG["gripper"])]
+)
+def test_fingers_follow_the_gripper_motor(definitions, side: str, limits: tuple[float, float]) -> None:
+    _, robot = _urdf(definitions["BimanualOpenArm_Follower"])
+    joints = _joints(robot)
+    gripper = joints[f"openarm_{side}_gripper_joint"]
+    lower, upper = (float(gripper.find("limit").get(key)) for key in ("lower", "upper"))
+
+    assert (math.degrees(lower), math.degrees(upper)) == pytest.approx(limits)
+    for finger in (1, 2):
+        joint = joints[f"openarm_{side}_finger_joint{finger}"]
+        mimic = joint.find("mimic")
+        finger_limit = joint.find("limit")
+        open_finger = float(mimic.get("multiplier")) * (upper if side == "left" else lower)
+
+        assert mimic.get("joint") == f"openarm_{side}_gripper_joint"
+        # The gripper fully open (65 motor degrees) turns the finger to its 45 degree stop.
+        assert math.degrees(open_finger) == pytest.approx(45.0 if side == "left" else -45.0)
+        assert float(finger_limit.get("lower")) <= open_finger <= float(finger_limit.get("upper")) + 1e-6
