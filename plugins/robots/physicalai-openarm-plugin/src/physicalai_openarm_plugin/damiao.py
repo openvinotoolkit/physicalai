@@ -84,6 +84,9 @@ class DamiaoSocketCAN:
             raise
 
     def _open_and_handshake(self) -> None:
+        # A new bus starts without the last session's feedback: the handshake needs fresh replies from every motor.
+        self._states = {}
+        self._healthy_at = None
         if self.use_can_fd:
             self._bus = can.Bus(
                 interface="socketcan",
@@ -119,41 +122,57 @@ class DamiaoSocketCAN:
         """Disable all configured motors and cache any immediate responses."""
         self._send_simple_command(CAN_CMD_DISABLE)
 
-    def read_states(self, *, require_all: bool = True) -> dict[str, MotorState]:
+    def read_states(self, *, require_all: bool = True, fresh: bool = False) -> dict[str, MotorState]:
         """Refresh all motors in one batch and decode their responses.
 
         Within ``BUS_RECOVERY_GRACE`` of the last full response, a failed send or
-        missing replies return the cached states instead of raising.
+        missing replies return the cached states instead of raising. With ``fresh``,
+        every motor must answer this refresh: no cached state is returned.
         """
         sent = self._send_tolerating_bus_off(
             self._message(CAN_PARAM_ID, bytes((send_id, 0, CAN_CMD_REFRESH, 0, 0, 0, 0, 0)))
             for send_id, _, _ in self.motors.values()
         )
         states = self._receive_states() if sent else {}
-        missing = set(self.motors) - set(states)
-        if not missing:
-            self._healthy_at = time.monotonic()
-        elif require_all and not self._recently_healthy():
-            msg = f"No state response from OpenArm motors: {', '.join(sorted(missing))} on {self.port}"
-            raise ConnectionError(msg)
+        self._check_replies(states, require_all=require_all or fresh, grace=not fresh)
         self._states.update(states)
         return {name: self._states[name] for name in self.motors if name in self._states}
 
-    def send_positions(self, commands: Mapping[str, tuple[float, float, float]]) -> None:
+    def send_positions(self, commands: Mapping[str, tuple[float, float, float]]) -> bool:
         """Send batch MIT commands of ``(kp, kd, target_degrees)`` to motors.
 
-        A tick lost to a short bus-off is dropped; the motors hold their last setpoint.
+        A tick lost to a short bus-off, or whose replies are missing, is tolerated for
+        ``BUS_RECOVERY_GRACE`` (the motors hold their last setpoint); after that it raises,
+        like :meth:`read_states`.
+
+        Returns:
+            Whether every motor answered this batch, so it surely has these commands.
         """
         sent = self._send_tolerating_bus_off(
             self._message(self.motors[name][0], self._encode_mit(self.motors[name][2], kp, kd, position_deg))
             for name, (kp, kd, position_deg) in commands.items()
         )
         if not sent:
-            return
+            return False
         states = self._receive_states()
-        if len(states) == len(self.motors):
-            self._healthy_at = time.monotonic()
+        complete = self._check_replies(states, require_all=True, grace=True)
         self._states.update(states)
+        return complete
+
+    def _check_replies(self, states: Mapping[str, MotorState], *, require_all: bool, grace: bool) -> bool:
+        """Note a full set of replies, or raise for missing ones once the grace period (if any) is over.
+
+        Returns:
+            Whether every motor replied.
+        """
+        missing = set(self.motors) - set(states)
+        if not missing:
+            self._healthy_at = time.monotonic()
+            return True
+        if require_all and not (grace and self._recently_healthy()):
+            msg = f"No state response from OpenArm motors: {', '.join(sorted(missing))} on {self.port}"
+            raise ConnectionError(msg)
+        return False
 
     def _recently_healthy(self) -> bool:
         return self._healthy_at is not None and time.monotonic() - self._healthy_at < BUS_RECOVERY_GRACE
@@ -313,8 +332,9 @@ class DamiaoSerial:
         """Disable torque for all registered motors."""
         self._require_controller().disable_all()
 
-    def read_states(self) -> dict[str, MotorState]:
-        """Poll and return states from every configured motor."""
+    def read_states(self, *, fresh: bool = False) -> dict[str, MotorState]:
+        """Poll and return states from every configured motor (always a fresh poll; ``fresh`` is accepted)."""
+        _ = fresh
         controller = self._require_controller()
         for motor in self._motors.values():
             motor.request_feedback()
@@ -334,10 +354,15 @@ class DamiaoSerial:
             )
         return states
 
-    def send_positions(self, commands: Mapping[str, tuple[float, float, float]]) -> None:
-        """Send MIT position targets, converting the degree contract to radians."""
+    def send_positions(self, commands: Mapping[str, tuple[float, float, float]]) -> bool:
+        """Send MIT position targets, converting the degree contract to radians.
+
+        Returns:
+            ``True`` once every command is sent; this adapter reports no per-command replies.
+        """
         for name, (kp, kd, position_deg) in commands.items():
             self._motors[name].send_mit(math.radians(position_deg), 0.0, kp, kd, 0.0)
+        return True
 
     def _require_controller(self) -> Controller:
         if self._controller is None:

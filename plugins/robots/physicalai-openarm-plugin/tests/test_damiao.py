@@ -57,3 +57,56 @@ def test_read_states_rides_out_a_short_bus_off() -> None:
     transport._healthy_at -= BUS_RECOVERY_GRACE  # noqa: SLF001
     with pytest.raises(can.CanOperationError):
         transport.read_states()
+
+
+class _SilentBus(_FakeBus):
+    """Accepts every frame; motor 1 answers only while ``answering``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.answering = True
+
+    def send(self, message: can.Message) -> None:
+        if self.answering:
+            super().send(message)
+
+    def shutdown(self) -> None:
+        pass
+
+
+def test_send_positions_fails_once_a_motor_stays_silent_past_the_grace() -> None:
+    transport = DamiaoSocketCAN("can0", {"joint_1": (1, 17, "dm8009")})
+    bus = _SilentBus()
+    transport._bus = bus  # noqa: SLF001
+
+    assert transport.send_positions({"joint_1": (10.0, 1.0, 0.0)}) is True
+    bus.answering = False
+    assert transport.send_positions({"joint_1": (10.0, 1.0, 0.0)}) is False  # within the grace
+    transport._healthy_at -= BUS_RECOVERY_GRACE  # noqa: SLF001
+    with pytest.raises(ConnectionError, match="joint_1"):
+        transport.send_positions({"joint_1": (10.0, 1.0, 0.0)})
+
+
+def test_fresh_read_ignores_the_cache_during_the_grace() -> None:
+    transport = DamiaoSocketCAN("can0", {"joint_1": (1, 17, "dm8009")})
+    bus = _SilentBus()
+    transport._bus = bus  # noqa: SLF001
+    transport.read_states()
+    bus.answering = False
+
+    assert transport.read_states()  # cached
+    with pytest.raises(ConnectionError, match="joint_1"):
+        transport.read_states(fresh=True)
+
+
+def test_reconnect_needs_fresh_replies(monkeypatch: pytest.MonkeyPatch) -> None:
+    transport = DamiaoSocketCAN("can0", {"joint_1": (1, 17, "dm8009")})
+    bus = _SilentBus()
+    monkeypatch.setattr(can, "Bus", lambda **_: bus)
+    transport.connect()
+    transport.disconnect(disable_torque=True)
+
+    bus.answering = False  # the motor lost power between the sessions
+    with pytest.raises(ConnectionError, match="joint_1"):
+        transport.connect()
+    assert not transport.is_connected
