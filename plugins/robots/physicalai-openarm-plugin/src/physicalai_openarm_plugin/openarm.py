@@ -242,8 +242,9 @@ class OpenArmFollower(_OpenArmBase):
         self._released = False
         self._stiff_since: float | None = None
         """When the arm was last held again after a release; its stiffness ramps up from then."""
-        self._ticks = 0
-        """Commands the motion loop has sent, so a release returns only once the motors have it."""
+        self._release_acks = 0
+        """Ticks whose zero-stiffness (released) commands every motor acknowledged, so a release returns only
+        once the motors surely have it."""
         self._tick_sent = threading.Condition()
 
     def check_not_released(self) -> None:
@@ -267,10 +268,12 @@ class OpenArmFollower(_OpenArmBase):
         were left, without a jump.
 
         Holding again raises ``ValueError`` (from :meth:`still_position`) while an arm joint moves
-        faster than :data:`RELEASE_MAX_SPEED_DEG_S` or reads no valid position; the arm stays released.
+        faster than :data:`RELEASE_MAX_SPEED_DEG_S` or reads no valid position, and ``ConnectionError``
+        unless every motor answers that reading; the arm stays released.
 
         Raises:
-            RuntimeError: Not connected.
+            RuntimeError: Not connected, or the motors did not acknowledge the release in time
+                ("release unconfirmed"): actions stay refused, but the arm may still be stiff.
         """
         with self._motion_lock:
             if self._commanded is None:
@@ -279,10 +282,12 @@ class OpenArmFollower(_OpenArmBase):
         if released:
             with self._motion_lock:
                 self._released = True
-            # A tick that snapshotted the old stiffness may still be on its way: return once the motors have
-            # the released command. Actions stay refused either way.
-            if not self._await_ticks(2):
-                msg = f"The {self.side} arm's motion loop did not confirm the release: its state is unknown"
+            # Return once every motor has acknowledged a tick sent with zero stiffness. Actions stay refused either way.
+            if not self._await_release_ack():
+                msg = (
+                    f"The {self.side} arm's release is unconfirmed: its motors did not acknowledge a zero-stiffness "
+                    "command, so it may still be stiff"
+                )
                 raise RuntimeError(msg)
             return
         if not self._released:
@@ -316,9 +321,14 @@ class OpenArmFollower(_OpenArmBase):
         Raises:
             ValueError: A reading is not finite, or an arm joint moves faster than
                 :data:`RELEASE_MAX_SPEED_DEG_S` (the arm is still falling or being moved).
+            ConnectionError: A motor did not answer this reading (no cached state is used).
         """
         with self._transport_lock:
-            states = self._transport.read_states()
+            try:
+                states = self._transport.read_states(fresh=True)
+            except ConnectionError as error:
+                msg = f"The {self.side} arm did not report a fresh position from every motor: not held again ({error})"
+                raise ConnectionError(msg) from error
         positions = np.array([states[name].position for name in self.JOINT_ORDER], dtype=np.float64)
         speeds = np.abs(np.array([states[name].velocity for name in self.JOINT_ORDER[_ARM_JOINTS]], dtype=np.float64))
         if not (np.isfinite(positions).all() and np.isfinite(speeds).all()):
@@ -332,15 +342,15 @@ class OpenArmFollower(_OpenArmBase):
             raise ValueError(msg)
         return positions
 
-    def _await_ticks(self, count: int, timeout: float = 0.5) -> bool:
-        """Wait until the motion loop has sent ``count`` more commands.
+    def _await_release_ack(self, timeout: float = 0.5) -> bool:
+        """Wait until every motor has acknowledged one more tick sent with zero stiffness.
 
         Returns:
-            Whether it did within ``timeout``.
+            Whether they did within ``timeout``.
         """
         with self._tick_sent:
-            target = self._ticks + count
-            return self._tick_sent.wait_for(lambda: self._ticks >= target, timeout=timeout)
+            target = self._release_acks + 1
+            return self._tick_sent.wait_for(lambda: self._release_acks >= target, timeout=timeout)
 
     def connect(self) -> None:
         """Connect, validate all eight motors, and start the motion loop.
@@ -468,17 +478,20 @@ class OpenArmFollower(_OpenArmBase):
                 }
                 try:
                     with self._transport_lock:
-                        self._transport.send_positions(commands)
+                        acknowledged = self._transport.send_positions(commands)
                 except Exception as error:  # noqa: BLE001 - surfaced via send_action and get_observation
                     self._motion_error = error
+                    with self._tick_sent:
+                        self._tick_sent.notify_all()
                     return
                 with self._motion_lock:
                     # A hold or a release in between set its own target: this tick's is stale.
                     if (self._traj_start_time, self._released) == generation:
                         self._commanded = commanded
-                with self._tick_sent:
-                    self._ticks += 1
-                    self._tick_sent.notify_all()
+                if released and acknowledged is not False:  # transports without replies return None
+                    with self._tick_sent:
+                        self._release_acks += 1
+                        self._tick_sent.notify_all()
             elapsed = time.perf_counter() - tick_start
             self._stop_event.wait(max(0.0, self._control_period - elapsed))
 

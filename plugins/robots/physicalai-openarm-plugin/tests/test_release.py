@@ -139,6 +139,33 @@ def test_gripper_gain_is_its_own_setting() -> None:
     follower.disconnect()
 
 
+def test_release_is_unconfirmed_until_the_motors_acknowledge_it() -> None:
+    follower, transport = _follower()
+    transport.acknowledged = False  # sends go out, but replies are missing (bus recovering)
+
+    with pytest.raises(RuntimeError, match="unconfirmed"):
+        follower.set_released(released=True)
+
+    assert follower.released  # actions stay refused
+    with pytest.raises(RuntimeError, match="released"):
+        follower.send_action(np.zeros(8, dtype=np.float32))
+    transport.acknowledged = True
+    follower.set_released(released=True)  # confirmed once replies are back
+    follower.disconnect()
+
+
+def test_hold_needs_a_fresh_reply_from_every_motor() -> None:
+    follower, transport = _follower()
+    follower.set_released(released=True)
+    transport.stale = True
+
+    with pytest.raises(ConnectionError, match="fresh position"):
+        follower.set_released(released=False)
+
+    assert follower.released
+    for kp, _, _ in transport.commands.values():
+        assert kp == 0.0
+    follower.disconnect()
 
 
 def test_connecting_again_keeps_a_released_arm_released() -> None:
