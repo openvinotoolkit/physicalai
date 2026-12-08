@@ -60,7 +60,7 @@ WRIST_CAMERAS_ENV = "PHYSICALAI_OPENARM_WRIST_CAMERAS"
 
 
 def _urdf_suffix() -> str:
-    choice = os.environ.get(WRIST_CAMERAS_ENV, "none").strip().lower()
+    choice = (os.environ.get(WRIST_CAMERAS_ENV) or "none").strip().lower()
     if choice not in {"d405", "none"}:
         warnings.warn(
             f"{WRIST_CAMERAS_ENV}={choice!r} is neither 'd405' nor 'none'; drawing the stock arms", stacklevel=2
