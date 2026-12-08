@@ -32,6 +32,13 @@ if TYPE_CHECKING:
     from physicalai.robot.interface import RobotObservation
 
 OpenArmSide = Literal["left", "right"]
+
+RELEASE_RAMP_S = 0.5
+"""Seconds over which a released arm's stiffness comes back, from where it was left."""
+RELEASE_MAX_SPEED_DEG_S = 15.0
+"""An arm moving faster than this (any arm joint) is not held again: it would be caught mid-motion."""
+_ARM_JOINTS = slice(0, 7)
+"""The arm joints in ``JOINT_ORDER``; the last joint is the gripper."""
 OpenArmCANAdapter = Literal["socketcan", "damiao"]
 
 
@@ -152,6 +159,13 @@ class OpenArmFollower(_OpenArmBase):
     interpolated setpoints at ``control_hz``. This keeps the arm from
     jumping at full (motor-PD-limited) speed whenever a caller's targets are
     far apart, without ever blocking the caller.
+
+    :meth:`set_released` releases the arm for posing by hand ("manual
+    release"): every joint, the gripper included, keeps its damping
+    (``position_kd``) but loses its stiffness, so a released arm sinks under
+    gravity, damped, unless it is supported, and the gripper can be opened or
+    closed by hand (it lets go of what it holds). There is no gravity
+    compensation. This is not a torque-off: every motor stays enabled.
     """
 
     def __init__(
@@ -214,6 +228,108 @@ class OpenArmFollower(_OpenArmBase):
         self._traj_goal: np.ndarray | None = None
         self._traj_start_time = 0.0
         self._traj_goal_time = 0.0
+        self._released = False
+        self._stiff_since: float | None = None
+        """When the arm was last held again after a release; its stiffness ramps up from then."""
+        self._ticks = 0
+        """Commands the motion loop has sent, so a release returns only once the motors have it."""
+        self._tick_sent = threading.Condition()
+
+    def check_not_released(self) -> None:
+        """Raise ``RuntimeError`` while the arm is released for posing by hand."""
+        if self._released:
+            msg = f"The {self.side} arm is released for posing by hand; hold it again before sending actions"
+            raise RuntimeError(msg)
+
+    @property
+    def released(self) -> bool:
+        """Whether the arm, gripper included, is released for posing by hand."""
+        return self._released
+
+    def set_released(self, *, released: bool) -> None:
+        """Release the arm joints for posing by hand, or hold them again where they are now.
+
+        Releasing keeps the damping and drops the stiffness of every joint, the gripper's too, so the
+        gripper lets go and moves by hand; ``send_action`` raises until the arm is held again. Holding
+        again reads the measured position of every joint, the gripper's included, makes it the target,
+        and brings the stiffness back over :data:`RELEASE_RAMP_S`, so arm and gripper stay where they
+        were left, without a jump.
+
+        Holding again raises ``ValueError`` (from :meth:`still_position`) while an arm joint moves
+        faster than :data:`RELEASE_MAX_SPEED_DEG_S` or reads no valid position; the arm stays released.
+
+        Raises:
+            RuntimeError: Not connected.
+        """
+        with self._motion_lock:
+            if self._commanded is None:
+                msg = "OpenArmFollower must be connected before releasing it"
+                raise RuntimeError(msg)
+        if released:
+            with self._motion_lock:
+                self._released = True
+            # A tick that snapshotted the old stiffness may still be on its way: return once the motors have
+            # the released command. Actions stay refused either way.
+            if not self._await_ticks(2):
+                msg = f"The {self.side} arm's motion loop did not confirm the release: its state is unknown"
+                raise RuntimeError(msg)
+            return
+        if not self._released:
+            return  # held already: a second hold must not restart the stiffness ramp
+        self.hold_at(self.still_position())
+
+    def hold_at(self, positions: np.ndarray) -> None:
+        """Hold a released arm at ``positions`` (from :meth:`still_position`), ramping its stiffness up.
+
+        The gripper is held at its measured opening too. Separate from the reading so a pair can check
+        both arms before either stiffens.
+        """
+        if not self._released:
+            return
+        with self._motion_lock:
+            held = np.array(positions, dtype=np.float64)  # the gripper too: held where it was left
+            self._commanded = held
+            self._traj_start = held.copy()
+            self._traj_goal = held.copy()
+            self._traj_start_time = time.monotonic()
+            self._traj_goal_time = 0.0
+            self._stiff_since = time.monotonic()
+            self._released = False
+
+    def still_position(self) -> np.ndarray:
+        """Read the arm's position now, for holding it there.
+
+        Returns:
+            The measured joint positions in ``JOINT_ORDER``, degrees.
+
+        Raises:
+            ValueError: A reading is not finite, or an arm joint moves faster than
+                :data:`RELEASE_MAX_SPEED_DEG_S` (the arm is still falling or being moved).
+        """
+        with self._transport_lock:
+            states = self._transport.read_states()
+        positions = np.array([states[name].position for name in self.JOINT_ORDER], dtype=np.float64)
+        speeds = np.abs(np.array([states[name].velocity for name in self.JOINT_ORDER[_ARM_JOINTS]], dtype=np.float64))
+        if not (np.isfinite(positions).all() and np.isfinite(speeds).all()):
+            msg = f"The {self.side} arm reports no valid position: not held again"
+            raise ValueError(msg)
+        if float(np.max(speeds)) > RELEASE_MAX_SPEED_DEG_S:
+            msg = (
+                f"The {self.side} arm still moves ({float(np.max(speeds)):.0f} deg/s): "
+                "hold it still, then hold it again"
+            )
+            raise ValueError(msg)
+        return positions
+
+    def _await_ticks(self, count: int, timeout: float = 0.5) -> bool:
+        """Wait until the motion loop has sent ``count`` more commands.
+
+        Returns:
+            Whether it did within ``timeout``.
+        """
+        with self._tick_sent:
+            target = self._ticks + count
+            return self._tick_sent.wait_for(lambda: self._ticks >= target, timeout=timeout)
 
     def connect(self) -> None:
         """Connect, validate all eight motors, and start the motion loop."""
@@ -228,6 +344,8 @@ class OpenArmFollower(_OpenArmBase):
             self._traj_start_time = time.monotonic()
             self._traj_goal_time = 0.0
             self._motion_error = None
+            self._released = False
+            self._stiff_since = None
         if self._motion_thread is None or not self._motion_thread.is_alive():
             self._stop_event.clear()
             self._motion_thread = threading.Thread(target=self._motion_loop, daemon=True)
@@ -263,6 +381,7 @@ class OpenArmFollower(_OpenArmBase):
             raise ValueError(msg)
         if self._motion_error is not None:
             raise self._motion_error
+        self.check_not_released()
         with self._motion_lock:
             reference = self._commanded
         if reference is None:
@@ -293,11 +412,18 @@ class OpenArmFollower(_OpenArmBase):
             with self._motion_lock:
                 start, goal = self._traj_start, self._traj_goal
                 start_time, goal_time = self._traj_start_time, self._traj_goal_time
+                released, stiff_since = self._released, self._stiff_since
+                generation = (start_time, released)
             if goal is not None:
                 fraction = 1.0 if goal_time <= 0 else min(1.0, (time.monotonic() - start_time) / goal_time)
                 commanded = start + fraction * (goal - start)
+                stiffness = 0.0 if released else self._stiffness(stiff_since)
                 commands = {
-                    name: (self.position_kp[index], self.position_kd[index], float(commanded[index]))
+                    name: (
+                        self.position_kp[index] * stiffness,
+                        self.position_kd[index],
+                        float(commanded[index]),
+                    )
                     for index, name in enumerate(self.JOINT_ORDER)
                 }
                 try:
@@ -307,9 +433,25 @@ class OpenArmFollower(_OpenArmBase):
                     self._motion_error = error
                     return
                 with self._motion_lock:
-                    self._commanded = commanded
+                    # A hold or a release in between set its own target: this tick's is stale.
+                    if (self._traj_start_time, self._released) == generation:
+                        self._commanded = commanded
+                with self._tick_sent:
+                    self._ticks += 1
+                    self._tick_sent.notify_all()
             elapsed = time.perf_counter() - tick_start
             self._stop_event.wait(max(0.0, self._control_period - elapsed))
+
+    @staticmethod
+    def _stiffness(stiff_since: float | None) -> float:
+        """The share of the arm joints' stiffness to use: ramping up after a release, else all of it.
+
+        Returns:
+            A factor from 0 to 1 for the arm joints' ``position_kp``.
+        """
+        if stiff_since is None:
+            return 1.0
+        return min(1.0, (time.monotonic() - stiff_since) / RELEASE_RAMP_S)
 
 
 @export_config(class_path="physicalai_openarm_plugin.OpenArmLeader")

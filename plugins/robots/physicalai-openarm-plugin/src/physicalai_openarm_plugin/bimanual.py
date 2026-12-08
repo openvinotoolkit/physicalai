@@ -116,11 +116,35 @@ class BimanualOpenArmFollower(_BimanualOpenArm[OpenArmFollower]):
         """Initialize the paired follower drivers."""
         super().__init__(left, right)
 
+    @property
+    def released(self) -> tuple[str, ...]:
+        """The sides whose arm joints are released for posing by hand."""
+        return tuple(side for side, arm in (("left", self.left), ("right", self.right)) if arm.released)
+
+    def set_released(self, *, released: bool, side: Literal["left", "right"] | None = None) -> None:
+        """Release one arm (or both, ``side=None``) for posing by hand, or hold it again where it is.
+
+        See :meth:`OpenArmFollower.set_released`: every joint, the gripper included, keeps its damping
+        but loses its stiffness, and nothing compensates gravity. ``send_action`` raises while either arm is
+        released.
+        """
+        arms = {"left": (self.left,), "right": (self.right,), None: (self.left, self.right)}[side]
+        if not released:
+            # Both read and checked first, then both held at what was read: never one stiff and one refused.
+            readings = [(arm, arm.still_position()) for arm in arms if arm.released]
+            for arm, positions in readings:
+                arm.hold_at(positions)
+            return
+        for arm in arms:
+            arm.set_released(released=True)
+
     def send_action(self, action: np.ndarray, *, goal_time: float = 0.1) -> None:
         """Split a 16-element target vector and send it to both followers."""
         if action.shape != (self.NUM_JOINTS,):
             msg = f"Expected action shape ({self.NUM_JOINTS},), got {action.shape}"
             raise ValueError(msg)
+        self.left.check_not_released()  # before either arm moves: never one arm of a pair
+        self.right.check_not_released()
         self.left.send_action(action[:NUM_OPENARM_JOINTS], goal_time=goal_time)
         self.right.send_action(action[NUM_OPENARM_JOINTS:], goal_time=goal_time)
 
