@@ -14,12 +14,14 @@ Public API::
     from physicalai.runtime import ActionInterpolator, LinearInterpolator
     from physicalai.runtime import TickEvent, InferenceEvent, LifecycleEvent, MetricsEvent
     from physicalai.runtime import ConsoleCallback, JsonlCallback, AsyncCallback, RerunCallback
+    from physicalai.runtime import ActionSafetyCallback, LowPassFilterCallback
 """
 
 from __future__ import annotations
 
 from physicalai.runtime.action_sources import ActionSource, PolicySource, TeleopSource
 from physicalai.runtime.callbacks import (
+    ActionSafetyCallback,
     AsyncCallback,
     ConsoleCallback,
     JsonlCallback,
@@ -45,6 +47,7 @@ from physicalai.runtime.smoothers import ChunkSmoother, LerpSmoother, ReplaceSmo
 __all__ = [
     "ActionInterpolator",
     "ActionQueue",
+    "ActionSafetyCallback",
     "ActionSource",
     "AsyncCallback",
     "AsyncExecution",
