@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import numpy as np
 import pytest
 
@@ -19,7 +21,7 @@ def _start_event() -> LifecycleEvent:
 class TestFiniteCheck:
     @pytest.mark.parametrize("bad", [np.nan, np.inf, -np.inf])
     @pytest.mark.parametrize("mode", ["raise", "clip"])
-    def test_non_finite_action_always_raises(self, bad: float, mode: str) -> None:
+    def test_non_finite_action_always_raises(self, bad: float, mode: Literal["raise", "clip"]) -> None:
         cb = ActionSafetyCallback(joint_min=-1.0, joint_max=1.0, on_violation=mode)
 
         with pytest.raises(ValueError, match=r"step 3: non-finite value\(s\) at index \[1\]"):
