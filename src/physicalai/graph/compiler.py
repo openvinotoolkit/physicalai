@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from graphlib import CycleError, TopologicalSorter
 from heapq import heapify, heappop, heappush
 from inspect import signature
 from math import isfinite
@@ -16,7 +17,7 @@ from physicalai.graph.types import OnCaller, OnThread
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from physicalai.graph.types import Edge, Node
+    from physicalai.graph.types import Edge, Group, Node
 
 NANOSECONDS_PER_SECOND = 1_000_000_000
 
@@ -35,17 +36,43 @@ class NodePlan:
     incoming: tuple[Edge, ...]
     outgoing: tuple[Edge, ...]
 
+    @property
+    def nodes(self) -> tuple[NodePlan, ...]:
+        """The one node in this scheduling unit.
+
+        Returns:
+            A tuple containing this plan.
+        """
+        return (self,)
+
+
+@dataclass(frozen=True)
+class GroupPlan:
+    """One scheduled tick and the ordered nodes that run within it."""
+
+    nodes: tuple[NodePlan, ...]
+    period_ns: int
+    external_inputs: tuple[Edge, ...]
+
 
 @dataclass(frozen=True)
 class ThreadPlan:
     """The schedule for one thread in the compiled graph.
 
-    ``name`` is ``None`` for the calling thread or the name of a dedicated
-    thread. ``nodes`` lists producers before their consumers on this thread.
+    ``name`` is ``None`` for the calling thread or the name of a dedicated thread.
     """
 
     name: str | None
-    nodes: tuple[NodePlan, ...]
+    schedule: tuple[NodePlan | GroupPlan, ...]
+
+    @property
+    def nodes(self) -> tuple[NodePlan, ...]:
+        """The nodes in setup order.
+
+        Returns:
+            The individual nodes, including members of each group.
+        """
+        return tuple(node for entry in self.schedule for node in entry.nodes)
 
 
 @dataclass(frozen=True)
@@ -67,6 +94,7 @@ def compile_graph(
     rates_hz: Mapping[str, float],
     *,
     placement: Sequence[OnThread | OnCaller] | None = None,
+    membership: Mapping[str, Group] | None = None,
 ) -> ExecutionPlan:
     """Compile nodes and edges already validated by the graph builder.
 
@@ -128,11 +156,43 @@ def compile_graph(
         msg = f"Graph contains a cycle; blocked nodes: {', '.join(blocked)}"
         raise ValueError(msg)
 
-    return _partition_threads(ordered, edges, placement)
+    schedule: Sequence[NodePlan | GroupPlan] = _group_schedule(ordered, membership) if membership else ordered
+    return _partition_threads(schedule, edges, placement)
+
+
+def _group_schedule(ordered: list[NodePlan], membership: Mapping[str, Group]) -> list[NodePlan | GroupPlan]:
+    """Collapse each group into one scheduling unit and order the units.
+
+    Returns:
+        Scheduling units with producers before consumers.
+
+    Raises:
+        ValueError: An edge path leaves and then reenters a group.
+    """
+    units: dict[str, str | Group] = {plan.node.name: membership.get(plan.node.name, plan.node.name) for plan in ordered}
+    members: dict[str | Group, list[NodePlan]] = {}
+    for plan in ordered:
+        members.setdefault(units[plan.node.name], []).append(plan)
+
+    schedule: dict[str | Group, NodePlan | GroupPlan] = {}
+    dependencies: TopologicalSorter[str | Group] = TopologicalSorter()
+    for unit, plans in members.items():
+        external_inputs = tuple(
+            edge for plan in plans for edge in plan.incoming if units[edge.source.node.name] != unit
+        )
+        dependencies.add(unit, *(units[edge.source.node.name] for edge in external_inputs))
+        schedule[unit] = (
+            plans[0] if isinstance(unit, str) else GroupPlan(tuple(plans), plans[0].period_ns, external_inputs)
+        )
+    try:
+        return [schedule[unit] for unit in dependencies.static_order()]
+    except CycleError as exc:
+        msg = "Graph contains a cycle between scheduling units"
+        raise ValueError(msg) from exc
 
 
 def _partition_threads(
-    ordered: list[NodePlan],
+    schedule: Sequence[NodePlan | GroupPlan],
     edges: tuple[Edge, ...],
     placement: Sequence[OnThread | OnCaller] | None,
 ) -> ExecutionPlan:
@@ -147,13 +207,13 @@ def _partition_threads(
     """
     if placement is None:
         return ExecutionPlan(
-            threads=(ThreadPlan(name=None, nodes=tuple(ordered)),),
+            threads=(ThreadPlan(name=None, schedule=tuple(schedule)),),
             cross_thread_edges=(),
         )
 
-    node_names = {plan.node.name for plan in ordered}
+    node_names = {plan.node.name for entry in schedule for plan in entry.nodes}
     assignments: dict[str, str | None] = {}
-    groups: dict[str | None, list[NodePlan]] = {}
+    groups: dict[str | None, list[NodePlan | GroupPlan]] = {}
 
     for declaration in placement:
         name = _thread_name(declaration)
@@ -178,12 +238,19 @@ def _partition_threads(
         msg = f"Nodes missing from placement: {sorted(missing)}"
         raise ValueError(msg)
 
-    # Fill groups from the topological order, not the declaration's nodes tuple.
-    for plan in ordered:
-        groups[assignments[plan.node.name]].append(plan)
+    for entry in schedule:
+        if isinstance(entry, GroupPlan):
+            threads = {assignments[plan.node.name] for plan in entry.nodes}
+            if len(threads) != 1:
+                msg = "Nodes in a group must be assigned to the same thread"
+                raise ValueError(msg)
+            name = threads.pop()
+        else:
+            name = assignments[entry.node.name]
+        groups[name].append(entry)
 
     return ExecutionPlan(
-        threads=tuple(ThreadPlan(name=name, nodes=tuple(plans)) for name, plans in groups.items()),
+        threads=tuple(ThreadPlan(name=name, schedule=tuple(entries)) for name, entries in groups.items()),
         cross_thread_edges=tuple(
             edge for edge in edges if assignments[edge.source.node.name] != assignments[edge.destination.node.name]
         ),

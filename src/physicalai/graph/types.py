@@ -16,6 +16,14 @@ if TYPE_CHECKING:
 PortAddress = tuple[str, str]
 
 
+@dataclass(frozen=True, eq=False)
+class Group:
+    """A set of nodes that share a rate and run as one tick."""
+
+    name: str
+    rate_hz: float
+
+
 @dataclass(frozen=True)
 class OnThread:
     """Place registered nodes on one named, dedicated thread.
