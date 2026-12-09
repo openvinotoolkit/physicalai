@@ -14,14 +14,13 @@ hardware: {}
 
 Fields:
 
-| Field                 | Type           | Description                               |
-| --------------------- | -------------- | ----------------------------------------- |
-| `format`              | string         | Manifest format, usually `policy_package` |
-| `version`             | string         | Manifest schema version                   |
-| `observation_history` | object or null | Optional observation collection settings  |
-| `policy`              | object         | Policy identity and source metadata       |
-| `model`               | object         | Artifacts and inference pipeline          |
-| `hardware`            | object         | Expected robot and camera metadata        |
+| Field      | Type   | Description                               |
+| ---------- | ------ | ----------------------------------------- |
+| `format`   | string | Manifest format, usually `policy_package` |
+| `version`  | string | Manifest schema version                   |
+| `policy`   | object | Policy identity and source metadata       |
+| `model`    | object | Artifacts and inference pipeline          |
+| `hardware` | object | Expected robot and camera metadata        |
 
 ## Policy
 
@@ -43,6 +42,9 @@ model:
   runner:
     type: action_chunking
     chunk_size: 50
+  observation_history:
+    n_obs_steps: 3
+    stride: 2
   preprocessors:
     - type: normalize
       artifact: stats.safetensors
@@ -57,29 +59,29 @@ model:
 
 Fields:
 
-| Field            | Type                  | Description                                                           |
-| ---------------- | --------------------- | --------------------------------------------------------------------- |
-| `n_obs_steps`    | integer               | Expected observation count (metadata only; does not activate history) |
-| `artifacts`      | mapping               | Logical artifact name to file path                                    |
-| `runner`         | `ComponentSpec`       | Inference runner                                                      |
-| `preprocessors`  | list[`ComponentSpec`] | Preprocessing pipeline                                                |
-| `postprocessors` | list[`ComponentSpec`] | Postprocessing pipeline                                               |
-| `callbacks`      | list[`ComponentSpec`] | Inference lifecycle callbacks                                         |
+| Field                 | Type                  | Description                                                           |
+| --------------------- | --------------------- | --------------------------------------------------------------------- |
+| `n_obs_steps`         | integer               | Expected observation count (metadata only; does not activate history) |
+| `artifacts`           | mapping               | Logical artifact name to file path                                    |
+| `runner`              | `ComponentSpec`       | Inference runner                                                      |
+| `observation_history` | object or null        | Optional image/state collection settings                              |
+| `preprocessors`       | list[`ComponentSpec`] | Preprocessing pipeline                                                |
+| `postprocessors`      | list[`ComponentSpec`] | Postprocessing pipeline                                               |
+| `callbacks`           | list[`ComponentSpec`] | Inference lifecycle callbacks                                         |
 
 ## Observation History
 
 ```yaml
 version: "1.1"
-observation_history:
-  n_obs_steps: 3
-  stride: 2
 model:
+  observation_history:
+    n_obs_steps: 3
+    stride: 2
   preprocessors:
     - type: stack_observation_history
 ```
 
-For manifest version 1.1+, pass `observation_history=model.manifest.observation_history` explicitly to `PolicySource`; omission disables collection.
-Declare the history formatter before policy preprocessing; callbacks must accept frame tuples, and remote inference does not support them.
+For manifest version 1.1+, `InferenceModel.observation_history` exposes these settings and `PolicySource` uses them automatically. Declare the history formatter before policy preprocessing; callbacks must accept frame tuples, and remote inference does not support them.
 
 ## Hardware
 
