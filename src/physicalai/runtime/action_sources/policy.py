@@ -198,6 +198,9 @@ class PolicySource(ActionSource):
             if self._history is not None:
                 names = tuple(sorted((robot_state.images or {}).keys() | camera_frames.keys()))
                 model_input = self._history.window(model_input, record=True, camera_names=names, stack=False)
+            observe = getattr(type(self._model), "observe", None)
+            if observe is not None:
+                model_input = observe(self._model, model_input)
 
             if not self._warmed_up:
                 self.warmup(model_input)

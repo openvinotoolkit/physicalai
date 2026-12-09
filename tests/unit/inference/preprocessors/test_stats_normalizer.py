@@ -186,6 +186,41 @@ class TestStatsNormalizerQuantiles:
         np.testing.assert_allclose(result["state"], [[-0.5, 4.0, -1.5]])
 
 
+# Channel 1 is constant (bounds equal).
+_DEGENERATE_STATS = {
+    "state": {"q01": [0.0, 1.0, 0.0], "q99": [2.0, 1.0, 2.0], "min": [0.0, 1.0, 0.0], "max": [2.0, 1.0, 2.0]},
+}
+
+
+class TestStatsNormalizerDegenerateAndClip:
+
+    @pytest.mark.parametrize("mode", ["min_max", "quantiles"])
+    def test_eps_default_maps_constant_channel_to_minus_one(self, mode: str) -> None:
+        normalizer = StatsNormalizer(mode=mode, stats=_DEGENERATE_STATS)
+        result = normalizer({"state": np.array([[1.0, 1.0, 1.0]], dtype=np.float32)})
+        np.testing.assert_allclose(result["state"], [[0.0, -1.0, 0.0]], atol=1e-6)
+
+    @pytest.mark.parametrize("mode", ["min_max", "quantiles"])
+    def test_zero_maps_constant_channel_to_zero(self, mode: str) -> None:
+        normalizer = StatsNormalizer(mode=mode, stats=_DEGENERATE_STATS, degenerate="zero")
+        result = normalizer({"state": np.array([[1.0, 5.0, 1.0]], dtype=np.float32)})
+        np.testing.assert_allclose(result["state"], [[0.0, 0.0, 0.0]], atol=1e-6)
+
+    @pytest.mark.parametrize("mode", ["min_max", "quantiles"])
+    def test_clip_bounds_output(self, mode: str) -> None:
+        normalizer = StatsNormalizer(mode=mode, stats=_DEGENERATE_STATS, degenerate="zero", clip=True)
+        result = normalizer({"state": np.array([[3.0, 1.0, -1.0]], dtype=np.float32)})
+        np.testing.assert_allclose(result["state"], [[1.0, 0.0, -1.0]], atol=1e-6)
+
+    def test_invalid_degenerate_raises(self) -> None:
+        with pytest.raises(ValueError, match="degenerate"):
+            StatsNormalizer(mode="quantiles", stats=_DEGENERATE_STATS, degenerate="nan")
+
+    def test_clip_with_unbounded_mode_raises(self) -> None:
+        with pytest.raises(ValueError, match="clip"):
+            StatsNormalizer(mode="mean_std", stats=_DEGENERATE_STATS, clip=True)
+
+
 class TestStatsNormalizerIdentity:
     def test_identity_mode_passthrough(self, stats_dir: Path) -> None:
         normalizer = StatsNormalizer(stats_path=str(stats_dir / "stats.safetensors"), mode="identity")

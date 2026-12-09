@@ -13,6 +13,8 @@ import stat
 import subprocess  # noqa: S404  # nosec B404  # ruff: ignore[noqa-comments] - uv uses fixed argv with shell disabled.
 import sys
 import tempfile
+import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -32,7 +34,10 @@ else:
     _msvcrt = None
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Mapping
+    from collections.abc import Callable, Generator, Iterable
+
+    # nosemgrep: python.lang.compatibility.python37.python37-compatibility-importlib2 - Runtime requires Python 3.11+.
+    from importlib.resources.abc import Traversable
     from typing import Any
 
 _MARKER = ".physicalai-isolate.json"
@@ -98,6 +103,30 @@ class PreparedEnvironment:
         """Prepared Python interpreter path."""
         return _python_path(self.venv)
 
+    @property
+    def owner(self) -> str | None:
+        """Owning application or framework recorded as ``env.owner``, if any."""
+        return self.labels.get("env.owner")
+
+    @property
+    def name(self) -> str | None:
+        """Environment name recorded as ``env.name``, if any."""
+        return self.labels.get("env.name")
+
+    @property
+    def accelerator(self) -> str | None:
+        """Canonical accelerator profile recorded as ``env.accelerator``, if any."""
+        return self.labels.get("env.accelerator")
+
+    @property
+    def distribution(self) -> str | None:
+        """Plugin distribution name recorded as ``env.distribution``, if any."""
+        return self.labels.get("env.distribution")
+
+    def size_bytes(self) -> int:
+        """Return total on-disk size in bytes of regular files inside this cached environment."""
+        return sum(entry.stat().st_size for entry in self.path.rglob("*") if not entry.is_symlink() and entry.is_file())
+
 
 class Provider(Protocol):
     """Interface for preparing an environment from a project declaration."""
@@ -130,7 +159,8 @@ class UvProvider:
     Attributes:
         cache_dir: Optional directory storing prepared environments. Defaults to
             ``PHYSICALAI_ISOLATE_CACHE`` or ``$XDG_CACHE_HOME/physicalai/isolate``.
-        uv: Optional explicit path or command name for the ``uv`` executable.
+        uv: Optional explicit path or command name for the ``uv`` executable. Defaults to the
+            executable of the ``uv`` Python package when it is installed, then ``uv`` on ``PATH``.
     """
 
     cache_dir: Path | None = None
@@ -163,6 +193,7 @@ class UvProvider:
             ValueError: If the cache path or a label is invalid.
         """
         new_labels = None if labels is None else _validate_labels(labels)
+        _, environment = environment.resolve()
         # The configured cache root may be a symbolic link; entries inside it may not.
         cache_root = _cache_root(self.cache_dir)
         if cache_root.exists() and not cache_root.is_dir():
@@ -193,24 +224,95 @@ class UvProvider:
             )
 
     def _uv_executable(self) -> str:
-        executable = shutil.which(os.fspath(self.uv) if self.uv is not None else "uv")
+        executable = shutil.which(os.fspath(self.uv) if self.uv is not None else _packaged_uv() or "uv")
         if executable is None:
             msg = "Preparing isolated environments requires the 'uv' executable on PATH."
             raise RuntimeError(msg)
         return executable
 
 
+def _packaged_uv() -> str | None:
+    """Return the executable of the ``uv`` Python package, which works without an activated venv.
+
+    Returns:
+        The executable path, or ``None`` when the package is not installed.
+    """
+    try:
+        from uv import find_uv_bin  # noqa: PLC0415  # ruff: ignore[noqa-comments] - optional package.
+    except ImportError:
+        return None
+    try:
+        return find_uv_bin()
+    except FileNotFoundError:
+        return None
+
+
+def locked_version(project: Path | Traversable, package: str) -> str:
+    """Return the version of *package* pinned in a uv project's ``uv.lock``.
+
+    Use it to check what a worker reports against what its environment was built from.
+
+    Args:
+        project: Project folder holding ``uv.lock``: a prepared environment's
+            :attr:`~PreparedEnvironment.project`, or a bundled project before preparation.
+        package: Distribution name; ``-``, ``_`` and ``.`` and case are not significant.
+
+    Returns:
+        The exact locked version.
+
+    Raises:
+        FileNotFoundError: If the project has no ``uv.lock``.
+        ValueError: If the lock is a symbolic link or invalid TOML, or does not pin exactly one
+            version of *package*.
+    """
+    lock = project / "uv.lock"
+    if isinstance(lock, Path) and lock.is_symlink():
+        msg = f"Project lock cannot be a symbolic link: {lock}."
+        raise ValueError(msg)
+    if not lock.is_file():
+        msg = f"Project has no uv.lock: {project}."
+        raise FileNotFoundError(msg)
+    try:
+        data = tomllib.loads(lock.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        msg = f"Project lock is not valid TOML: {lock}."
+        raise ValueError(msg) from exc
+    wanted = _distribution_name(package)
+    versions = {
+        entry["version"]
+        for entry in data.get("package", [])
+        if isinstance(entry, dict)
+        and isinstance(entry.get("name"), str)
+        and _distribution_name(entry["name"]) == wanted
+        and isinstance(entry.get("version"), str)
+    }
+    if len(versions) != 1:
+        msg = f"Expected one locked version of {package!r} in {lock}, found {sorted(versions)}."
+        raise ValueError(msg)
+    return versions.pop()
+
+
+def _distribution_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
 def prepare(
     environment: Environment,
     *,
+    accelerator: str = "auto",
     provider: Provider | None = None,
     offline: bool = False,
     labels: Mapping[str, str] | None = None,
 ) -> PreparedEnvironment:
     """Prepare or reuse the locked interpreter environment.
 
+    For a multi-profile :class:`Environment`, *accelerator* selects one profile before
+    calling *provider*. When *environment* declares metadata (``name``, ``owner``, or
+    ``distribution``), standard ``env.*`` labels are recorded alongside any caller *labels*.
+
     Args:
-        environment: Project source and sync profile to prepare.
+        environment: Project source and sync profile(s) to prepare.
+        accelerator: Accelerator profile to select for multi-profile environments.
         provider: Environment provider. Defaults to :class:`UvProvider`.
         offline: Prevent network access while materializing and synchronizing.
         labels: Metadata to record with the environment, such as the application that prepared it,
@@ -220,11 +322,37 @@ def prepare(
     Returns:
         The prepared environment.
     """
+    selected, concrete = environment.resolve(accelerator)
+    merged_labels = _merged_environment_labels(environment, concrete, selected, labels)
     selected_provider = UvProvider() if provider is None else provider
-    if labels is None:
+    if merged_labels is None:
         # Providers written before labels existed accept only environment and offline.
-        return selected_provider.prepare(environment, offline=offline)
-    return selected_provider.prepare(environment, offline=offline, labels=labels)
+        return selected_provider.prepare(concrete, offline=offline)
+    return selected_provider.prepare(concrete, offline=offline, labels=merged_labels)
+
+
+def _merged_environment_labels(
+    declared: Environment,
+    concrete: Environment,
+    selected: str | None,
+    caller_labels: Mapping[str, str] | None,
+) -> dict[str, str] | None:
+    auto: dict[str, str] = {}
+    if declared.name is not None or declared.owner is not None or declared.distribution is not None:
+        auto["env.key"] = concrete.key()
+        auto["env.name"] = declared.name or "default"
+        auto["env.accelerator"] = selected or "default"
+        if declared.owner is not None:
+            auto["env.owner"] = declared.owner
+        if declared.distribution is not None:
+            auto["env.distribution"] = declared.distribution
+    if not auto and caller_labels is None:
+        return None
+    if not auto:
+        return _validate_labels(caller_labels) if caller_labels is not None else None
+    if caller_labels is not None:
+        auto.update(_validate_labels(caller_labels))
+    return auto
 
 
 def list_prepared(*, cache_dir: Path | None = None) -> list[PreparedEnvironment]:
@@ -325,9 +453,10 @@ def _build_environment(
     _validate_project(project)
     source_provenance = _verify_materialized_source(environment, project, key)
 
+    profile = _concrete_profile(environment)
     # Duck-typed sources only need identity(), materialize(), and provenance().
     verify_lock = getattr(environment.source, "verify_lock", False) is True
-    command = _sync_command(uv, project, environment.profile, offline=offline, verify_lock=verify_lock)
+    command = _sync_command(uv, project, profile, offline=offline, verify_lock=verify_lock)
     child_env = {name: value for name, value in os.environ.items() if name.upper() not in _UV_OVERRIDES}
     child_env["UV_PROJECT_ENVIRONMENT"] = str(root / "venv")
     subprocess.run(  # noqa: S603  # nosec B603  # ruff: ignore[noqa-comments] - fixed uv subcommand, no shell.
@@ -337,12 +466,19 @@ def _build_environment(
         check=True,
         shell=False,
     )
-    prepared = PreparedEnvironment(path=root, key=key, profile=environment.profile, labels=labels)
+    prepared = PreparedEnvironment(path=root, key=key, profile=profile, labels=labels)
     if not prepared.venv.is_dir() or not prepared.python.is_file():
         msg = f"uv did not create a Python environment at {prepared.venv}."
         raise RuntimeError(msg)
     _write_marker(root, environment, key, source_provenance, labels)
     return prepared
+
+
+def _concrete_profile(environment: Environment) -> SyncProfile:
+    if environment.profile is None:
+        msg = "A concrete single-profile Environment is required."
+        raise ValueError(msg)
+    return environment.profile
 
 
 def _verify_materialized_source(environment: Environment, project: Path, key: str) -> dict[str, Any]:
@@ -433,10 +569,11 @@ def _validate_project(project: Path) -> None:
 
 
 def _cached_environment(root: Path, environment: Environment, key: str) -> PreparedEnvironment | None:
+    profile = _concrete_profile(environment)
     marker = _complete_entry_marker(root, key)
-    if marker is None or marker.get("profile") != environment.profile.identity():
+    if marker is None or marker.get("profile") != profile.identity():
         return None
-    return PreparedEnvironment(path=root, key=key, profile=environment.profile, labels=_marker_labels(marker))
+    return PreparedEnvironment(path=root, key=key, profile=profile, labels=_marker_labels(marker))
 
 
 def _listed_environment(root: Path) -> PreparedEnvironment | None:
@@ -539,7 +676,7 @@ def _write_marker(
             "format_version": _MARKER_VERSION,
             "key": key,
             "labels": dict(labels),
-            "profile": environment.profile.identity(),
+            "profile": _concrete_profile(environment).identity(),
             "source": source_provenance,
         },
     )
@@ -643,4 +780,90 @@ def _python_path(venv: Path) -> Path:
     return venv / "bin" / "python"
 
 
-__all__ = ["PreparedEnvironment", "Provider", "UvProvider", "list_prepared", "prepare", "remove_prepared"]
+def environment_record(
+    env: Environment,
+    accelerator: str | None = None,
+    *,
+    include_source: bool = False,
+) -> dict[str, Any]:
+    """Return a JSON-serializable descriptor for embedding in exported packages or run records.
+
+    Args:
+        env: Environment declaration to record.
+        accelerator: Explicit accelerator profile when *env* declares multiple profiles.
+        include_source: When ``True``, also include ``"framework"`` (when :attr:`Environment.owner`
+            is set) and ``"source"`` (``env.source.provenance()``).
+
+    Returns:
+        Mapping containing ``"name"`` and SHA-256 ``"key"``, plus optional provenance fields.
+    """
+    record: dict[str, Any] = {"name": env.name or "default", "key": env.key(accelerator)}
+    if include_source:
+        if env.owner is not None:
+            record["framework"] = env.owner
+        record["source"] = env.source.provenance()
+    return record
+
+
+def require_environment(
+    record: Mapping[str, Any],
+    declared: Iterable[Environment],
+) -> Environment:
+    """Resolve a saved ``{"name", "key"}`` record against declared environments.
+
+    Checks every declared profile's :meth:`~physicalai.isolate.Environment.key`
+    before any ``uv`` preparation occurs and returns the matching concrete
+    single-profile :class:`~physicalai.isolate.Environment`.
+
+    Args:
+        record: Saved descriptor mapping containing ``"name"`` and ``"key"``.
+        declared: Candidate environments declared by the plugin.
+
+    Returns:
+        The matching concrete single-profile :class:`~physicalai.isolate.Environment`.
+
+    Raises:
+        TypeError: If *record* is not a mapping.
+        ValueError: If *record* is malformed or no declared profile matches ``(name, key)``.
+    """
+    if not isinstance(record, Mapping):
+        msg = "Environment record must be a mapping with 'name' and 'key'."
+        raise TypeError(msg)
+    wanted_name = record.get("name")
+    wanted_key = record.get("key")
+    if not isinstance(wanted_name, str) or not wanted_name or not isinstance(wanted_key, str) or not wanted_key:
+        msg = f"Environment record must contain non-empty string 'name' and 'key', got {dict(record)!r}."
+        raise ValueError(msg)
+
+    declared_names: list[str] = []
+    for env in declared:
+        env_name = env.name or "default"
+        declared_names.append(env_name)
+        if env_name != wanted_name:
+            continue
+        if env.profiles is None:
+            if env.key() == wanted_key:
+                return env
+        else:
+            for accel in env.accelerators:
+                if env.key(accel) == wanted_key:
+                    return env.for_accelerator(accel)
+
+    available = ", ".join(sorted(set(declared_names))) or "<none>"
+    msg = (
+        f"Exported environment {wanted_name!r} (key {wanted_key[:12]}...) does not match any "
+        f"declared environment profile (available: {available})."
+    )
+    raise ValueError(msg)
+
+
+__all__ = [
+    "PreparedEnvironment",
+    "Provider",
+    "UvProvider",
+    "environment_record",
+    "list_prepared",
+    "prepare",
+    "remove_prepared",
+    "require_environment",
+]
