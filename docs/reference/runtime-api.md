@@ -112,7 +112,6 @@ PolicySource(
     action_queue: ActionQueue | None = None,
     *,
     task: str | None = None,
-    observation_history: ObservationHistorySpec | None = None,
 )
 
 source.reset(*, reset_model: bool = True) -> None
