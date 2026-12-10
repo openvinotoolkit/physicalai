@@ -213,6 +213,22 @@ def test_observation_fails_once_the_motion_loop_stopped() -> None:
     follower.disconnect()
 
 
+@pytest.mark.parametrize("released", [False, True])
+def test_disconnected_follower_refuses_actions_as_before_connecting(*, released: bool) -> None:
+    follower, _ = _follower()
+    follower.send_action(np.full(8, 10.0, dtype=np.float32), goal_time=0.01)
+    if released:
+        follower.set_released(released=True)
+
+    follower.disconnect()
+
+    assert not follower.released
+    with pytest.raises(RuntimeError, match="must be connected before sending actions"):
+        follower.send_action(np.zeros(8, dtype=np.float32))
+    with pytest.raises(RuntimeError, match="must be connected before releasing"):
+        follower.set_released(released=True)
+
+
 def test_bimanual_refuses_a_partly_invalid_action_before_either_arm_moves() -> None:
     left, left_transport = _follower("left")
     right, _ = _follower("right")

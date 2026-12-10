@@ -386,11 +386,24 @@ class OpenArmFollower(_OpenArmBase):
             raise
 
     def disconnect(self) -> None:
-        """Stop the motion loop and release the CAN transport, disabling torque by default."""
+        """Stop the motion loop and release the CAN transport, disabling torque by default.
+
+        The motion state goes with it: until the next :meth:`connect`, actions and releases are
+        refused as before the first one.
+        """
         self._stop_event.set()
         if self._motion_thread is not None:
             self._motion_thread.join(timeout=1.0)
             self._motion_thread = None
+        with self._motion_lock:
+            self._commanded = None
+            self._traj_start = None
+            self._traj_goal = None
+            self._traj_start_time = 0.0
+            self._traj_goal_time = 0.0
+            self._motion_error = None
+            self._released = False
+            self._stiff_since = None
         self._transport.disconnect(disable_torque=self.disable_torque_on_disconnect)
 
     def get_observation(self) -> RobotObservation:
