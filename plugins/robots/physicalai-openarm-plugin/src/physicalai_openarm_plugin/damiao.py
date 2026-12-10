@@ -32,6 +32,8 @@ if TYPE_CHECKING:
 # How long a SocketCAN arm may go silent before it counts as disconnected. Covers a
 # bus-off plus the kernel's automatic restart (`ip link set canX type can ... restart-ms 100`).
 BUS_RECOVERY_GRACE = 0.5
+# Cap on the queued frames discarded before one batch (the drain never waits), so a flooded bus cannot hold it.
+_MAX_DRAIN_FRAMES = 1024
 
 
 @dataclass(frozen=True)
@@ -97,7 +99,6 @@ class DamiaoSocketCAN:
             )
         else:
             self._bus = can.Bus(interface="socketcan", channel=self.port, bitrate=self.bitrate)
-        self._drain()
         self.enable_torque()
         self._states = self.read_states(require_all=True)
 
@@ -184,9 +185,13 @@ class DamiaoSocketCAN:
         return self._healthy_at is not None and time.monotonic() - self._healthy_at < BUS_RECOVERY_GRACE
 
     def _send_tolerating_bus_off(self, messages: Iterable[can.Message]) -> bool:
-        """Send all messages; return False instead of raising while a bus-off is still recoverable."""
+        """Send all messages; return False instead of raising while a bus-off is still recoverable.
+
+        Replies already queued are discarded first (see :meth:`_drain`).
+        """
         bus = self._require_bus()
         try:
+            self._drain()
             for message in messages:
                 bus.send(message)
         except can.CanError:
@@ -198,6 +203,7 @@ class DamiaoSocketCAN:
     def _send_simple_command(self, command: int) -> dict[str, MotorState]:
         """Send ``command`` to every motor; cache and return the replies."""
         bus = self._require_bus()
+        self._drain()
         for send_id, _, _ in self.motors.values():
             bus.send(self._message(send_id, bytes([0xFF] * 7 + [command])))
         states = self._receive_states()
@@ -221,9 +227,15 @@ class DamiaoSocketCAN:
         return received
 
     def _drain(self) -> None:
+        """Discard the replies already queued, without waiting: the receive boundary of the next batch.
+
+        They answer an earlier batch (late, after its timeout, or left by a partial send), so they must
+        not count as replies to the next one: confirm a release, or pass for a fresh reading.
+        """
         bus = self._require_bus()
-        while bus.recv(timeout=0.0) is not None:
-            pass
+        for _ in range(_MAX_DRAIN_FRAMES):
+            if bus.recv(timeout=0.0) is None:
+                return
 
     def _require_bus(self) -> can.BusABC:
         if self._bus is None:

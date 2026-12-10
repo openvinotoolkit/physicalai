@@ -156,3 +156,29 @@ def test_leader_closes_the_bus_when_a_motor_does_not_ack_torque_disable(monkeypa
     assert bus.disables == 2  # once for hand guidance, once more on the way out
     assert bus.shut_down
     assert not leader.is_connected()
+
+
+def _late_reply() -> can.Message:
+    return can.Message(arbitration_id=17, data=bytes((1, 0x80, 0, 0x80, 0x08, 0, 30, 31)))
+
+
+def test_a_reply_queued_before_a_batch_does_not_answer_it() -> None:
+    transport = DamiaoSocketCAN("can0", {"joint_1": (1, 17, "dm8009")})
+    bus = _SilentBus()
+    transport._bus = bus  # noqa: SLF001
+    assert transport.send_positions({"joint_1": (0.0, 1.0, 0.0)}) is True
+    bus.answering = False
+
+    bus.pending.append(_late_reply())  # answers an earlier batch, after its timeout
+    assert transport.send_positions({"joint_1": (0.0, 1.0, 0.0)}) is False  # release not confirmed
+    bus.pending.append(_late_reply())
+    with pytest.raises(ConnectionError, match="joint_1"):
+        transport.read_states(fresh=True)  # not a fresh reading
+    bus.pending.append(_late_reply())
+    with pytest.raises(ConnectionError, match="torque disable"):
+        transport.disable_torque()
+
+    bus.answering = True
+    bus.pending.append(_late_reply())
+    assert transport.send_positions({"joint_1": (0.0, 1.0, 0.0)}) is True
+    assert not bus.pending  # one reply per batch: the stale one was dropped, not left for the next
