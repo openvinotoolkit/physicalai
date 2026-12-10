@@ -12,7 +12,9 @@ from physicalai.runtime import SyncExecution
 execution = SyncExecution()
 ```
 
-This mode is appropriate for simple deployments and debugging.
+This mode is appropriate for simple deployments and debugging. With the default `request_threshold=0.0`, synchronous
+execution consumes the full action chunk before running inference again. Set a higher threshold, such as
+`SyncExecution(request_threshold=0.5)`, to replan while actions remain in the queue.
 
 ## Thread Worker
 

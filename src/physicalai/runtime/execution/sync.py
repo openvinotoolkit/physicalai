@@ -25,15 +25,15 @@ class SyncExecution(Execution):
     def __init__(
         self,
         *,
-        request_threshold: float = 0.5,
+        request_threshold: float = 0.0,
     ) -> None:
         """Configure synchronous execution.
 
         Args:
-            request_threshold: Re-infer when queue drops below this fraction
-                of chunk_size. E.g. 0.5 means re-infer after consuming half
-                the chunk (discards the stale tail). Set to 0.0 to drain
-                the entire chunk before re-inferring.
+            request_threshold: Re-infer when the queue drops below this fraction
+                of the chunk size. The default (0.0) drains the entire chunk before
+                re-inferring. Set a higher value to replan earlier and replace the
+                remaining actions.
         """
         self._model: InferenceModel | None = None
         self._queue: ChunkedActionQueue | None = None
