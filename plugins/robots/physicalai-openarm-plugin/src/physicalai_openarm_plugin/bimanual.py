@@ -15,6 +15,7 @@ import numpy as np
 from openarm_ker.ker_stream import CMD_STREAM, KERStream
 
 from physicalai.config import export_config
+from physicalai.robot.device_ids import device_id_from_serial_port
 from physicalai_openarm_plugin.constants import NUM_BIMANUAL_OPENARM_JOINTS, NUM_OPENARM_JOINTS, OPENARM_JOINT_ORDER
 from physicalai_openarm_plugin.ker import KerTeleopProcessor
 from physicalai_openarm_plugin.openarm import OpenArmFollower, OpenArmObservation
@@ -197,7 +198,7 @@ class BimanualOpenArmLeader:
         """Stable identity of the exclusively owned KER device."""
         if self._transport == "usb":
             return ("openarm-ker:usb",)
-        return (f"openarm-ker:serial:{self._port}",)
+        return (device_id_from_serial_port(self._port),)
 
     def connect(self) -> None:
         """Open the KER device, start streaming, and wait for the first frame."""

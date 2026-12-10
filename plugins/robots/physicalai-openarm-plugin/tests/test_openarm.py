@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import can
 import numpy as np
@@ -211,3 +212,25 @@ def test_leader_closes_the_bus_when_disabling_torque_fails() -> None:
 
     assert calls == [True]
     assert not leader.is_connected()
+
+
+def test_serial_identities_resolve_dev_symlinks(monkeypatch: pytest.MonkeyPatch) -> None:
+    by_id = "/dev/serial/by-id/usb-HDSC_CDC_Device-if00"
+    real_resolve = Path.resolve
+
+    def resolve(self: Path, *, strict: bool = False) -> Path:
+        return Path("/dev/ttyACM0") if str(self) == by_id else real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+
+    def arm(port: str, can_adapter: str = "damiao") -> OpenArmFollower:
+        return OpenArmFollower(port, side="left", can_adapter=can_adapter, _transport=FakeTransport())
+
+    assert arm("/dev/ttyACM0").device_ids == arm(by_id).device_ids == ("serial:ttyACM0",)
+    assert arm("can0", "socketcan").device_ids == ("openarm:socketcan:can0",)
+
+    def ker(port: str) -> BimanualOpenArmLeader:
+        return BimanualOpenArmLeader(transport="serial", port=port, _stream=FakeKERStream(None))
+
+    assert ker("/dev/ttyACM0").device_ids == ker(by_id).device_ids == ("serial:ttyACM0",)
+    assert BimanualOpenArmLeader(_stream=FakeKERStream(None)).device_ids == ("openarm-ker:usb",)

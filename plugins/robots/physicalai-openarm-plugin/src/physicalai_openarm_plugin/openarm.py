@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, ClassVar, Literal
 import numpy as np
 
 from physicalai.config import export_config
+from physicalai.robot.device_ids import device_id_from_serial_port
 from physicalai_openarm_plugin.constants import (
     DEFAULT_GRIPPER_POSITION_KP,
     DEFAULT_POSITION_KD,
@@ -134,8 +135,14 @@ class _OpenArmBase:
 
     @property
     def device_ids(self) -> tuple[str, ...]:
-        """Stable identity of the exclusively owned CAN interface."""
-        return (f"openarm:{self._can_adapter}:{self.port}",)
+        """Stable identity of the exclusively owned CAN interface or Damiao USB serial device.
+
+        A serial device is named as every serial driver names it (any ``/dev`` symlink resolved),
+        so two paths to one adapter share one lock.
+        """
+        if self._can_adapter == "damiao":
+            return (device_id_from_serial_port(self.port),)
+        return (f"openarm:socketcan:{self.port}",)
 
     def is_connected(self) -> bool:
         """Return whether the CAN transport is connected."""
