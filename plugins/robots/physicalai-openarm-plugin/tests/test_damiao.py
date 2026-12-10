@@ -5,7 +5,9 @@ import math
 import can
 import pytest
 
+from physicalai_openarm_plugin.constants import CAN_CMD_DISABLE
 from physicalai_openarm_plugin.damiao import BUS_RECOVERY_GRACE, DamiaoSocketCAN
+from physicalai_openarm_plugin.openarm import OpenArmLeader
 
 
 def test_mit_position_round_trip_and_state_decode() -> None:
@@ -110,3 +112,47 @@ def test_reconnect_needs_fresh_replies(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ConnectionError, match="joint_1"):
         transport.connect()
     assert not transport.is_connected
+
+
+class _NoDisableAckBus(_SilentBus):
+    """Motor 1 answers everything but torque disable; records the disable commands and the shutdown."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.disables = 0
+        self.shut_down = False
+
+    def send(self, message: can.Message) -> None:
+        if bytes(message.data) == bytes([0xFF] * 7 + [CAN_CMD_DISABLE]):
+            self.disables += 1
+            return
+        super().send(message)
+
+    def shutdown(self) -> None:
+        self.shut_down = True
+
+
+def test_torque_disable_needs_every_reply_even_within_the_grace() -> None:
+    transport = DamiaoSocketCAN("can0", {"joint_1": (1, 17, "dm8009")})
+    bus = _SilentBus()
+    transport._bus = bus  # noqa: SLF001
+    transport.disable_torque()
+    transport.read_states()  # recently healthy
+    bus.answering = False
+
+    with pytest.raises(ConnectionError, match="torque disable: joint_1"):
+        transport.disable_torque()
+
+
+def test_leader_closes_the_bus_when_a_motor_does_not_ack_torque_disable(monkeypatch: pytest.MonkeyPatch) -> None:
+    bus = _NoDisableAckBus()
+    monkeypatch.setattr(can, "Bus", lambda **_: bus)
+    transport = DamiaoSocketCAN("can1", {"joint_1": (1, 17, "dm8009")})
+    leader = OpenArmLeader("can1", _transport=transport)
+
+    with pytest.raises(ConnectionError, match="torque disable"):
+        leader.connect()
+
+    assert bus.disables == 2  # once for hand guidance, once more on the way out
+    assert bus.shut_down
+    assert not leader.is_connected()

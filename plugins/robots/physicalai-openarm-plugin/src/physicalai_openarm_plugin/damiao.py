@@ -119,8 +119,14 @@ class DamiaoSocketCAN:
         self._send_simple_command(CAN_CMD_ENABLE)
 
     def disable_torque(self) -> None:
-        """Disable all configured motors and cache any immediate responses."""
-        self._send_simple_command(CAN_CMD_DISABLE)
+        """Disable all configured motors; raise ``ConnectionError`` unless every motor acknowledges it.
+
+        No recovery grace applies: a motor that did not answer may still hold torque.
+        """
+        missing = set(self.motors) - set(self._send_simple_command(CAN_CMD_DISABLE))
+        if missing:
+            msg = f"OpenArm motors did not acknowledge torque disable: {', '.join(sorted(missing))} on {self.port}"
+            raise ConnectionError(msg)
 
     def read_states(self, *, require_all: bool = True, fresh: bool = False) -> dict[str, MotorState]:
         """Refresh all motors in one batch and decode their responses.
@@ -189,11 +195,14 @@ class DamiaoSocketCAN:
             return False
         return True
 
-    def _send_simple_command(self, command: int) -> None:
+    def _send_simple_command(self, command: int) -> dict[str, MotorState]:
+        """Send ``command`` to every motor; cache and return the replies."""
         bus = self._require_bus()
         for send_id, _, _ in self.motors.values():
             bus.send(self._message(send_id, bytes([0xFF] * 7 + [command])))
-        self._states.update(self._receive_states())
+        states = self._receive_states()
+        self._states.update(states)
+        return states
 
     def _receive_states(self) -> dict[str, MotorState]:
         bus = self._require_bus()
