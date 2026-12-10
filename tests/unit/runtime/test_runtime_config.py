@@ -315,13 +315,13 @@ class TestCallbackConfig:
         assert wire["class_path"] == "physicalai.runtime.LowPassFilterCallback"
         assert wire["init_args"] == {"alpha": 0.3}
 
-    def test_action_safety_round_trip(self) -> None:
-        from physicalai.runtime import ActionSafetyCallback
+    def test_action_limits_round_trip(self) -> None:
+        from physicalai.runtime import ActionLimitsCallback
 
         wire = _assert_construction_round_trip(
-            ActionSafetyCallback(joint_min=[-1.0, -2.0], joint_max=[1.0, 2.0], max_step_delta=0.1, on_violation="clip")
+            ActionLimitsCallback(joint_min=[-1.0, -2.0], joint_max=[1.0, 2.0], max_step_delta=0.1, on_violation="clip")
         )
-        assert wire["class_path"] == "physicalai.runtime.ActionSafetyCallback"
+        assert wire["class_path"] == "physicalai.runtime.ActionLimitsCallback"
         assert wire["init_args"] == {
             "joint_min": [-1.0, -2.0],
             "joint_max": [1.0, 2.0],

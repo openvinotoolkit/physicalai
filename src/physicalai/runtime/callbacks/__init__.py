@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from physicalai.runtime.callbacks.action_safety import ActionSafetyCallback
+from physicalai.runtime.callbacks.action_limits import ActionLimitsCallback
 from physicalai.runtime.callbacks.async_callback import AsyncCallback
 from physicalai.runtime.callbacks.console import ConsoleCallback
 from physicalai.runtime.callbacks.jsonl import JsonlCallback
@@ -13,7 +13,7 @@ from physicalai.runtime.callbacks.low_pass import LowPassFilterCallback
 from physicalai.runtime.callbacks.rerun import RerunCallback
 
 __all__ = [
-    "ActionSafetyCallback",
+    "ActionLimitsCallback",
     "AsyncCallback",
     "ConsoleCallback",
     "JsonlCallback",

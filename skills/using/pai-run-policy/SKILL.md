@@ -42,7 +42,7 @@ license: Apache-2.0
    ```
 
 4. **Execution mode** — pick `SyncExecution`, `AsyncExecution(request_threshold=...)`, or `RTCExecution(fps=...)` + `RTCActionQueue` per the [execution modes guide](https://github.com/openvinotoolkit/physicalai/blob/main/docs/how-to/runtime/use-execution-modes.md). `AsyncExecution` does not take `fps`; the control-loop rate lives on `RobotRuntime`. Do not build ad-hoc timing around `InferenceModel.select_action` when `PolicySource` should own the queue.
-5. **Callbacks** — register via the [runtime callback API](https://github.com/openvinotoolkit/physicalai/blob/main/docs/how-to/runtime/add-runtime-callbacks.md) for telemetry/latency, not inside inference adapters.
+5. **Callbacks** — register via the [runtime callback API](https://github.com/openvinotoolkit/physicalai/blob/main/docs/how-to/runtime/add-runtime-callbacks.md) for telemetry/latency, not inside inference adapters. To bound outgoing actions, add `ActionLimitsCallback` (`joint_min`/`joint_max`/`max_step_delta`, `on_violation="raise"` or `"clip"`) and always list it **last** in `callbacks`; callbacks after it are not checked. It is a software guardrail, not a safety function: it does not cover `return_to_initial_state` and is disabled if removed from the config.
 
 ## Validation loop
 

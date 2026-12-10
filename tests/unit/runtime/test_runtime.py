@@ -454,12 +454,12 @@ class TestLowPassFilterCallback:
         np.testing.assert_allclose(robot.send_action.call_args_list[0].args[0], np.zeros(3))
 
 
-class TestActionSafetyCallback:
+class TestActionLimitsCallback:
     def test_unsafe_action_stops_the_run_before_it_is_sent(self) -> None:
-        from physicalai.runtime import ActionSafetyCallback
+        from physicalai.runtime import ActionLimitsCallback
 
         source = FakeActionSource(next_action=np.array([0.0, np.nan, 0.0], dtype=np.float32))
-        runtime, robot = _stop_runtime(action_source=source, callbacks=[ActionSafetyCallback()])
+        runtime, robot = _stop_runtime(action_source=source, callbacks=[ActionLimitsCallback()])
 
         with _frozen_time(), pytest.raises(ValueError, match="non-finite"):
             runtime.run(duration_s=0.5)
@@ -467,10 +467,10 @@ class TestActionSafetyCallback:
         robot.send_action.assert_not_called()
 
     def test_clip_mode_sends_the_clipped_action(self) -> None:
-        from physicalai.runtime import ActionSafetyCallback
+        from physicalai.runtime import ActionLimitsCallback
 
         source = FakeActionSource(next_action=np.array([2.0, -2.0, 0.5], dtype=np.float32))
-        safety = ActionSafetyCallback(joint_min=-1.0, joint_max=1.0, on_violation="clip")
+        safety = ActionLimitsCallback(joint_min=-1.0, joint_max=1.0, on_violation="clip")
         runtime, robot = _stop_runtime(action_source=source, callbacks=[safety])
 
         with _frozen_time():
