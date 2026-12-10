@@ -1780,3 +1780,12 @@ def _wait_until(predicate: Any, timeout_s: float) -> bool:
             return True
         time.sleep(0.01)
     return bool(predicate())
+
+
+def test_remote_model_validate_inputs_is_safe_offline_noop() -> None:
+    client = RemoteInferenceModel("offline-validate", port=14571)
+    # Without local manifest features, validate_inputs must be a no-op and never open a Zenoh session.
+    client.validate_inputs({})
+    client.validate_inputs({"state": np.zeros((1, 4), dtype=np.float32)})
+    assert client.input_features == []
+    assert client._session is None  # noqa: SLF001

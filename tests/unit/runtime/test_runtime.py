@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -1549,3 +1549,291 @@ class TestReturnToInitialState:
         assert steps == 3
         assert robot.send_action.call_count == 4
         assert runtime.last_run_reason == "duration_elapsed"
+
+
+class TestPolicySourceValidationAndTaskSwitch:
+    @staticmethod
+    def _make_real_model(
+        tmp_path: Path,
+        input_features: list[dict[str, Any]],
+        *,
+        chunk_size: int = 4,
+    ) -> InferenceModel:
+        export_dir = tmp_path / "model"
+        export_dir.mkdir(exist_ok=True)
+        manifest = {
+            "format": "policy_package",
+            "version": "1.1",
+            "policy": {"name": "toy"},
+            "model": {
+                "chunk_size": chunk_size,
+                "artifacts": {"onnx": "toy.onnx"},
+                "runner": {"class_path": "physicalai.inference.runners.SinglePass", "init_args": {}},
+                "input_features": input_features,
+            },
+        }
+        (export_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (export_dir / "toy.onnx").touch()
+        adapter = MagicMock()
+        adapter.input_names = []
+        adapter.output_names = ["action"]
+        adapter.default_device.return_value = "cpu"
+        adapter.predict.return_value = {"action": np.ones((1, chunk_size, 3), dtype=np.float32)}
+        with patch("physicalai.inference.model.get_adapter", return_value=adapter):
+            return InferenceModel(export_dir)
+
+    def test_warmup_validates_inputs_before_execution_and_hardware(self, tmp_path: Path) -> None:
+        features = [
+            {
+                "class_path": "physicalai.inference.data.features.InferenceFeature",
+                "init_args": {"ftype": "STATE", "shape": [6], "name": "state", "dtype": "float32"},
+            },
+            {
+                "class_path": "physicalai.inference.data.features.InferenceFeature",
+                "init_args": {"ftype": "VISUAL", "shape": [3, 224, 224], "name": "images.wrist", "dtype": "float32"},
+            },
+        ]
+        model = self._make_real_model(tmp_path, features)
+        execution = SyncExecution()
+        source = PolicySource(model=model, execution=execution)
+        robot = _make_mock_robot(np.zeros(3, dtype=np.float32))  # wrong state dim (3 vs 6)
+        runtime = RobotRuntime(robot=robot, action_source=source, fps=10.0)
+        runtime._connected = True  # noqa: SLF001
+
+        with (
+            patch.object(execution, "warmup", wraps=execution.warmup) as exec_warmup,
+            _frozen_time(),
+            pytest.raises(ValueError, match="feature dimension 3, expected 6"),
+        ):
+            runtime.run(duration_s=0.3)
+
+        exec_warmup.assert_not_called()
+        robot.send_action.assert_not_called()
+
+    def test_explicit_warmup_rejects_missing_camera_before_execution(self, tmp_path: Path) -> None:
+        features = [
+            {
+                "class_path": "physicalai.inference.data.features.InferenceFeature",
+                "init_args": {"ftype": "STATE", "shape": [3], "name": "state", "dtype": "float32"},
+            },
+            {
+                "class_path": "physicalai.inference.data.features.InferenceFeature",
+                "init_args": {"ftype": "VISUAL", "shape": [3, 64, 64], "name": "images.top", "dtype": "float32"},
+            },
+            {
+                "class_path": "physicalai.inference.data.features.InferenceFeature",
+                "init_args": {"ftype": "VISUAL", "shape": [3, 64, 64], "name": "images.wrist", "dtype": "float32"},
+            },
+        ]
+        model = self._make_real_model(tmp_path, features)
+        execution = SyncExecution()
+        source = PolicySource(model=model, execution=execution)
+        source.connect(bus=_CallbackBus([]), session_id="validate")
+        try:
+            obs = FakeRobotObservation(
+                joint_positions=np.zeros(3, dtype=np.float32),
+                timestamp=0.0,
+                sensor_data=None,
+                images=None,
+            )
+            bad_input = source.to_model_input(obs, {"top": _make_frame(1), "side": _make_frame(2)})
+            with (
+                patch.object(execution, "warmup", wraps=execution.warmup) as exec_warmup,
+                pytest.raises(ValueError, match="Missing required visual input 'images.wrist'"),
+            ):
+                source.warmup(bad_input)
+            exec_warmup.assert_not_called()
+        finally:
+            source.disconnect()
+
+    def test_warmup_allows_single_camera_bare_images_and_uint8_hwc_against_float32_chw(self, tmp_path: Path) -> None:
+        features = [
+            {
+                "class_path": "physicalai.inference.data.features.InferenceFeature",
+                "init_args": {"ftype": "STATE", "shape": [3], "name": "state", "dtype": "float32"},
+            },
+            {
+                "class_path": "physicalai.inference.data.features.InferenceFeature",
+                "init_args": {"ftype": "VISUAL", "shape": [3, 224, 224], "name": "images.wrist", "dtype": "float32"},
+            },
+            {
+                "class_path": "physicalai.inference.data.features.InferenceFeature",
+                "init_args": {"ftype": "COMMON", "shape": [], "name": "task_index", "dtype": "int64"},
+            },
+        ]
+        model = self._make_real_model(tmp_path, features)
+        source = PolicySource(model=model, execution=SyncExecution())
+        robot = _make_mock_robot(np.zeros(3, dtype=np.float32))
+        runtime = RobotRuntime(
+            robot=robot,
+            action_source=source,
+            fps=10.0,
+            cameras={"wrist": MagicMock(read_latest=MagicMock(return_value=_make_frame(5)))},
+        )
+        runtime._connected = True  # noqa: SLF001
+
+        with _frozen_time():
+            steps = runtime.run(duration_s=0.2)
+
+        assert steps == 2
+        assert robot.send_action.call_count == 2
+
+    def test_set_task_default_preserves_queue_and_flush_queue_clears_immediately(self) -> None:
+        model = MagicMock()
+        model.predict_action_chunk.side_effect = lambda obs: np.full(
+            (4, 3),
+            1.0 if obs.get(TASK) == ["pick"] else 2.0,
+            dtype=np.float32,
+        )
+        source = PolicySource(model=model, execution=SyncExecution(request_threshold=0.0), task="pick")
+        source.connect(bus=_CallbackBus([]), session_id="subtask")
+        obs = FakeRobotObservation(
+            joint_positions=np.zeros(3, dtype=np.float32),
+            timestamp=0.0,
+            sensor_data=None,
+            images=None,
+        )
+        try:
+            a0 = source.update(obs, {}, step=0)
+            np.testing.assert_array_equal(a0, np.full(3, 1.0, dtype=np.float32))
+            assert source.action_queue.remaining == 3
+
+            # Default flush_queue=False keeps remaining actions queued.
+            source.set_task("place")
+            assert source.action_queue.remaining == 3
+            a1 = source.update(obs, {}, step=1)
+            np.testing.assert_array_equal(a1, np.full(3, 1.0, dtype=np.float32))
+            assert source.action_queue.remaining == 2
+
+            # Opting into flush_queue=True drops the stale queue immediately and preserves session pop count.
+            source.set_task("drop", flush_queue=True)
+            assert source.action_queue.remaining == 0
+            assert source.action_queue.total_pops == 2
+            a2 = source.update(obs, {}, step=2)
+            np.testing.assert_array_equal(a2, np.full(3, 2.0, dtype=np.float32))
+            assert source.action_queue.total_pops == 3
+        finally:
+            source.disconnect()
+
+    def test_set_task_flush_queue_invalidates_inflight_async_chunk(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        calls = 0
+
+        def predict(obs: dict[str, Any]) -> np.ndarray:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                entered.set()
+                assert release.wait(timeout=5.0)
+            val = 1.0 if obs.get(TASK) == ["old"] else 2.0
+            return np.full((4, 3), val, dtype=np.float32)
+
+        model = MagicMock()
+        model.predict_action_chunk.side_effect = predict
+        execution = AsyncExecution(request_threshold=0.75)
+        source = PolicySource(model=model, execution=execution, task="old")
+        source.connect(bus=_CallbackBus([]), session_id="async-subtask")
+        obs = FakeRobotObservation(
+            joint_positions=np.zeros(3, dtype=np.float32),
+            timestamp=0.0,
+            sensor_data=None,
+            images=None,
+        )
+        try:
+            source.update(obs, {}, step=0)  # warms up ("old"), pops 1 (remaining=3)
+            source.update(obs, {}, step=1)  # 3 not < 3, pops 1 (remaining=2)
+            source.update(obs, {}, step=2)  # 2 < 3 -> triggers async "old", pops 1 (remaining=1)
+            assert entered.wait(timeout=5.0)
+
+            source.set_task("new", flush_queue=True)
+            assert source.action_queue.remaining == 0
+
+            release.set()
+            # Give the background worker a moment to finish and discard the invalidated "old" chunk.
+            deadline = time.monotonic() + 2.0
+            while execution._running_inference and time.monotonic() < deadline:  # noqa: SLF001
+                time.sleep(0.005)
+            assert source.action_queue.remaining == 0
+
+            # Next update holds the previous action until the new chunk arrives, never pushing "old".
+            hold = source.update(obs, {}, step=3)
+            np.testing.assert_array_equal(hold, np.full(3, 1.0, dtype=np.float32))
+            deadline = time.monotonic() + 2.0
+            while source.action_queue.remaining == 0 and time.monotonic() < deadline:
+                time.sleep(0.005)
+            fresh = source.update(obs, {}, step=4)
+            np.testing.assert_array_equal(fresh, np.full(3, 2.0, dtype=np.float32))
+        finally:
+            release.set()
+            source.disconnect()
+
+    def test_set_task_flush_queue_before_first_update_rewarms_cleanly(self) -> None:
+        model = MagicMock()
+        model.predict_action_chunk.side_effect = lambda obs: np.full(
+            (4, 3),
+            1.0 if obs.get(TASK) == ["old"] else 2.0,
+            dtype=np.float32,
+        )
+        source = PolicySource(model=model, execution=AsyncExecution(), task="old")
+        source.connect(bus=_CallbackBus([]), session_id="pre-step-flush")
+        obs = FakeRobotObservation(
+            joint_positions=np.zeros(3, dtype=np.float32),
+            timestamp=0.0,
+            sensor_data=None,
+            images=None,
+        )
+        try:
+            source.warmup(source.to_model_input(obs, {}))
+            source.set_task("new", flush_queue=True)
+            assert source.action_queue.remaining == 0
+            action = source.update(obs, {}, step=0)
+            np.testing.assert_array_equal(action, np.full(3, 2.0, dtype=np.float32))
+        finally:
+            source.disconnect()
+
+    def test_set_task_flush_queue_with_rtc_execution_clears_dual_track_queue(self) -> None:
+        from physicalai.inference.data.features import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
+        from physicalai.runtime import RTCActionQueue, RTCExecution
+
+        class _RTCStubModel:
+            input_features = [
+                InferenceFeature(InferenceFeatureType.STATE, (3,), "state", InferenceFeatureDtype.FLOAT32),
+                *(
+                    InferenceFeature(InferenceFeatureType.COMMON, (), name, InferenceFeatureDtype.FLOAT32)
+                    for name in ("prev_chunk_left_over", "inference_delay", "max_guidance_weight", "execution_horizon")
+                ),
+            ]
+            chunk_size = 4
+
+            def __call__(self, inputs: dict[str, Any]) -> dict[str, np.ndarray]:
+                val = 1.0 if inputs.get(TASK) == ["old"] else 2.0
+                return {"action": np.full((1, 4, 3), val, dtype=np.float32)}
+
+            def reset(self) -> None:
+                pass
+
+        queue = RTCActionQueue()
+        source = PolicySource(
+            model=cast(InferenceModel, _RTCStubModel()),
+            execution=RTCExecution(chunk_size=4, execution_horizon=2, fps=30.0, queue_threshold=2),
+            action_queue=queue,
+            task="old",
+        )
+        source.connect(bus=_CallbackBus([]), session_id="rtc-subtask")
+        obs = FakeRobotObservation(
+            joint_positions=np.zeros(3, dtype=np.float32),
+            timestamp=0.0,
+            sensor_data=None,
+            images=None,
+        )
+        try:
+            first = source.update(obs, {}, step=0)
+            np.testing.assert_array_equal(first, np.full(3, 1.0, dtype=np.float32))
+            assert queue.remaining == 3
+
+            source.set_task("new", flush_queue=True)
+            assert queue.remaining == 0
+            assert queue.get_left_over() is None
+        finally:
+            source.disconnect()

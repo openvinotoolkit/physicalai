@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 import types
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 from typing_extensions import override
 from unittest.mock import MagicMock, patch
 
@@ -16,12 +18,13 @@ import pytest
 from loguru import logger
 
 from physicalai.inference.adapters import RuntimeAdapter
+from physicalai.inference.constants import RTC_INPUTS
 from physicalai.inference.manifest import ComponentSpec, Manifest, ModelSpec, ObservationHistorySpec
 from physicalai.inference.model import InferenceModel
 from physicalai.inference.postprocessors.action_normalizer import ActionNormalizer
 from physicalai.inference.postprocessors.base import Postprocessor
 from physicalai.inference.preprocessors.base import Preprocessor
-from physicalai.inference.preprocessors.observation_history import StackObservationHistory
+from physicalai.inference.preprocessors.observation_history import ObservationWindow, StackObservationHistory
 from physicalai.inference.runners import (
     InferenceRunner,
     SinglePass,
@@ -1284,3 +1287,253 @@ class TestReset:
 
     def test_base_adapter_reset_is_a_no_op(self) -> None:
         assert TestAdapter().reset() is None
+
+
+def _feature_spec(ftype: str, shape: list[int], name: str, dtype: str = "float32") -> dict[str, object]:
+    return {
+        "class_path": "physicalai.inference.data.features.InferenceFeature",
+        "init_args": {"ftype": ftype, "shape": shape, "name": name, "dtype": dtype},
+    }
+
+
+def _make_feature_export_dir(
+    tmp_path: Path,
+    input_features: Sequence[Mapping[str, Any]],
+    *,
+    chunk_size: int | None = None,
+    runner: Mapping[str, Any] | None = None,
+) -> Path:
+    export_dir = tmp_path / "feature_export"
+    export_dir.mkdir(exist_ok=True)
+    model_section: dict[str, Any] = {
+        "artifacts": {"onnx": "policy.onnx"},
+        "runner": dict(runner) if runner is not None else {"class_path": "physicalai.inference.runners.SinglePass", "init_args": {}},
+        "input_features": [dict(f) for f in input_features],
+    }
+    if chunk_size is not None:
+        model_section["chunk_size"] = chunk_size
+    manifest = {
+        "format": "policy_package",
+        "version": "1.1",
+        "policy": {"name": "toy"},
+        "model": model_section,
+    }
+    (export_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (export_dir / "policy.onnx").touch()
+    return export_dir
+
+
+@pytest.mark.usefixtures("_patch_adapter")
+class TestChunkSizePrecedence:
+    def test_model_chunk_size_used_for_single_pass_without_passing_runner_args(self, tmp_path: Path) -> None:
+        export_dir = _make_feature_export_dir(tmp_path, [], chunk_size=50)
+        model = InferenceModel(export_dir)
+        assert isinstance(model.runner, SinglePass)
+        assert model.chunk_size == 50
+
+    def test_model_chunk_size_takes_precedence_over_runner_init_args_and_flat_params(self, tmp_path: Path) -> None:
+        runner_spec = {
+            "class_path": "physicalai.inference.runners.SinglePass",
+            "init_args": {"chunk_size": 12},
+            "chunk_size": 8,
+        }
+        # Patch get_runner because SinglePass() does not accept chunk_size in __init__.
+        with patch("physicalai.inference.model.get_runner", return_value=SinglePass()):
+            model = InferenceModel(
+                _make_feature_export_dir(tmp_path, [], chunk_size=32, runner=runner_spec),
+            )
+        assert model.chunk_size == 32
+
+    def test_runner_init_args_and_flat_params_fallbacks(self, tmp_path: Path) -> None:
+        runner_init_args = {
+            "class_path": "physicalai.inference.runners.SinglePass",
+            "init_args": {"chunk_size": 12},
+            "chunk_size": 8,
+        }
+        with patch("physicalai.inference.model.get_runner", return_value=SinglePass()):
+            model_init = InferenceModel(_make_feature_export_dir(tmp_path, [], runner=runner_init_args))
+        assert model_init.chunk_size == 12
+
+        runner_flat = {"type": "single_pass", "chunk_size": 8}
+        with patch("physicalai.inference.model.get_runner", return_value=SinglePass()):
+            model_flat = InferenceModel(_make_feature_export_dir(tmp_path, [], runner=runner_flat))
+        assert model_flat.chunk_size == 8
+
+    def test_defaults_to_one_when_unspecified(self, tmp_path: Path) -> None:
+        model = InferenceModel(_make_feature_export_dir(tmp_path, []))
+        assert model.chunk_size == 1
+
+
+@pytest.mark.usefixtures("_patch_adapter")
+class TestValidateInputs:
+    def test_noop_when_input_features_empty(self, tmp_path: Path) -> None:
+        model = InferenceModel(_make_feature_export_dir(tmp_path, []))
+        model.validate_inputs({})
+        model.validate_inputs({"unexpected": np.zeros((1,))})
+
+    def test_first_party_preprocessor_boundary_allows_raw_uint8_hwc_and_ignores_synthesized_keys(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        features = [
+            _feature_spec("STATE", [8], "state", "float32"),
+            _feature_spec("VISUAL", [3, 224, 224], "images.image", "float32"),
+            _feature_spec("VISUAL", [3, 224, 224], "images.image2", "float32"),
+            _feature_spec("COMMON", [], "task_index", "int64"),
+            _feature_spec("COMMON", [50, 32], "noise", "float32"),
+            _feature_spec("COMMON", [2, 1], "image_masks", "bool"),
+            _feature_spec("LANGUAGE", [], "task", "string"),
+            *(_feature_spec("COMMON", [], name, "float32") for name in RTC_INPUTS),
+            _feature_spec("ACTION", [50, 8], "action", "float32"),
+        ]
+        model = InferenceModel(_make_feature_export_dir(tmp_path, features))
+
+        raw_obs = {
+            "state": np.zeros((1, 8), dtype=np.float32),
+            "images.image": np.zeros((1, 480, 640, 3), dtype=np.uint8),
+            "images.image2": np.zeros((1, 720, 1280, 3), dtype=np.uint8),
+        }
+        model.validate_inputs(raw_obs)
+
+    @pytest.mark.parametrize(
+        "state_value",
+        [
+            np.zeros((6,), dtype=np.float32),
+            np.zeros((1, 6), dtype=np.float32),
+            np.zeros((1, 3, 6), dtype=np.float32),
+            ObservationWindow((np.zeros((1, 6), dtype=np.float32), np.ones((1, 6), dtype=np.float32))),
+            ObservationWindow((np.zeros((6,), dtype=np.float32),)),
+        ],
+        ids=["1d", "2d", "3d", "window-2d", "window-1d"],
+    )
+    def test_accepts_valid_state_shapes_and_windows(self, tmp_path: Path, state_value: object) -> None:
+        model = InferenceModel(
+            _make_feature_export_dir(tmp_path, [_feature_spec("STATE", [6], "state", "float32")]),
+        )
+        model.validate_inputs({"state": state_value})
+
+    @pytest.mark.parametrize(
+        ("obs", "match"),
+        [
+            ({}, "Missing required state input"),
+            ({"state": None}, "must be a numeric array"),
+            ({"state": np.array(1.0, dtype=np.float32)}, "must have rank"),
+            ({"state": np.zeros((1, 4), dtype=np.float32)}, "feature dimension 4, expected 6"),
+            ({"state": np.zeros((6, 1), dtype=np.float32)}, "feature dimension 1, expected 6"),
+            (
+                {"state": ObservationWindow((np.zeros((1, 6), dtype=np.float32), np.zeros((1, 5), dtype=np.float32)))},
+                "feature dimension 5, expected 6",
+            ),
+            ({"state": ObservationWindow(())}, "empty observation window"),
+        ],
+        ids=["missing", "none", "0d-scalar", "wrong-dim", "transposed", "bad-window-item", "empty-window"],
+    )
+    def test_rejects_invalid_state(self, tmp_path: Path, obs: dict[str, object], match: str) -> None:
+        model = InferenceModel(
+            _make_feature_export_dir(tmp_path, [_feature_spec("STATE", [6], "state", "float32")]),
+        )
+        with pytest.raises(ValueError, match=match):
+            model.validate_inputs(obs)
+
+    @pytest.mark.parametrize(
+        "obs",
+        [
+            {"state": np.zeros((1, 6), dtype=np.float32), "images": np.zeros((1, 480, 640, 3), dtype=np.uint8)},
+            {"state": np.zeros((1, 6), dtype=np.float32), "images": np.zeros((480, 640, 3), dtype=np.uint8)},
+            {
+                "state": np.zeros((1, 6), dtype=np.float32),
+                "images": ObservationWindow((np.zeros((1, 480, 640, 3), dtype=np.uint8),)),
+            },
+            {"state": np.zeros((1, 6), dtype=np.float32), "images.wrist": np.zeros((1, 3, 256, 256), dtype=np.float32)},
+            {
+                "state": np.zeros((1, 6), dtype=np.float32),
+                "images": {"wrist": np.zeros((256, 256, 3), dtype=np.uint8)},
+            },
+        ],
+        ids=["bare-4d", "bare-3d", "bare-window", "flat-named", "nested-named"],
+    )
+    def test_single_visual_feature_accepts_bare_images_and_matching_camera(
+        self,
+        tmp_path: Path,
+        obs: dict[str, object],
+    ) -> None:
+        features = [
+            _feature_spec("STATE", [6], "state", "float32"),
+            _feature_spec("VISUAL", [3, 224, 224], "images.wrist", "float32"),
+        ]
+        model = InferenceModel(_make_feature_export_dir(tmp_path, features))
+        model.validate_inputs(obs)
+
+    @pytest.mark.parametrize(
+        "obs",
+        [
+            {"state": np.zeros((1, 6), dtype=np.float32)},
+            {"state": np.zeros((1, 6), dtype=np.float32), "images.top": np.zeros((1, 64, 64, 3), dtype=np.uint8)},
+            {
+                "state": np.zeros((1, 6), dtype=np.float32),
+                "images": {"top": np.zeros((1, 64, 64, 3), dtype=np.uint8)},
+            },
+        ],
+        ids=["missing", "wrong-flat-cam", "wrong-nested-cam"],
+    )
+    def test_single_visual_feature_rejects_missing_or_mismatched_named_camera(
+        self,
+        tmp_path: Path,
+        obs: dict[str, object],
+    ) -> None:
+        features = [
+            _feature_spec("STATE", [6], "state", "float32"),
+            _feature_spec("VISUAL", [3, 224, 224], "images.wrist", "float32"),
+        ]
+        model = InferenceModel(_make_feature_export_dir(tmp_path, features))
+        with pytest.raises(ValueError, match="Missing required visual input 'images.wrist'"):
+            model.validate_inputs(obs)
+
+    def test_multi_camera_requires_exact_named_keys_and_rejects_bare_images(self, tmp_path: Path) -> None:
+        features = [
+            _feature_spec("STATE", [6], "state", "float32"),
+            _feature_spec("VISUAL", [3, 224, 224], "images.top", "float32"),
+            _feature_spec("VISUAL", [3, 224, 224], "images.wrist", "float32"),
+        ]
+        model = InferenceModel(_make_feature_export_dir(tmp_path, features))
+
+        model.validate_inputs({
+            "state": np.zeros((1, 6), dtype=np.float32),
+            "images.top": np.zeros((1, 480, 640, 3), dtype=np.uint8),
+            "images.wrist": np.zeros((1, 480, 640, 3), dtype=np.uint8),
+        })
+        model.validate_inputs({
+            "state": np.zeros((1, 6), dtype=np.float32),
+            "images": {
+                "top": np.zeros((480, 640, 3), dtype=np.uint8),
+                "wrist": np.zeros((480, 640, 3), dtype=np.uint8),
+            },
+        })
+
+        with pytest.raises(ValueError, match="Missing required visual input 'images.top'"):
+            model.validate_inputs({
+                "state": np.zeros((1, 6), dtype=np.float32),
+                "images": np.zeros((1, 480, 640, 3), dtype=np.uint8),
+            })
+
+        with pytest.raises(ValueError, match="Missing required visual input 'images.wrist'"):
+            model.validate_inputs({
+                "state": np.zeros((1, 6), dtype=np.float32),
+                "images.top": np.zeros((1, 480, 640, 3), dtype=np.uint8),
+            })
+
+    @pytest.mark.parametrize(
+        "bad_image",
+        [
+            np.zeros((64, 64), dtype=np.uint8),
+            np.zeros((1, 2, 3, 64, 64), dtype=np.uint8),
+            ObservationWindow((np.zeros((64, 64), dtype=np.uint8),)),
+            ObservationWindow(()),
+        ],
+        ids=["2d", "5d", "window-2d", "empty-window"],
+    )
+    def test_rejects_invalid_image_rank(self, tmp_path: Path, bad_image: object) -> None:
+        features = [_feature_spec("VISUAL", [3, 64, 64], "images.top", "float32")]
+        model = InferenceModel(_make_feature_export_dir(tmp_path, features))
+        with pytest.raises(ValueError, match="3D or 4D|empty observation window"):
+            model.validate_inputs({"images": bad_image})
