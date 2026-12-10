@@ -10,7 +10,8 @@ import time
 from typing import TYPE_CHECKING, Any, cast
 
 from physicalai.config import export_config
-from physicalai.runtime.execution.base import NOT_STARTED, Execution, check_export_mode
+from physicalai.runtime.events import InferenceEvent
+from physicalai.runtime.execution.base import NOT_STARTED, Execution, check_export_mode, predict_owned_chunk
 
 if TYPE_CHECKING:
     from physicalai.inference.model import InferenceModel
@@ -53,7 +54,7 @@ class SyncExecution(Execution):
                 lists only some of the RTC inputs, or its graph takes other RTC inputs than its manifest
                 lists. A refused start() raises before changing anything, so the execution stays exactly as
                 it was.
-        """  # noqa: DOC502 — raised by check_export_mode(), but callers see it here.
+        """  # noqa: DOC502 — check_export_mode raises this error for incompatible exports.
         check_export_mode(model, type(self).__name__, rtc=False)
         self._model = model
         self._queue = cast("ChunkedActionQueue", action_queue)
@@ -68,7 +69,7 @@ class SyncExecution(Execution):
         if self._model is None or self._queue is None:
             raise RuntimeError(NOT_STARTED)
         with self._model_lock:
-            actions = self._model.predict_action_chunk(sample_observation)
+            actions = predict_owned_chunk(self._model, sample_observation)
             self._chunk_size = actions.shape[0]
             self._threshold_count = max(1, int(self._chunk_size * self._threshold_frac))
             self._queue.push_chunk(actions, offset=0)
@@ -84,13 +85,11 @@ class SyncExecution(Execution):
         if self._queue.below_threshold(self._threshold_count):
             t0 = time.perf_counter()
             with self._model_lock:
-                actions = self._model.predict_action_chunk(observation)
+                actions = self._model.predict_action_chunk(observation).copy()
                 latency = time.perf_counter() - t0
                 self._queue.push_chunk(actions, offset=0)
             self._inference_count += 1
             if self._bus:
-                from physicalai.runtime.events import InferenceEvent  # noqa: PLC0415
-
                 self._bus.emit_inference(
                     InferenceEvent(
                         session_id=self._session_id,
@@ -118,7 +117,7 @@ class SyncExecution(Execution):
 
     @property
     def chunk_size(self) -> int:
-        """Return discovered chunk size."""
+        """Discovered chunk size."""
         return self._chunk_size
 
     @property
