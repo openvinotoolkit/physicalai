@@ -77,7 +77,9 @@ the host exposes them as SocketCAN, including `slcand` adapters (which appear as
 `can_adapter: damiao` (with `port: /dev/ttyACM0` and `dm_serial_baud`) drives a
 Damiao USB-CAN serial adapter directly through `motorbridge`. It is
 experimental: it has not been tested with OpenArm's eight motors per bus or
-CAN-FD timing. Keep to SocketCAN for real work.
+CAN-FD timing, and it checks no replies to position commands, so it cannot
+confirm a release for posing by hand (`set_released` raises "release
+unconfirmed"). Keep to SocketCAN for real work.
 
 ## KER leader
 

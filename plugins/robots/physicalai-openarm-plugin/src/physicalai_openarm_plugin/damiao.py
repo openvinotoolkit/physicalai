@@ -358,11 +358,12 @@ class DamiaoSerial:
         """Send MIT position targets, converting the degree contract to radians.
 
         Returns:
-            ``True`` once every command is sent; this adapter reports no per-command replies.
+            Always ``False``: this adapter checks no per-command replies, so it never confirms
+            that the motors have these commands (a follower's release stays unconfirmed).
         """
         for name, (kp, kd, position_deg) in commands.items():
             self._motors[name].send_mit(math.radians(position_deg), 0.0, kp, kd, 0.0)
-        return True
+        return False
 
     def _require_controller(self) -> Controller:
         if self._controller is None:

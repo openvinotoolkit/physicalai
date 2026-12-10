@@ -280,7 +280,8 @@ class OpenArmFollower(_OpenArmBase):
 
         Raises:
             RuntimeError: Not connected, or the motors did not acknowledge the release in time
-                ("release unconfirmed"): actions stay refused, but the arm may still be stiff.
+                ("release unconfirmed"): actions stay refused, but the arm may still be stiff. The
+                experimental Damiao USB serial adapter checks no replies, so it never confirms a release.
         """
         with self._motion_lock:
             if self._commanded is None:
@@ -508,7 +509,7 @@ class OpenArmFollower(_OpenArmBase):
                     # A hold or a release in between set its own target: this tick's is stale.
                     if (self._traj_start_time, self._released) == generation:
                         self._commanded = commanded
-                if released and acknowledged is not False:  # transports without replies return None
+                if released and acknowledged:
                     with self._tick_sent:
                         self._release_acks += 1
                         self._tick_sent.notify_all()
