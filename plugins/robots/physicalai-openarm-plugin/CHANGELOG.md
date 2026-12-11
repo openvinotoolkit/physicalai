@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 (2026-12-11)
+
+
+### ✨ Features
+
+* **openarm:** add the OpenArm plugin with a 3D model for Studio ([#539](https://github.com/openvinotoolkit/physicalai/issues/539)) ([417b060](https://github.com/openvinotoolkit/physicalai/commit/417b0600aa210931a145bad13b5d1797fd2778a1))
+
 ## 0.1.0 (2026-09-15)
 
 Published to PyPI from [MarkRedeman/physicalai-plugins](https://github.com/MarkRedeman/physicalai-plugins)
