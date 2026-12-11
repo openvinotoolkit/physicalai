@@ -16,6 +16,7 @@ from physicalai.inference import InferenceModel
 from physicalai.inference.constants import RTC_INPUTS, STATE, TASK
 from physicalai.inference.manifest import ObservationHistorySpec
 from physicalai.robot import Robot, RobotObservation
+from physicalai.runtime import ChunkedActionQueue
 from physicalai.runtime.execution.base import ExecutionModeError
 
 
@@ -79,7 +80,8 @@ def test_async_keeps_sending_actions_then_holds_and_drops_an_expired_result() ->
     np.testing.assert_array_equal([row.item() for row in captured[1][STATE]], [4, 5])
 
 
-def test_async_reset_discards_in_flight_inference_and_resets_on_the_worker() -> None:
+@pytest.mark.parametrize("reset_model", [True, False])
+def test_async_reset_discards_in_flight_inference(reset_model: bool) -> None:
     entered, release = Event(), Event()
     model = Mock(spec=InferenceModel, input_features=[], observation_history=None)
 
@@ -88,7 +90,7 @@ def test_async_reset_discards_in_flight_inference_and_resets_on_the_worker() -> 
             entered.set()
             assert release.wait(timeout=5)
             return np.array([[1]])
-        assert model.reset.call_count == 2
+        assert model.reset.call_count == 1 + reset_model
         return np.array([[2]])
 
     model.predict_action_chunk.side_effect = predict
@@ -99,7 +101,7 @@ def test_async_reset_discards_in_flight_inference_and_resets_on_the_worker() -> 
         _wait_for_idle(node)
         assert node(observation) == {}
         assert entered.wait(timeout=5)
-        node.reset()
+        node.reset(reset_model=reset_model)
         assert node(observation) == {}
         assert model.reset.call_count == 1
         release.set()
@@ -116,7 +118,8 @@ def test_async_reset_discards_in_flight_inference_and_resets_on_the_worker() -> 
 def test_async_refills_at_configured_threshold(threshold: float, pops_before_refill: int) -> None:
     model = Mock(spec=InferenceModel, input_features=[], observation_history=None)
     model.predict_action_chunk.return_value = np.ones((8, 1), dtype=np.float32)
-    node = nodes.AsyncExecutionNode("async", model, request_threshold=threshold)
+    queue = ChunkedActionQueue()
+    node = nodes.AsyncExecutionNode("async", model, action_queue=queue, request_threshold=threshold)
     observation = Mock(spec=RobotObservation, state=np.zeros(1), images=None)
     node.setup()
     try:
@@ -126,6 +129,7 @@ def test_async_refills_at_configured_threshold(threshold: float, pops_before_ref
         for _ in range(pops_before_refill):
             np.testing.assert_array_equal(node(observation)["action"], [1])
             assert not node._execution._busy
+        assert queue.total_pops == pops_before_refill
         node(observation)
         _wait_for_idle(node)
     finally:
@@ -140,9 +144,26 @@ def test_async_rejects_out_of_range_threshold(threshold: float) -> None:
 
 
 def test_async_rejects_rtc_exports() -> None:
+    """Reject an RTC export before resetting the model at setup."""
     model = Mock(spec=InferenceModel, input_features=[SimpleNamespace(name=name) for name in RTC_INPUTS])
+    node = nodes.AsyncExecutionNode("async", model)
     with pytest.raises(ExecutionModeError):
-        nodes.AsyncExecutionNode("async", model)
+        node.setup()
+    model.reset.assert_not_called()
+
+
+def test_async_stops_the_worker_if_queue_setup_fails() -> None:
+    """Clean up even if the graph never registers the node's stop hook."""
+    model = Mock(spec=InferenceModel, input_features=[], observation_history=None)
+    queue = Mock(spec=ChunkedActionQueue)
+    queue.reset.side_effect = RuntimeError("queue reset failed")
+    node = nodes.AsyncExecutionNode("async", model, action_queue=queue)
+    try:
+        with pytest.raises(RuntimeError, match="queue reset failed"):
+            node.setup()
+        assert not node._execution.alive
+    finally:
+        node.stop()
 
 
 def test_background_node_connects_directly_to_robot_action() -> None:

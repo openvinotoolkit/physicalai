@@ -9,11 +9,38 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
+import pytest
 
 from physicalai.graph.nodes import RTCExecutionNode
 from physicalai.inference import InferenceModel
-from physicalai.inference.constants import ACTION, PREV_CHUNK_LEFT_OVER, RTC_EXECUTION_HORIZON, RTC_INPUTS
+from physicalai.inference.constants import ACTION, PREV_CHUNK_LEFT_OVER, RTC_EXECUTION_HORIZON, RTC_INPUTS, STATE
 from physicalai.robot import RobotObservation
+from physicalai.runtime import RTCActionQueue
+from physicalai.runtime.execution.base import ExecutionModeError
+
+
+def test_rtc_node_rejects_non_rtc_exports_at_setup() -> None:
+    """Reject a non-RTC export before resetting the model at setup."""
+    model = Mock(spec=InferenceModel, input_features=[SimpleNamespace(name=STATE)])
+    node = RTCExecutionNode("rtc", model, rate_hz=30)
+    with pytest.raises(ExecutionModeError, match="exported without real-time chunking"):
+        node.setup()
+    model.reset.assert_not_called()
+
+
+def test_rtc_stops_the_worker_if_queue_setup_fails() -> None:
+    """Clean up even if the graph never registers the node's stop hook."""
+    inputs = [SimpleNamespace(name=name, shape=(4, 1)) for name in RTC_INPUTS]
+    model = Mock(spec=InferenceModel, input_features=inputs, observation_history=None)
+    queue = Mock(spec=RTCActionQueue)
+    queue.reset.side_effect = RuntimeError("queue reset failed")
+    node = RTCExecutionNode("rtc", model, rate_hz=30, horizon=2, action_queue=queue)
+    try:
+        with pytest.raises(RuntimeError, match="queue reset failed"):
+            node.setup()
+        assert node._execution._thread is None
+    finally:
+        node.stop()
 
 
 def test_rtc_node_guides_from_the_request_cursor_and_trims_consumed_actions() -> None:
@@ -32,7 +59,8 @@ def test_rtc_node_guides_from_the_request_cursor_and_trims_consumed_actions() ->
         return {ACTION: first_chunk + 100}
 
     model.side_effect = predict
-    node = RTCExecutionNode("rtc", model, rate_hz=1, horizon=2)
+    queue = RTCActionQueue()
+    node = RTCExecutionNode("rtc", model, rate_hz=1, horizon=2, action_queue=queue)
     node.setup()
     try:
         assert node(observation) == {}
@@ -42,6 +70,7 @@ def test_rtc_node_guides_from_the_request_cursor_and_trims_consumed_actions() ->
             sleep(0.001)
         for value in range(5):
             np.testing.assert_array_equal(node(observation)["action"], [value, value])
+        assert queue.total_pops == 5
         assert refill_entered.wait(timeout=5)
         refill = model.call_args.args[0]
         np.testing.assert_array_equal(refill[PREV_CHUNK_LEFT_OVER][0, :2], first_chunk[4:])

@@ -119,20 +119,20 @@ executor.export_trace("graph-trace.json")
 
 Import these classes from `physicalai.graph.nodes`.
 
-| Class                  | Inputs                                | Outputs                         | Behavior                                                                                                                                              |
-| ---------------------- | ------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CameraNode`           | None                                  | `frame: Frame`                  | Connects a supplied camera, reads its latest frame on each tick, and disconnects at shutdown.                                                         |
-| `RobotObservationNode` | None                                  | `observation: RobotObservation` | Reads the robot's current observation on each tick.                                                                                                   |
-| `RobotActionNode`      | `action: numpy.ndarray`               | None                            | Sends the supplied action to the robot.                                                                                                               |
-| `SyncExecutionNode`    | `observation` and named `Frame` ports | `action: numpy.ndarray`         | Refills its action buffer inline.                                                                                                                     |
-| `AsyncExecutionNode`   | Same as Sync                          | `action: numpy.ndarray`         | Refills its action buffer on a private inference worker.                                                                                              |
-| `RTCExecutionNode`     | Same as Sync                          | `action: numpy.ndarray`         | Uses an RTC export and a private inference worker. Guides predictions with the remaining actions and schedules refills using measured delivery delay. |
+| Class                  | Inputs                                | Outputs                         | Behavior                                                                                      |
+| ---------------------- | ------------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------------- |
+| `CameraNode`           | None                                  | `frame: Frame`                  | Connects a supplied camera, reads its latest frame on each tick, and disconnects at shutdown. |
+| `RobotObservationNode` | None                                  | `observation: RobotObservation` | Reads the robot's current observation on each tick.                                           |
+| `RobotActionNode`      | `action: numpy.ndarray`               | None                            | Sends the supplied action to the robot.                                                       |
+| `SyncExecutionNode`    | `observation` and named `Frame` ports | `action: numpy.ndarray`         | Refills its action buffer inline.                                                             |
+| `AsyncExecutionNode`   | Same as Sync                          | `action: numpy.ndarray`         | Refills on a worker and aligns new chunks with the actions already consumed.                  |
+| `RTCExecutionNode`     | Same as Sync                          | `action: numpy.ndarray`         | Uses an RTC export and predicts on a worker with the unsent tail as guidance.                 |
 
 Give the robot observation and action nodes the same `RobotResource(robot)` and place them on the same thread. The resource manages one driver connection for both nodes. Pass the camera names as `camera_names` to the execution node and connect each camera's `frame` to the matching port.
 
-The three execution nodes share the `ExecutionNode` base. They record manifest-declared observation history on every tick. `set_task(task)` changes the instruction for the next prediction without clearing buffered actions. `reset()` requests a fresh episode on the next tick: it clears buffered actions and history, resets the model, and keeps the current task. The caller owns the model and can close it after the graph context exits.
+All three execution nodes record manifest-declared observation history on every policy tick. `set_task(task)` changes the instruction for the next prediction without clearing buffered actions. `reset()` starts a fresh episode on the next tick or setup: it discards buffered actions and pending results, clears history, and keeps the task. Pass `reset_model=False` to preserve model state. The caller owns the model and can close it after the graph context exits.
 
-Async and RTC emit nothing before the first result and repeat the last action if their buffer runs dry. Put the execution and robot action nodes in the same group so [no output means no command for that tick](../explanation/graph.md#when-a-node-publishes-nothing).
+- **Sync and Async:** Pass `action_queue=ChunkedActionQueue(smoother=LerpSmoother(...))` to blend overlapping chunks. `request_threshold` defaults to `0.0` for Sync and `0.5` for Async. A refill is requested when fewer actions remain than the threshold fraction of the chunk length, rounded down with a minimum of one. Set an early refill threshold to leave an overlapping tail for the smoother to blend.
+- **RTC:** Set `rate_hz` to the policy group's tick rate, and choose a `horizon` no greater than half the chunk length. RTC uses an `RTCActionQueue` to keep model guidance and robot actions aligned.
 
-- **Sync and Async:** `request_threshold` defaults to `0.5`. A refill is requested when fewer actions remain than that fraction of the chunk length, rounded down with a minimum of one. Set it to `0` to wait until the buffer is empty. Sync predicts and replaces the tail inline; Async keeps emitting buffered actions while inference runs.
-- **RTC:** Pass `rate_hz=control.rate_hz` so the strategy converts delivery delay into action steps at the control rate. Choose a `horizon` no greater than half the export's chunk length.
+Async and RTC emit nothing before the first result and repeat the last action on an underrun. Put the execution and robot action nodes in the same group when [no output should mean no command for that tick](../explanation/graph.md#when-a-node-publishes-nothing).

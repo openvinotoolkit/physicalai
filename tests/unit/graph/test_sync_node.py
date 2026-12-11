@@ -16,6 +16,7 @@ from physicalai.inference import InferenceModel
 from physicalai.inference.constants import IMAGES, RTC_INPUTS, STATE, TASK
 from physicalai.inference.manifest import ObservationHistorySpec
 from physicalai.robot import Robot, RobotObservation
+from physicalai.runtime import ChunkedActionQueue, LerpSmoother
 from physicalai.runtime.execution.base import ExecutionModeError
 
 
@@ -146,23 +147,60 @@ def test_sync_records_history_between_predictions_and_clears_it_on_reset(live_re
         np.testing.assert_array_equal([step[0, 0, 0, 0] for step in inputs[IMAGES]], expected)
 
 
-def test_sync_refills_at_the_default_half_chunk_threshold() -> None:
+def test_sync_drains_the_chunk_before_refilling_by_default() -> None:
+    """Use the strategy's full-chunk default in the graph."""
     model = Mock(spec=InferenceModel, input_features=[], observation_history=None)
     model.predict_action_chunk.side_effect = [np.arange(4)[:, None], np.arange(4, 8)[:, None]]
     sync = nodes.SyncExecutionNode("sync", model)
     observation = Mock(spec=RobotObservation, state=np.zeros(1), images=None)
     sync.setup()
 
-    actions = [sync(observation)["action"].item() for _ in range(4)]
+    actions = [sync(observation)["action"].item() for _ in range(5)]
 
-    assert actions == [0, 1, 2, 4]
+    np.testing.assert_array_equal(actions, [0, 1, 2, 3, 4])
     assert model.predict_action_chunk.call_count == 2
 
 
+def test_sync_blends_a_refill_using_the_supplied_queue() -> None:
+    """Blend the remaining tail before sending the next action."""
+    model = Mock(spec=InferenceModel, input_features=[], observation_history=None)
+    model.predict_action_chunk.side_effect = [np.arange(6)[:, None], np.full((6, 1), 11)]
+    queue = ChunkedActionQueue(smoother=LerpSmoother(duration_frames=2))
+    node = nodes.SyncExecutionNode("sync", model, action_queue=queue, request_threshold=0.5)
+    observation = Mock(spec=RobotObservation, state=np.zeros(1), images=None)
+
+    node.setup()
+    actions = [node(observation)["action"].item() for _ in range(7)]
+
+    np.testing.assert_array_equal(actions, [0, 1, 2, 3, 4, 8, 11])
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_sync_reset_can_preserve_model_state(restart: bool) -> None:
+    """Drop old actions while keeping model state across a reset, including across setups."""
+    model = Mock(spec=InferenceModel, input_features=[], observation_history=None)
+    model.predict_action_chunk.side_effect = [np.array([[1], [2]]), np.array([[3]])]
+    node = nodes.SyncExecutionNode("sync", model)
+    observation = Mock(spec=RobotObservation, state=np.zeros(1), images=None)
+    node.setup()
+    np.testing.assert_array_equal(node(observation)["action"], [1])
+
+    if restart:
+        node.stop()
+    node.reset(reset_model=False)
+    if restart:
+        node.setup()
+
+    np.testing.assert_array_equal(node(observation)["action"], [3])
+    model.reset.assert_called_once_with()
+
+
 def test_sync_rejects_rtc_exports() -> None:
+    """Reject an RTC export before resetting the model at setup."""
     model = Mock(spec=InferenceModel, input_features=[SimpleNamespace(name=name) for name in RTC_INPUTS])
+    node = nodes.SyncExecutionNode("sync", model)
     with pytest.raises(ExecutionModeError, match="exported with real-time chunking"):
-        nodes.SyncExecutionNode("sync", model)
+        node.setup()
 
     model.reset.assert_not_called()
 
