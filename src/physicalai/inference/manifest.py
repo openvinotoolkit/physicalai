@@ -275,7 +275,6 @@ class ModelSpec(BaseModel):
 
     Attributes:
         n_obs_steps: Number of observation steps the model expects.
-        chunk_size: Optional action chunk size produced by the model.
         runner: Runner component specification.
         artifacts: Mapping of logical name → filename,
             e.g. ``{"model": "model.onnx"}``.
@@ -292,7 +291,6 @@ class ModelSpec(BaseModel):
 
     model_config = ConfigDict(frozen=True)
     n_obs_steps: int = 1
-    chunk_size: int | None = Field(default=None, ge=1, strict=True)
     runner: ComponentSpec | None = None
     artifacts: dict[str, str] = Field(default_factory=dict)
     preprocessors: list[ComponentSpec] = Field(default_factory=list)

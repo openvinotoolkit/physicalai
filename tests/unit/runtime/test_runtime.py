@@ -1566,10 +1566,15 @@ class TestPolicySourceValidationAndTaskSwitch:
             "version": "1.1",
             "policy": {"name": "toy"},
             "model": {
-                "chunk_size": chunk_size,
                 "artifacts": {"onnx": "toy.onnx"},
                 "runner": {"class_path": "physicalai.inference.runners.SinglePass", "init_args": {}},
                 "input_features": input_features,
+                "output_features": [
+                    {
+                        "class_path": "physicalai.inference.data.features.InferenceFeature",
+                        "init_args": {"ftype": "ACTION", "shape": [chunk_size, 3], "name": "action", "dtype": "float32"},
+                    },
+                ],
             },
         }
         (export_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")

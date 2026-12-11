@@ -455,7 +455,6 @@ class TestModelSpec:
     def test_defaults(self) -> None:
         spec = ModelSpec()
         assert spec.n_obs_steps == 1
-        assert spec.chunk_size is None
         assert "observation_history" in ModelSpec.model_fields
         assert spec.observation_history is None
         assert spec.runner is None
@@ -463,38 +462,6 @@ class TestModelSpec:
         assert spec.preprocessors == []
         assert spec.postprocessors == []
         assert spec.callbacks == []
-
-    def test_chunk_size_omitted_when_none_and_roundtrips_when_set(self, tmp_path: Path) -> None:
-        without_chunk = Manifest(policy=PolicySpec(name="act"), model=ModelSpec(artifacts={"onnx": "act.onnx"}))
-        explicit_none = Manifest(
-            policy=PolicySpec(name="act"),
-            model=ModelSpec(chunk_size=None, artifacts={"onnx": "act.onnx"}),
-        )
-        assert "chunk_size" not in without_chunk.model.model_dump(exclude_defaults=True)
-        assert "chunk_size" not in explicit_none.model.model_dump(exclude_defaults=True)
-
-        path_without = tmp_path / "without.json"
-        path_none = tmp_path / "none.json"
-        without_chunk.save(path_without)
-        explicit_none.save(path_none)
-        assert path_without.read_text(encoding="utf-8") == path_none.read_text(encoding="utf-8")
-        assert "chunk_size" not in json.loads(path_without.read_text(encoding="utf-8"))["model"]
-
-        with_chunk = Manifest(
-            policy=PolicySpec(name="act"),
-            model=ModelSpec(chunk_size=50, artifacts={"onnx": "act.onnx"}),
-        )
-        path_with = tmp_path / "with.json"
-        with_chunk.save(path_with)
-        loaded = Manifest.load(path_with)
-        assert loaded.model.chunk_size == 50
-        assert json.loads(path_with.read_text(encoding="utf-8"))["model"]["chunk_size"] == 50
-
-    @pytest.mark.parametrize("value", [0, -1, True, False, 1.0, 1.5, "4"])
-    def test_chunk_size_requires_strict_positive_integer(self, value: Any) -> None:
-        with pytest.raises(ValidationError) as exc_info:
-            ModelSpec.model_validate({"chunk_size": value})
-        assert exc_info.value.errors()[0]["loc"] == ("chunk_size",)
 
     def test_unrelated_unknown_fields_remain_ignored(self) -> None:
         assert ModelSpec.model_validate({"custom_field": "value"}) == ModelSpec()
