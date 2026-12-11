@@ -175,7 +175,7 @@ its table, so arms that hang straight down reach below Studio's floor.
 If your arms carry an Intel RealSense D405 on each hand, start Studio's backend
 with `PHYSICALAI_OPENARM_WRIST_CAMERAS=d405`: Studio then draws the `_d405`
 models (`openarm_bimanual_d405.urdf`, `openarm_right_d405.urdf`), with the
-camera on its printed mount and its optical frame as the
+camera on its printed mount and its colour lens's optical frame as the
 `openarm_<side>_wrist_camera` link (z forward, x right, y down).
 
 The meshes are COLLADA files with the colours, specular highlights and smooth

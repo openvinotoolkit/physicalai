@@ -206,7 +206,7 @@
     </visual>
   </link>
   <joint name="openarm_wrist_camera_joint" type="fixed">
-    <origin xyz="0.113105 -0.015178 -0.096165" rpy="2.264256 0.162238 -1.570797"/>
+    <origin xyz="0.102742 -0.0043 -0.094438" rpy="2.269119 0.171042 -1.570796"/>
     <parent link="openarm_ee_base_link"/>
     <child link="openarm_wrist_camera"/>
   </joint>

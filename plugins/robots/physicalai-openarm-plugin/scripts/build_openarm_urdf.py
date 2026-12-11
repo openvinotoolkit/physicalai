@@ -20,14 +20,12 @@ mirrored so that no viewer has to handle a negative scale. There are no collisio
 URDFs are for display.
 
 Wrist cameras: the ``_d405`` URDFs add the Intel RealSense D405 on its printed mount
-(``scripts/assets/d405_wrist_mount.stl``, millimetres; the left mount is its mirror image) on each
-hand: the mount's round base sits on the hand's round +x face, as on our arms. The pose comes from
-the calibration of our two arms from board recordings (``MOUNT_FIT``, ``CAMERA_FIT``), made
-symmetric: the left arm's poses are mirrored into the right arm's frame and averaged with the right
-arm's, the base is then turned and moved to sit flush and centred on the face, and the left arm
-gets the mirror image, so the published model carries no per-unit calibration error. Each camera
-sits on an ``openarm_<side>_wrist_camera`` link: the camera's optical frame (z forward, x right,
-y down). The other URDFs are the stock arm.
+(``scripts/assets/d405_wrist_mount.stl``, the as-built part in millimetres) on each hand, placed as
+on our arms: the same part on both hands, not mirrored, its disc centred and flush on the gripper
+motor's round end cap (``MOUNT_POSE``), and the camera in its pocket (``OPTICAL_IN_PART``). The
+D405's colour lens is 9 mm off its centre, always on the same side, so the left and right cameras
+are not mirror images. Each camera sits on an ``openarm_<side>_wrist_camera`` link: the colour
+lens's optical frame (z forward, x right, y down). The other URDFs are the stock arm.
 
 The gripper: the driver reports the gripper motor in degrees, 0 (closed) to 65 (open) on the left
 and 0 to -65 on the right. Each side has a virtual ``openarm_<side>_gripper_joint`` (``revolute``,
@@ -116,26 +114,22 @@ CELL_BLACK = Material("cell_black", (0.247, 0.247, 0.247), 0.5 * SPECULAR_SCALE,
 """The Cell's lifter, which the arm's MJCF does not draw: ``cell_black`` of the MuJoCo plugin's ``openarm_cell``."""
 
 D405_ASSET = Path(__file__).resolve().parent / "assets" / "d405_wrist_mount.stl"
-MOUNT_FIT = {
-    "left": ((0.06697, -0.00879, -0.07833), (0.039412, -0.422902, 0.084006, -0.901412)),
-    "right": ((0.07671, 0.02649, -0.08091), (0.029416, 0.423714, 0.062699, 0.903144)),
+"""The as-built D405 wrist mount (STEP ``openarm wrist - Part 1``), millimetres, in the STEP part frame: the
+pocket's top at z = 0, the camera looking along -z, the disc at the +x end."""
+MOUNT_POSE = {
+    "left": ((0.141149955, -0.013322935, -0.095077318), (-0.262461471, -0.855265465, -2.941536003)),
+    "right": ((0.141149955, 0.013322935, -0.095077318), (0.262461471, -0.855265465, 2.941536003)),
 }
-"""The mount part's frame (the STL's, in metres; mirrored in y on the left) in ``openarm_<side>_ee_base_link``:
-position and quaternion (w, x, y, z), as calibrated on our arms (vials cell, 8 Dec 2026)."""
-CAMERA_FIT = {
-    "left": ((0.09839, -0.00586, -0.09395), (0.665263, -0.239635, 0.358438, -0.609526)),
-    "right": ((0.10812, 0.02430, -0.09664), (0.617819, -0.343946, 0.255276, -0.659419)),
-}
-"""The D405's camera frame in ``openarm_<side>_ee_base_link`` from the same calibration, in MuJoCo's camera
-convention (x right, y up, looking along -z)."""
-HAND_FACE = np.array([0.0451, -0.00109, -0.06607])
-"""Centre of the right hand's round +x end face (``ee_base_link_00``), where the mount's base sits."""
-MOUNT_BASE = np.array([0.03199, 0.02091, -0.02099])
-"""Centre of the mount's base (the face that touches the hand) in the part frame, metres."""
-MOUNT_BASE_NORMAL = np.array([-0.64, 0.0, 0.77])
-"""The base's normal in the part frame, from the hand into the mount."""
-MIRROR = np.diag([1.0, -1.0, 1.0])
-"""Mirror in y: the left arm is the right arm's mirror image."""
+"""The mount part frame in ``openarm_<side>_ee_base_link``: position (m) and URDF rpy (rad). The disc sits
+centred and flush on the gripper motor's round +x end cap, turned 180 -/+ 9.8 degrees (left/right) by its
+bolt pattern. From the as-built mount STEP (11 Dec 2026), checked against the 8 Dec 2026 board calibrations
+of our two arms (camera within 4.6 to 7.7 mm and 0.9 to 2.0 degrees)."""
+OPTICAL_IN_PART = ((0.024, -0.009, -0.030), (math.pi, 0.0, math.pi / 2))
+"""The D405's colour-lens optical frame in the mount part frame (same source): position (m) and URDF rpy
+(rad). The lens face is 30 mm below the part's top and the colour lens 9 mm along part -y from the pocket's
+centre; image right is part +y, image down part +x, forward part -z."""
+D405_CENTRE = np.array([0.009, 0.0, 0.0])
+"""Centre of the D405's front in the optical frame: 9 mm along x (image right) from the colour lens."""
 D405_PARTS = (
     ("d405_mount", Material("d405_mount_black", (0.04, 0.04, 0.045), 0.1, 20.0)),
     ("d405_body", Material("d405_body_grey", (0.2, 0.2, 0.22), 0.3, 40.0)),
@@ -422,71 +416,30 @@ def build_mesh(source: Source, file: str, scale: np.ndarray, material: Material,
     return before, len(mesh.faces)
 
 
-def _quat(rotation: np.ndarray) -> np.ndarray:
-    """Rotation matrix to a unit quaternion (w, x, y, z) with w >= 0.
+def rpy_to_matrix(rpy: tuple[float, float, float]) -> np.ndarray:
+    """URDF roll, pitch, yaw (fixed-axis x, y, z) to a rotation matrix.
 
     Returns:
-        The quaternion.
+        The 3x3 rotation matrix.
     """
-    w = math.sqrt(max(0.0, 1.0 + np.trace(rotation))) / 2
-    x = math.copysign(math.sqrt(max(0.0, 1.0 + rotation[0, 0] - rotation[1, 1] - rotation[2, 2])) / 2, rotation[2, 1] - rotation[1, 2])
-    y = math.copysign(math.sqrt(max(0.0, 1.0 - rotation[0, 0] + rotation[1, 1] - rotation[2, 2])) / 2, rotation[0, 2] - rotation[2, 0])
-    z = math.copysign(math.sqrt(max(0.0, 1.0 - rotation[0, 0] - rotation[1, 1] + rotation[2, 2])) / 2, rotation[1, 0] - rotation[0, 1])
-    quat = np.array([w, x, y, z])
-    return quat / np.linalg.norm(quat)
-
-
-def _mean_rotation(first: np.ndarray, second: np.ndarray) -> np.ndarray:
-    """The rotation halfway between two close ones (normalised mean of their quaternions).
-
-    Returns:
-        The rotation matrix.
-    """
-    a, b = _quat(first), _quat(second)
-    return quat_to_matrix(a + (b if a @ b >= 0 else -b))
-
-
-def _align(vector: np.ndarray, target: np.ndarray) -> np.ndarray:
-    """The smallest rotation that turns *vector* onto *target*.
-
-    Returns:
-        The rotation matrix.
-    """
-    a, b = vector / np.linalg.norm(vector), target / np.linalg.norm(target)
-    axis, cos = np.cross(a, b), float(a @ b)
-    k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
-    return np.eye(3) + k + k @ k / (1.0 + cos)
+    (cr, sr), (cp, sp), (cy, sy) = ((math.cos(a), math.sin(a)) for a in rpy)
+    return np.array([
+        [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+        [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+        [-sp, cp * sr, cp * cr],
+    ])
 
 
 def d405_mount(side: str) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]:
-    """The symmetric mount and camera poses in ``openarm_<side>_ee_base_link`` (see the module docstring).
+    """The mount and camera poses in ``openarm_<side>_ee_base_link`` (see the module docstring).
 
     Returns:
-        The mount part frame (position, rotation; the left part is mirrored in y) and the camera's optical
-        frame (position, rotation with columns x right, y down, z forward).
+        The mount part frame and the camera's optical frame (columns x right, y down, z forward), each as
+        position and rotation.
     """
-    flip_x = np.diag([-1.0, 1.0, 1.0])  # keeps a mirrored camera frame right-handed: its x still points right
-    fits = {}
-    for fit_side in ("left", "right"):
-        part_pos, part_quat = (np.array(v, dtype=np.float64) for v in MOUNT_FIT[fit_side])
-        cam_pos, cam_quat = (np.array(v, dtype=np.float64) for v in CAMERA_FIT[fit_side])
-        part_rot, cam_rot = quat_to_matrix(part_quat), quat_to_matrix(cam_quat)
-        if fit_side == "left":  # into the right arm's frame
-            part_pos, part_rot = MIRROR @ part_pos, MIRROR @ part_rot @ MIRROR
-            cam_pos, cam_rot = MIRROR @ cam_pos, MIRROR @ cam_rot @ flip_x
-        # The camera in the part frame: the same for both arms on a symmetric mount.
-        fits[fit_side] = (part_pos, part_rot, part_rot.T @ (cam_pos - part_pos), part_rot.T @ cam_rot)
-    (pos_l, rot_l, cam_pos_l, cam_rot_l), (pos_r, rot_r, cam_pos_r, cam_rot_r) = fits["left"], fits["right"]
-    part_rot = _mean_rotation(rot_l, rot_r)
-    part_rot = _align(part_rot @ MOUNT_BASE_NORMAL, np.array([1.0, 0.0, 0.0])) @ part_rot  # base flush on the face
-    part_pos = HAND_FACE - part_rot @ MOUNT_BASE  # base centred on the face
-    cam_in_part = ((cam_pos_l + cam_pos_r) / 2, _mean_rotation(cam_rot_l, cam_rot_r))
-    cam_pos, cam_rot = part_pos + part_rot @ cam_in_part[0], part_rot @ cam_in_part[1]
-    if side == "left":
-        part_pos, part_rot = MIRROR @ part_pos, MIRROR @ part_rot @ MIRROR
-        cam_pos, cam_rot = MIRROR @ cam_pos, MIRROR @ cam_rot @ flip_x
-    optical = cam_rot @ np.diag([1.0, -1.0, -1.0])  # MuJoCo camera (y up, z back) -> optical (y down, z forward)
-    return (part_pos, part_rot), (cam_pos, optical)
+    part_pos, part_rot = np.array(MOUNT_POSE[side][0]), rpy_to_matrix(MOUNT_POSE[side][1])
+    lens_pos, lens_rot = np.array(OPTICAL_IN_PART[0]), rpy_to_matrix(OPTICAL_IN_PART[1])
+    return (part_pos, part_rot), (part_pos + part_rot @ lens_pos, part_rot @ lens_rot)
 
 
 def d405_pose(side: str) -> tuple[np.ndarray, np.ndarray]:
@@ -502,14 +455,17 @@ def build_d405(side: str, out: Path) -> None:
     """Write *side*'s D405 on its mount, in the camera's optical frame, as one COLLADA file."""
     (part_pos, part_rot), (cam_pos, optical) = d405_mount(side)
     part = trimesh.load(D405_ASSET, force="mesh")
-    vertices, faces = np.asarray(part.vertices) / 1000.0, np.asarray(part.faces)
-    if side == "left":  # the left mount is the mirror image: mirror the part, then turn its faces back
-        vertices, faces = vertices @ MIRROR, faces[:, ::-1]
-    mount_vertices = ((vertices @ part_rot.T + part_pos) - cam_pos) @ optical
-    mount = trimesh.Trimesh(mount_vertices, faces, process=True)
-    # The camera (42 x 42 x 23 mm) behind its lens face, and the lens window in front, in the optical frame.
-    body = trimesh.creation.box(extents=(0.042, 0.042, 0.023), transform=trimesh.transformations.translation_matrix((0, 0, -0.0115)))
-    glass = trimesh.creation.box(extents=(0.034, 0.016, 0.001), transform=trimesh.transformations.translation_matrix((0, 0, 0.0003)))
+    mount_vertices = ((np.asarray(part.vertices) / 1000.0 @ part_rot.T + part_pos) - cam_pos) @ optical
+    mount = trimesh.Trimesh(mount_vertices, np.asarray(part.faces), process=True)
+    # The camera (42 x 42 x 23 mm) behind its front, and the lens window in front, centred on the camera.
+    body = trimesh.creation.box(
+        extents=(0.042, 0.042, 0.023),
+        transform=trimesh.transformations.translation_matrix(D405_CENTRE + (0, 0, -0.0115)),
+    )
+    glass = trimesh.creation.box(
+        extents=(0.034, 0.016, 0.001),
+        transform=trimesh.transformations.translation_matrix(D405_CENTRE + (0, 0, 0.0003)),
+    )
     meshes = {"d405_mount": smooth(mount), "d405_body": smooth(body), "d405_glass": smooth(glass)}
     write_dae(out, [(meshes[name], material) for name, material in D405_PARTS])
 
