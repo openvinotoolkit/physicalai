@@ -1,0 +1,815 @@
+{
+  "_source": "intel-cexd on 2026-12-11: two Orbbec Gemini 305 after both moved to other USB ports, plus the IPU7 ISYS nodes. 'nodes' is pynokhwa 0.1.4 query(only_usable=False) as upstream-main physicalai reports it; 'sysfs' is /sys/class/video4linux/videoN: the resolved 'device' link and the 'index' file. 'usb_devices' holds the USB device descriptors. USB interface directories have bInterfaceNumber and subsystem -> /sys/bus/usb, the IPU PCI device subsystem -> /sys/bus/pci. 'saved_identities' are the fingerprints Studio stored before the move. No camera was opened.",
+  "saved_identities": {
+    "gripper": {
+      "bus": "usb-0000:00:0d.0-2.1",
+      "index": 12,
+      "interface": "1.4",
+      "sensor": "",
+      "serial": "CV2T66100093",
+      "stream": 0
+    },
+    "overview": {
+      "bus": "usb-0000:00:14.0-1",
+      "index": 16,
+      "interface": "1.4",
+      "sensor": "",
+      "serial": "CV2T661000T1",
+      "stream": 0
+    }
+  },
+  "usb_devices": {
+    "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.1": {
+      "idVendor": "2bc5",
+      "idProduct": "0840",
+      "serial": "CV2T66100093"
+    },
+    "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.4/2-1.4.2": {
+      "idVendor": "2bc5",
+      "idProduct": "0840",
+      "serial": "CV2T661000T1"
+    }
+  },
+  "nodes": [
+    {
+      "index": 0,
+      "name": "Intel IPU7 ISYS Capture 0",
+      "description": "Video4Linux Device @ /dev/video0",
+      "device_meta_json": {
+        "index": 0,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 0
+      }
+    },
+    {
+      "index": 1,
+      "name": "Intel IPU7 ISYS Capture 1",
+      "description": "Video4Linux Device @ /dev/video1",
+      "device_meta_json": {
+        "index": 1,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 1
+      }
+    },
+    {
+      "index": 2,
+      "name": "Intel IPU7 ISYS Capture 2",
+      "description": "Video4Linux Device @ /dev/video2",
+      "device_meta_json": {
+        "index": 2,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 2
+      }
+    },
+    {
+      "index": 3,
+      "name": "Intel IPU7 ISYS Capture 3",
+      "description": "Video4Linux Device @ /dev/video3",
+      "device_meta_json": {
+        "index": 3,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 3
+      }
+    },
+    {
+      "index": 4,
+      "name": "Intel IPU7 ISYS Capture 4",
+      "description": "Video4Linux Device @ /dev/video4",
+      "device_meta_json": {
+        "index": 4,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 4
+      }
+    },
+    {
+      "index": 5,
+      "name": "Intel IPU7 ISYS Capture 5",
+      "description": "Video4Linux Device @ /dev/video5",
+      "device_meta_json": {
+        "index": 5,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 5
+      }
+    },
+    {
+      "index": 6,
+      "name": "Intel IPU7 ISYS Capture 6",
+      "description": "Video4Linux Device @ /dev/video6",
+      "device_meta_json": {
+        "index": 6,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 6
+      }
+    },
+    {
+      "index": 7,
+      "name": "Intel IPU7 ISYS Capture 7",
+      "description": "Video4Linux Device @ /dev/video7",
+      "device_meta_json": {
+        "index": 7,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 7
+      }
+    },
+    {
+      "index": 8,
+      "name": "Intel IPU7 ISYS Capture 8",
+      "description": "Video4Linux Device @ /dev/video8",
+      "device_meta_json": {
+        "index": 8,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 8
+      }
+    },
+    {
+      "index": 9,
+      "name": "Intel IPU7 ISYS Capture 9",
+      "description": "Video4Linux Device @ /dev/video9",
+      "device_meta_json": {
+        "index": 9,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 9
+      }
+    },
+    {
+      "index": 10,
+      "name": "Intel IPU7 ISYS Capture 10",
+      "description": "Video4Linux Device @ /dev/video10",
+      "device_meta_json": {
+        "index": 10,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 10
+      }
+    },
+    {
+      "index": 11,
+      "name": "Intel IPU7 ISYS Capture 11",
+      "description": "Video4Linux Device @ /dev/video11",
+      "device_meta_json": {
+        "index": 11,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 11
+      }
+    },
+    {
+      "index": 12,
+      "name": "Intel IPU7 ISYS Capture 12",
+      "description": "Video4Linux Device @ /dev/video12",
+      "device_meta_json": {
+        "index": 12,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 12
+      }
+    },
+    {
+      "index": 13,
+      "name": "Intel IPU7 ISYS Capture 13",
+      "description": "Video4Linux Device @ /dev/video13",
+      "device_meta_json": {
+        "index": 13,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 13
+      }
+    },
+    {
+      "index": 14,
+      "name": "Intel IPU7 ISYS Capture 14",
+      "description": "Video4Linux Device @ /dev/video14",
+      "device_meta_json": {
+        "index": 14,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 14
+      }
+    },
+    {
+      "index": 15,
+      "name": "Intel IPU7 ISYS Capture 15",
+      "description": "Video4Linux Device @ /dev/video15",
+      "device_meta_json": {
+        "index": 15,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 15
+      }
+    },
+    {
+      "index": 16,
+      "name": "Intel IPU7 ISYS Capture 16",
+      "description": "Video4Linux Device @ /dev/video16",
+      "device_meta_json": {
+        "index": 16,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 16
+      }
+    },
+    {
+      "index": 17,
+      "name": "Intel IPU7 ISYS Capture 17",
+      "description": "Video4Linux Device @ /dev/video17",
+      "device_meta_json": {
+        "index": 17,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 17
+      }
+    },
+    {
+      "index": 18,
+      "name": "Intel IPU7 ISYS Capture 18",
+      "description": "Video4Linux Device @ /dev/video18",
+      "device_meta_json": {
+        "index": 18,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 18
+      }
+    },
+    {
+      "index": 19,
+      "name": "Intel IPU7 ISYS Capture 19",
+      "description": "Video4Linux Device @ /dev/video19",
+      "device_meta_json": {
+        "index": 19,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 19
+      }
+    },
+    {
+      "index": 20,
+      "name": "Intel IPU7 ISYS Capture 20",
+      "description": "Video4Linux Device @ /dev/video20",
+      "device_meta_json": {
+        "index": 20,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 20
+      }
+    },
+    {
+      "index": 21,
+      "name": "Intel IPU7 ISYS Capture 21",
+      "description": "Video4Linux Device @ /dev/video21",
+      "device_meta_json": {
+        "index": 21,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 21
+      }
+    },
+    {
+      "index": 22,
+      "name": "Intel IPU7 ISYS Capture 22",
+      "description": "Video4Linux Device @ /dev/video22",
+      "device_meta_json": {
+        "index": 22,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 22
+      }
+    },
+    {
+      "index": 23,
+      "name": "Intel IPU7 ISYS Capture 23",
+      "description": "Video4Linux Device @ /dev/video23",
+      "device_meta_json": {
+        "index": 23,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 23
+      }
+    },
+    {
+      "index": 24,
+      "name": "Intel IPU7 ISYS Capture 24",
+      "description": "Video4Linux Device @ /dev/video24",
+      "device_meta_json": {
+        "index": 24,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 24
+      }
+    },
+    {
+      "index": 25,
+      "name": "Intel IPU7 ISYS Capture 25",
+      "description": "Video4Linux Device @ /dev/video25",
+      "device_meta_json": {
+        "index": 25,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 25
+      }
+    },
+    {
+      "index": 26,
+      "name": "Intel IPU7 ISYS Capture 26",
+      "description": "Video4Linux Device @ /dev/video26",
+      "device_meta_json": {
+        "index": 26,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 26
+      }
+    },
+    {
+      "index": 27,
+      "name": "Intel IPU7 ISYS Capture 27",
+      "description": "Video4Linux Device @ /dev/video27",
+      "device_meta_json": {
+        "index": 27,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 27
+      }
+    },
+    {
+      "index": 28,
+      "name": "Intel IPU7 ISYS Capture 28",
+      "description": "Video4Linux Device @ /dev/video28",
+      "device_meta_json": {
+        "index": 28,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 28
+      }
+    },
+    {
+      "index": 29,
+      "name": "Intel IPU7 ISYS Capture 29",
+      "description": "Video4Linux Device @ /dev/video29",
+      "device_meta_json": {
+        "index": 29,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 29
+      }
+    },
+    {
+      "index": 30,
+      "name": "Intel IPU7 ISYS Capture 30",
+      "description": "Video4Linux Device @ /dev/video30",
+      "device_meta_json": {
+        "index": 30,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 30
+      }
+    },
+    {
+      "index": 31,
+      "name": "Intel IPU7 ISYS Capture 31",
+      "description": "Video4Linux Device @ /dev/video31",
+      "device_meta_json": {
+        "index": 31,
+        "serial": "",
+        "bus": "PCI:0000:00:05.0",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:05.0",
+        "index": 31
+      }
+    },
+    {
+      "index": 32,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video32",
+      "device_meta_json": {
+        "index": 32,
+        "serial": "CV2T66100093",
+        "bus": "usb-0000:00:0d.0-1.1",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.1/2-1.1:1.0",
+        "index": 0
+      }
+    },
+    {
+      "index": 33,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video33",
+      "device_meta_json": {
+        "index": 33,
+        "serial": "CV2T66100093",
+        "bus": "usb-0000:00:0d.0-1.1",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.1/2-1.1:1.0",
+        "index": 1
+      }
+    },
+    {
+      "index": 34,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video34",
+      "device_meta_json": {
+        "index": 34,
+        "serial": "CV2T66100093",
+        "bus": "usb-0000:00:0d.0-1.1",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.1/2-1.1:1.0",
+        "index": 2
+      }
+    },
+    {
+      "index": 35,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video35",
+      "device_meta_json": {
+        "index": 35,
+        "serial": "CV2T66100093",
+        "bus": "usb-0000:00:0d.0-1.1",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.1/2-1.1:1.0",
+        "index": 3
+      }
+    },
+    {
+      "index": 36,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video36",
+      "device_meta_json": {
+        "index": 36,
+        "serial": "CV2T66100093",
+        "bus": "usb-0000:00:0d.0-1.1",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.1/2-1.1:1.0",
+        "index": 4
+      }
+    },
+    {
+      "index": 37,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video37",
+      "device_meta_json": {
+        "index": 37,
+        "serial": "CV2T66100093",
+        "bus": "usb-0000:00:0d.0-1.1",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.1/2-1.1:1.0",
+        "index": 5
+      }
+    },
+    {
+      "index": 38,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video38",
+      "device_meta_json": {
+        "index": 38,
+        "serial": "CV2T66100093",
+        "bus": "usb-0000:00:0d.0-1.1",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.1/2-1.1:1.4",
+        "index": 0
+      }
+    },
+    {
+      "index": 39,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video39",
+      "device_meta_json": {
+        "index": 39,
+        "serial": "CV2T66100093",
+        "bus": "usb-0000:00:0d.0-1.1",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.1/2-1.1:1.4",
+        "index": 1
+      }
+    },
+    {
+      "index": 40,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video40",
+      "device_meta_json": {
+        "index": 40,
+        "serial": "CV2T66100093",
+        "bus": "usb-0000:00:0d.0-1.1",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.1/2-1.1:1.6",
+        "index": 0
+      }
+    },
+    {
+      "index": 41,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video41",
+      "device_meta_json": {
+        "index": 41,
+        "serial": "CV2T66100093",
+        "bus": "usb-0000:00:0d.0-1.1",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.1/2-1.1:1.6",
+        "index": 1
+      }
+    },
+    {
+      "index": 42,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video42",
+      "device_meta_json": {
+        "index": 42,
+        "serial": "CV2T661000T1",
+        "bus": "usb-0000:00:0d.0-1.4.2",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.4/2-1.4.2/2-1.4.2:1.0",
+        "index": 0
+      }
+    },
+    {
+      "index": 43,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video43",
+      "device_meta_json": {
+        "index": 43,
+        "serial": "CV2T661000T1",
+        "bus": "usb-0000:00:0d.0-1.4.2",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.4/2-1.4.2/2-1.4.2:1.0",
+        "index": 1
+      }
+    },
+    {
+      "index": 44,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video44",
+      "device_meta_json": {
+        "index": 44,
+        "serial": "CV2T661000T1",
+        "bus": "usb-0000:00:0d.0-1.4.2",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.4/2-1.4.2/2-1.4.2:1.0",
+        "index": 2
+      }
+    },
+    {
+      "index": 45,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video45",
+      "device_meta_json": {
+        "index": 45,
+        "serial": "CV2T661000T1",
+        "bus": "usb-0000:00:0d.0-1.4.2",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.4/2-1.4.2/2-1.4.2:1.0",
+        "index": 3
+      }
+    },
+    {
+      "index": 46,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video46",
+      "device_meta_json": {
+        "index": 46,
+        "serial": "CV2T661000T1",
+        "bus": "usb-0000:00:0d.0-1.4.2",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.4/2-1.4.2/2-1.4.2:1.0",
+        "index": 4
+      }
+    },
+    {
+      "index": 47,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video47",
+      "device_meta_json": {
+        "index": 47,
+        "serial": "CV2T661000T1",
+        "bus": "usb-0000:00:0d.0-1.4.2",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.4/2-1.4.2/2-1.4.2:1.0",
+        "index": 5
+      }
+    },
+    {
+      "index": 48,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video48",
+      "device_meta_json": {
+        "index": 48,
+        "serial": "CV2T661000T1",
+        "bus": "usb-0000:00:0d.0-1.4.2",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.4/2-1.4.2/2-1.4.2:1.4",
+        "index": 0
+      }
+    },
+    {
+      "index": 49,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video49",
+      "device_meta_json": {
+        "index": 49,
+        "serial": "CV2T661000T1",
+        "bus": "usb-0000:00:0d.0-1.4.2",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.4/2-1.4.2/2-1.4.2:1.4",
+        "index": 1
+      }
+    },
+    {
+      "index": 50,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video50",
+      "device_meta_json": {
+        "index": 50,
+        "serial": "CV2T661000T1",
+        "bus": "usb-0000:00:0d.0-1.4.2",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.4/2-1.4.2/2-1.4.2:1.6",
+        "index": 0
+      }
+    },
+    {
+      "index": 51,
+      "name": "Orbbec Gemini 305: Orbbec Gemin",
+      "description": "Video4Linux Device @ /dev/video51",
+      "device_meta_json": {
+        "index": 51,
+        "serial": "CV2T661000T1",
+        "bus": "usb-0000:00:0d.0-1.4.2",
+        "sensor": ""
+      },
+      "sysfs": {
+        "device": "/sys/devices/pci0000:00/0000:00:0d.0/usb2/2-1/2-1.4/2-1.4.2/2-1.4.2:1.6",
+        "index": 1
+      }
+    }
+  ]
+}
