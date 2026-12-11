@@ -97,6 +97,38 @@ class RuntimeAdapter(ABC):
         """
         return "cpu"
 
+    def unsafe_device_reason(self, model_path: Path, device: str) -> str | None:  # noqa: PLR6301, ARG002
+        """Say why ``model_path`` would run incorrectly (not just slowly) on ``device``.
+
+        Args:
+            model_path: Model file that is about to be loaded.
+            device: Device it would be loaded on.
+
+        Returns:
+            A short reason, or None when nothing is known against the device.
+        """
+        return None
+
+    def load_warning(self, model_path: Path, device: str) -> str | None:  # noqa: PLR6301, ARG002
+        """Say what is wrong with ``model_path`` on ``device`` that is worth a warning but not a move.
+
+        Args:
+            model_path: Model file that is about to be loaded.
+            device: Device it will be loaded on.
+
+        Returns:
+            A short note, or None.
+        """
+        return None
+
+    def fallback_device(self) -> str | None:  # noqa: PLR6301
+        """Get the device to retry on when the device ``default_device()`` picked fails to load.
+
+        Returns:
+            A device name, or None when there is nothing safer to fall back to.
+        """
+        return None
+
     def __repr__(self) -> str:
         """Return string representation of the adapter."""
         return f"{self.__class__.__name__}(device={self.device})"

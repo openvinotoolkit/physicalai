@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import gc
 import re
 import time
 from collections import deque
@@ -60,6 +61,22 @@ def _training_camera_order(features: list[InferenceFeature]) -> list[str]:
         if feature.ftype == InferenceFeatureType.VISUAL and feature.name.startswith(prefix)
     ]
     return names if len(names) > 1 else []
+
+
+def _close_before_retry(adapter: RuntimeAdapter, device: str) -> None:
+    """Close an adapter before loading the model elsewhere, or refuse to retry.
+
+    A close that fails may leave device memory or a worker behind; loading a
+    second copy next to it is how a box runs out of memory, so stop instead.
+
+    Raises:
+        RuntimeError: If ``close()`` raises.
+    """
+    try:
+        adapter.close()
+    except Exception as e:
+        msg = f"Could not release the adapter for {device}; not retrying on another device"
+        raise RuntimeError(msg) from e
 
 
 # NumPy dtype of each element type the manifest can declare for an RTC input.
@@ -193,7 +210,8 @@ class InferenceModel:
             backend = self._detect_backend_from_manifest() or self._detect_backend()
         self.backend: str = str(backend)
 
-        if device == "auto":
+        auto_device = device == "auto"
+        if auto_device:
             device = self._detect_device()
         self.device = device
 
@@ -204,12 +222,7 @@ class InferenceModel:
             self.device,
         )
 
-        self.adapter: RuntimeAdapter = get_adapter(self.backend, device=device, **adapter_kwargs)
-        model_path = self._get_model_path()
-        compile_started = time.monotonic()
-        logger.info("Compiling {} model on {}...", self.backend, self.device)
-        self.adapter.load(model_path)
-        logger.info("Model compiled in {:.1f}s", time.monotonic() - compile_started)
+        self.adapter: RuntimeAdapter = self._load_adapter(auto_device=auto_device, adapter_kwargs=adapter_kwargs)
 
         self.runner: InferenceRunner = runner if runner is not None else get_runner(self.manifest)
 
@@ -734,6 +747,84 @@ class InferenceModel:
 
         msg = f"Cannot detect backend from files in {self.export_dir}"
         raise ValueError(msg)
+
+    def _load_adapter(self, *, auto_device: bool, adapter_kwargs: dict[str, Any]) -> RuntimeAdapter:
+        """Create the adapter for ``self.device`` and compile the model on it.
+
+        When the device came from ``device="auto"`` and compiling fails there
+        (a GPU without room for the model, say), retries on the adapter's
+        fallback device. Before ``"auto"`` preferred GPUs it always meant the
+        CPU, so a model that loaded then still loads now. ``self.device`` is
+        updated to the device actually used.
+
+        Args:
+            auto_device: Whether ``self.device`` was picked by ``device="auto"``.
+            adapter_kwargs: Extra adapter arguments.
+
+        Returns:
+            The adapter with the model loaded.
+
+        Raises:
+            RuntimeError: If compiling fails on a device that was chosen
+                explicitly, or on the fallback device too.
+        """
+        model_path = self._get_model_path()
+        adapter = get_adapter(self.backend, device=self.device, **adapter_kwargs)
+        reason = adapter.unsafe_device_reason(model_path, self.device)
+        if isinstance(reason, str) and reason:  # test doubles and third-party adapters may return anything
+            fallback = adapter.fallback_device() if auto_device else None
+            if fallback is not None and fallback != self.device:
+                logger.warning(
+                    "Device 'auto' keeps this model on {} instead of {}, which only keeps its old behaviour: {}. "
+                    "Re-export it with a current Physical AI Studio, which takes the start noise as a model input.",
+                    fallback,
+                    self.device,
+                    reason,
+                )
+                _close_before_retry(adapter, self.device)
+                self.device = fallback
+                adapter = get_adapter(self.backend, device=fallback, **adapter_kwargs)
+            else:
+                logger.warning(
+                    "Loading on {} as requested, but {}. Re-export the model with a current Physical AI Studio, "
+                    "which takes the start noise as a model input.",
+                    self.device,
+                    reason,
+                )
+        else:
+            note = adapter.load_warning(model_path, self.device)
+            if isinstance(note, str) and note:
+                logger.warning(
+                    "{}. Re-export the model with a current Physical AI Studio, which takes the start noise as a "
+                    "model input.",
+                    note,
+                )
+        compile_started = time.monotonic()
+        logger.info("Compiling {} model on {}...", self.backend, self.device)
+        failure: str | None = None
+        fallback: str | None = None
+        try:
+            adapter.load(model_path)
+        except RuntimeError as e:
+            fallback = adapter.fallback_device() if auto_device else None
+            if fallback is None or fallback == self.device:
+                raise
+            failure = " ".join(str(e).split())
+        if failure is not None and fallback is not None:
+            # Outside the except block, so the traceback and the failed load's
+            # frames (OpenVINO core, model graph) are gone before the retry.
+            logger.warning(
+                "Model failed to compile on {} ({}); device 'auto' falls back to {}", self.device, failure, fallback
+            )
+            _close_before_retry(adapter, self.device)
+            del adapter
+            gc.collect()
+            self.device = fallback
+            adapter = get_adapter(self.backend, device=fallback, **adapter_kwargs)
+            compile_started = time.monotonic()
+            adapter.load(model_path)
+        logger.info("Model compiled in {:.1f}s", time.monotonic() - compile_started)
+        return adapter
 
     def _detect_device(self) -> str:
         """Auto-detect best available device using adapter-native detection.

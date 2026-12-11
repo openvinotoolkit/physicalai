@@ -19,6 +19,31 @@ InferenceModel(
 The model can be constructed directly from an export directory or nested in a
 trusted workflow `Config`.
 
+## Device selection
+
+`device="auto"` (the default) lets the backend choose:
+
+- OpenVINO lists the devices it can use and picks a discrete Intel GPU, then an
+  integrated one, then `CPU`. It never picks `NPU`; pass `device="NPU"` to use
+  it. The choice is logged, for example
+  `OpenVINO device 'auto' chose GPU (available: CPU, GPU)`.
+- If the model fails to compile on the chosen GPU (not enough memory, a driver
+  problem), it is loaded on `CPU` instead and a warning gives the reason.
+- If the model draws random numbers inside its graph (pi05 exported before its
+  start noise became a model input), it stays on `CPU` with a warning, and so
+  does a graph that cannot be checked. This only keeps the old behaviour; it
+  does not make the model correct. OpenVINO's GPU plugin would return the same
+  noise on every call, and even on the CPU this in-graph noise is skewed and
+  sometimes NaN. Re-export such a model with a current Physical AI Studio,
+  whichever device you use. An explicit `device="GPU"` is kept, with the same
+  warning, and loading such a model on `CPU` logs a warning too.
+- If closing the failed GPU load raises, the CPU retry is not attempted and the
+  error is raised, so two copies of the model are never held at once.
+- ONNX Runtime uses `cpu`.
+
+To keep OpenVINO on the CPU, pass `device="CPU"`. A device you pass explicitly
+is never replaced: if it fails to load, the error is raised.
+
 ## Constructors
 
 ```python
