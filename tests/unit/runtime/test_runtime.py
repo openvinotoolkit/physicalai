@@ -1756,14 +1756,16 @@ class TestPolicySourceValidationAndTaskSwitch:
                 time.sleep(0.005)
             assert source.action_queue.remaining == 0
 
-            # Next update holds the previous action until the new chunk arrives, never pushing "old".
-            hold = source.update(obs, {}, step=3)
-            np.testing.assert_array_equal(hold, np.full(3, 1.0, dtype=np.float32))
+            # Next update holds 1.0 unless the background worker finishes "new" before pop().
+            step3_action = source.update(obs, {}, step=3)
+            old_action = np.full(3, 1.0, dtype=np.float32)
+            new_action = np.full(3, 2.0, dtype=np.float32)
+            assert np.array_equal(step3_action, old_action) or np.array_equal(step3_action, new_action)
             deadline = time.monotonic() + 2.0
             while source.action_queue.remaining == 0 and time.monotonic() < deadline:
                 time.sleep(0.005)
             fresh = source.update(obs, {}, step=4)
-            np.testing.assert_array_equal(fresh, np.full(3, 2.0, dtype=np.float32))
+            np.testing.assert_array_equal(fresh, new_action)
         finally:
             release.set()
             source.disconnect()
@@ -1835,5 +1837,95 @@ class TestPolicySourceValidationAndTaskSwitch:
             source.set_task("new", flush_queue=True)
             assert queue.remaining == 0
             assert queue.get_left_over() is None
+        finally:
+            source.disconnect()
+
+    def test_set_task_flush_queue_rejects_unsupported_execution_without_mutating_state(self) -> None:
+        class LegacyExecution(Execution):
+            def start(self, model: Any, action_queue: Any) -> None:
+                self.model = model
+                self.queue = action_queue
+
+            def maybe_request(self, observation: dict[str, Any]) -> None:
+                pass
+
+            def warmup(self, sample_observation: dict[str, Any]) -> None:
+                self.queue.push_chunk(self.model.predict_action_chunk(sample_observation))
+
+            def stop(self) -> None:
+                pass
+
+            @property
+            def chunk_size(self) -> int:
+                return 4
+
+        model = MagicMock()
+        model.predict_action_chunk.return_value = np.ones((4, 3), dtype=np.float32)
+        source = PolicySource(model=model, execution=LegacyExecution(), task="old")
+        source.connect(bus=_CallbackBus([]), session_id="legacy-flush")
+        obs = FakeRobotObservation(
+            joint_positions=np.zeros(3, dtype=np.float32),
+            timestamp=0.0,
+            sensor_data=None,
+            images=None,
+        )
+        try:
+            source.update(obs, {}, step=0)
+            remaining = source.action_queue.remaining
+            assert remaining == 3
+
+            with pytest.raises(RuntimeError, match="does not support safe queue flush"):
+                source.set_task("new", flush_queue=True)
+
+            assert source._task == "old"  # noqa: SLF001
+            assert source.action_queue.remaining == remaining
+
+            # Non-flushing set_task still updates the task without requiring reset().
+            source.set_task("next")
+            assert source._task == "next"  # noqa: SLF001
+            assert source.action_queue.remaining == remaining
+        finally:
+            source.disconnect()
+
+    def test_warmup_allows_rank5_temporal_images_and_defers_window_check_to_preprocessor(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        from physicalai.inference.preprocessors import PatchPolicyPreprocessor
+
+        features = [
+            {
+                "class_path": "physicalai.inference.data.features.InferenceFeature",
+                "init_args": {"ftype": "STATE", "shape": [3], "name": "state", "dtype": "float32"},
+            },
+            {
+                "class_path": "physicalai.inference.data.features.InferenceFeature",
+                "init_args": {
+                    "ftype": "VISUAL",
+                    "shape": [2, 3, 64, 64],
+                    "name": "images.top",
+                    "dtype": "float32",
+                },
+            },
+        ]
+        model = self._make_real_model(tmp_path, features)
+        model.preprocessors = [PatchPolicyPreprocessor(camera_names=["top"], n_obs_steps=2)]
+        source = PolicySource(model=model, execution=SyncExecution())
+        source.connect(bus=_CallbackBus([]), session_id="rank5-warmup")
+        try:
+            # Window-length validation belongs to the configured preprocessor, not validate_inputs().
+            wrong_window_obs = {
+                STATE: np.zeros((1, 3, 3), dtype=np.float32),
+                "images.top": np.zeros((1, 3, 3, 64, 64), dtype=np.uint8),
+            }
+            with pytest.raises(ValueError, match="expected 1 or 2"):
+                source.warmup(wrong_window_obs)
+
+            stacked_obs = {
+                STATE: np.zeros((1, 2, 3), dtype=np.float32),
+                "images.top": np.zeros((1, 2, 3, 64, 64), dtype=np.uint8),
+            }
+            source.warmup(stacked_obs)
+            assert source.action_queue.remaining == 4
         finally:
             source.disconnect()

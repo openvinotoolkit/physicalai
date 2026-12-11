@@ -46,7 +46,8 @@ _OBS_IMAGE = "observation.image"
 _OBS_IMAGES_PREFIX = f"observation.{IMAGES}."
 _OBS_STATE = f"observation.{STATE}"
 _NUMERIC_KINDS = frozenset({"f", "u", "i"})
-_IMAGE_RANKS = frozenset({3, 4})
+_IMAGE_RANKS = frozenset({3, 4, 5})
+_IMAGE_WINDOW_RANKS = frozenset({3, 4})
 _STATE_RANKS = frozenset({1, 2, 3})
 _STATE_WINDOW_RANKS = frozenset({1, 2})
 
@@ -170,16 +171,21 @@ def _resolve_visual_input(
     raise ValueError(msg)
 
 
-def _validate_single_image(name: str, value: Any) -> None:  # noqa: ANN401
+def _validate_single_image(
+    name: str,
+    value: Any,  # noqa: ANN401
+    *,
+    allowed_ranks: frozenset[int],
+) -> None:
     if value is None or isinstance(value, (str, bytes, Mapping)):
-        msg = f"Visual input {name!r} must be a 3D or 4D array, got {type(value).__name__}"
+        msg = f"Visual input {name!r} must be a numeric array, got {type(value).__name__}"
         raise ValueError(msg)
     arr = np.asarray(value)
     if arr.dtype.kind not in _NUMERIC_KINDS:
         msg = f"Visual input {name!r} must have a numeric dtype, got {arr.dtype}"
         raise ValueError(msg)
-    if arr.ndim not in _IMAGE_RANKS:
-        msg = f"Visual input {name!r} must be 3D or 4D, got shape {arr.shape}"
+    if arr.ndim not in allowed_ranks:
+        msg = f"Visual input {name!r} must have rank in {sorted(allowed_ranks)}, got shape {arr.shape}"
         raise ValueError(msg)
     if arr.size == 0:
         msg = f"Visual input {name!r} must be non-empty, got shape {arr.shape}"
@@ -192,9 +198,9 @@ def _validate_visual_value(name: str, value: Any) -> None:  # noqa: ANN401
             msg = f"Visual input {name!r} has an empty observation window"
             raise ValueError(msg)
         for index, frame in enumerate(value):
-            _validate_single_image(f"{name}[{index}]", frame)
+            _validate_single_image(f"{name}[{index}]", frame, allowed_ranks=_IMAGE_WINDOW_RANKS)
         return
-    _validate_single_image(name, value)
+    _validate_single_image(name, value, allowed_ranks=_IMAGE_RANKS)
 
 
 def _is_safe_policy_name(name: str) -> bool:

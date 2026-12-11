@@ -78,17 +78,22 @@ class PolicySource(ActionSource):
             flush_queue: When ``True``, immediately discard queued actions and
                 invalidate any in-flight inference from the previous task so the
                 next update requests fresh actions for ``task``.
+
+        Raises:
+            RuntimeError: If ``flush_queue`` is ``True`` while connected to an
+                execution strategy that does not support safe queue flush.
         """
         with self._state_lock:
+            if flush_queue and self._connected:
+                if not self._supports_reset:
+                    msg = f"{type(self._execution).__name__} does not support safe queue flush"
+                    raise RuntimeError(msg)
+                self._execution.reset(reset_model=False)
             self._task = task
             if flush_queue:
-                try:
-                    if self._connected and self._supports_reset:
-                        self._execution.reset(reset_model=False)
-                finally:
-                    self._action_queue.clear()
-                    if self._last is None:
-                        self._warmed_up = False
+                self._action_queue.clear()
+                if self._last is None:
+                    self._warmed_up = False
 
     @property
     def model(self) -> InferenceModel:

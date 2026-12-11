@@ -1440,17 +1440,35 @@ class TestValidateInputs:
         [
             {"state": np.zeros((1, 6), dtype=np.float32), "images": np.zeros((1, 480, 640, 3), dtype=np.uint8)},
             {"state": np.zeros((1, 6), dtype=np.float32), "images": np.zeros((480, 640, 3), dtype=np.uint8)},
+            {"state": np.zeros((1, 2, 6), dtype=np.float32), "images": np.zeros((1, 2, 3, 64, 64), dtype=np.uint8)},
             {
                 "state": np.zeros((1, 6), dtype=np.float32),
                 "images": ObservationWindow((np.zeros((1, 480, 640, 3), dtype=np.uint8),)),
             },
             {"state": np.zeros((1, 6), dtype=np.float32), "images.wrist": np.zeros((1, 3, 256, 256), dtype=np.float32)},
             {
+                "state": np.zeros((1, 2, 6), dtype=np.float32),
+                "images.wrist": np.zeros((1, 2, 3, 64, 64), dtype=np.float32),
+            },
+            {
                 "state": np.zeros((1, 6), dtype=np.float32),
                 "images": {"wrist": np.zeros((256, 256, 3), dtype=np.uint8)},
             },
+            {
+                "state": np.zeros((1, 2, 6), dtype=np.float32),
+                "images": {"wrist": np.zeros((1, 2, 64, 64, 3), dtype=np.uint8)},
+            },
         ],
-        ids=["bare-4d", "bare-3d", "bare-window", "flat-named", "nested-named"],
+        ids=[
+            "bare-4d",
+            "bare-3d",
+            "bare-5d-temporal",
+            "bare-window",
+            "flat-named",
+            "flat-5d-temporal",
+            "nested-named",
+            "nested-5d-temporal",
+        ],
     )
     def test_single_visual_feature_accepts_bare_images_and_matching_camera(
         self,
@@ -1526,14 +1544,15 @@ class TestValidateInputs:
         "bad_image",
         [
             np.zeros((64, 64), dtype=np.uint8),
-            np.zeros((1, 2, 3, 64, 64), dtype=np.uint8),
+            np.zeros((1, 1, 2, 3, 64, 64), dtype=np.uint8),
             ObservationWindow((np.zeros((64, 64), dtype=np.uint8),)),
+            ObservationWindow((np.zeros((1, 2, 3, 64, 64), dtype=np.uint8),)),
             ObservationWindow(()),
         ],
-        ids=["2d", "5d", "window-2d", "empty-window"],
+        ids=["2d", "6d", "window-2d", "window-5d", "empty-window"],
     )
     def test_rejects_invalid_image_rank(self, tmp_path: Path, bad_image: object) -> None:
         features = [_feature_spec("VISUAL", [3, 64, 64], "images.top", "float32")]
         model = InferenceModel(_make_feature_export_dir(tmp_path, features))
-        with pytest.raises(ValueError, match="3D or 4D|empty observation window"):
+        with pytest.raises(ValueError, match="must have rank in|empty observation window"):
             model.validate_inputs({"images": bad_image})
