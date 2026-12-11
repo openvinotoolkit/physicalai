@@ -195,7 +195,7 @@ def derive_service_name(
     if isinstance(device_id, str) and device_id.startswith("/dev/"):
         device_id = Path(device_id).resolve().name
     elif isinstance(device_id, dict):
-        device_id = device_id.get("index", device_id.get("uuid", device_id))
+        device_id = device_id.get("bus", device_id.get("index", device_id.get("uuid", device_id)))
     elif "serial_number" not in init_args:
         logger.warning(
             "It is advised to use descriptive argument for SharedCamera, "
