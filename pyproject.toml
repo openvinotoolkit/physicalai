@@ -9,6 +9,7 @@ exclude = ["plugins/robots/physicalai-lerobot-plugin"]
 [tool.uv.sources]
 physicalai = { workspace = true }
 physicalai-studio-plugin = { workspace = true }
+physicalai-franka-plugin = { workspace = true }
 physicalai-mujoco-plugin = { workspace = true }
 physicalai-rebot-b601-plugin = { workspace = true }
 physicalai-stararm-plugin = { workspace = true }
