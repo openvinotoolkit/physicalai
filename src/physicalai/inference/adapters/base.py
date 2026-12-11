@@ -97,20 +97,8 @@ class RuntimeAdapter(ABC):
         """
         return "cpu"
 
-    def unsafe_device_reason(self, model_path: Path, device: str) -> str | None:  # noqa: PLR6301, ARG002
-        """Say why ``model_path`` would run incorrectly (not just slowly) on ``device``.
-
-        Args:
-            model_path: Model file that is about to be loaded.
-            device: Device it would be loaded on.
-
-        Returns:
-            A short reason, or None when nothing is known against the device.
-        """
-        return None
-
     def load_warning(self, model_path: Path, device: str) -> str | None:  # noqa: PLR6301, ARG002
-        """Say what is wrong with ``model_path`` on ``device`` that is worth a warning but not a move.
+        """Say what is wrong with ``model_path`` on ``device`` that is worth a warning when loading it.
 
         Args:
             model_path: Model file that is about to be loaded.

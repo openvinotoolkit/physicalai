@@ -770,35 +770,13 @@ class InferenceModel:
         """
         model_path = self._get_model_path()
         adapter = get_adapter(self.backend, device=self.device, **adapter_kwargs)
-        reason = adapter.unsafe_device_reason(model_path, self.device)
-        if isinstance(reason, str) and reason:  # test doubles and third-party adapters may return anything
-            fallback = adapter.fallback_device() if auto_device else None
-            if fallback is not None and fallback != self.device:
-                logger.warning(
-                    "Device 'auto' keeps this model on {} instead of {}, which only keeps its old behaviour: {}. "
-                    "Re-export it with a current Physical AI Studio, which takes the start noise as a model input.",
-                    fallback,
-                    self.device,
-                    reason,
-                )
-                _close_before_retry(adapter, self.device)
-                self.device = fallback
-                adapter = get_adapter(self.backend, device=fallback, **adapter_kwargs)
-            else:
-                logger.warning(
-                    "Loading on {} as requested, but {}. Re-export the model with a current Physical AI Studio, "
-                    "which takes the start noise as a model input.",
-                    self.device,
-                    reason,
-                )
-        else:
-            note = adapter.load_warning(model_path, self.device)
-            if isinstance(note, str) and note:
-                logger.warning(
-                    "{}. Re-export the model with a current Physical AI Studio, which takes the start noise as a "
-                    "model input.",
-                    note,
-                )
+        note = adapter.load_warning(model_path, self.device)
+        if isinstance(note, str) and note:  # test doubles and third-party adapters may return anything
+            logger.warning(
+                "{}. Re-export the model with a current Physical AI Studio, which takes the start noise as a "
+                "model input.",
+                note,
+            )
         compile_started = time.monotonic()
         logger.info("Compiling {} model on {}...", self.backend, self.device)
         failure: str | None = None

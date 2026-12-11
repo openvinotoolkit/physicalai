@@ -255,55 +255,21 @@ class OpenVINOAdapter(RuntimeAdapter):
         )
         return choice
 
-    def unsafe_device_reason(self, model_path: Path, device: str) -> str | None:  # noqa: PLR6301
-        """Flag models that draw random numbers in the graph when they would run on a GPU.
-
-        OpenVINO's GPU plugin returns the same values from a random op on every
-        call of a compiled model, so a policy that samples its start noise in
-        the graph (pi05 exported before the noise became a model input) starts
-        every chunk from the same noise. The CPU draws fresh values.
-
-        Args:
-            model_path: The ``.xml`` IR about to be loaded.
-            device: OpenVINO device name.
-
-        Returns:
-            The reason, or None for non-GPU devices and graphs without random
-            ops. A file that cannot be parsed returns a reason too.
-        """
-        if "GPU" not in device.upper():
-            return None
-        try:
-            ops = sorted(_random_layer_types(model_path))
-        except (expat.ExpatError, OSError, ValueError) as e:
-            # Fail closed: a graph we cannot check is treated as one with random ops.
-            return f"its graph could not be checked for random ops ({type(e).__name__}: {e})"
-        if not ops:
-            return None
-        return (
-            f"the model draws random numbers inside its graph ({', '.join(ops)}). OpenVINO's GPU plugin returns "
-            "the same values on every call, and pi05 exports of this kind draw skewed noise that is sometimes NaN "
-            "even on the CPU"
-        )
-
     def load_warning(self, model_path: Path, device: str) -> str | None:  # noqa: PLR6301
-        """Warn about in-graph noise on devices that do not repeat it, such as the CPU.
+        """Warn about start noise drawn inside the graph, on any device.
 
-        On the CPU the noise is fresh per call, but an unseeded ``RandomNormalLike``
-        becomes a skewed Box-Muller curve in OpenVINO's importer: never below
-        about -1.21, not zero-mean, and NaN in 0.13-0.20 % of calls.
+        An unseeded ``RandomNormalLike`` (old pi05 exports) becomes a skewed
+        Box-Muller curve in OpenVINO's importer: never below about -1.21, not
+        zero-mean, and NaN in 0.13-0.20 % of calls.
 
         Args:
             model_path: The ``.xml`` IR about to be loaded.
             device: OpenVINO device name.
 
         Returns:
-            The note, or None for GPU devices (see :meth:`unsafe_device_reason`),
-            graphs without random ops, or a file that cannot be parsed (the load
-            reports that itself).
+            The note, or None for graphs without random ops or a file that
+            cannot be parsed (the load reports that itself).
         """
-        if "GPU" in device.upper():
-            return None
         try:
             ops = sorted(_random_layer_types(model_path))
         except (expat.ExpatError, OSError, ValueError):
