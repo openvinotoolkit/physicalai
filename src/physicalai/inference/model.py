@@ -132,42 +132,113 @@ def _resolve_bare_visual(observation: Mapping[str, Any], *, allow_bare_images: b
     return False, None
 
 
-def _resolve_visual_input(
+def _resolve_nested_camera(
+    nested: Mapping[str, Any],
+    feature_name: str,
+    camera: str | None,
+    *,
+    allow_bare_images: bool,
+) -> tuple[bool, Any]:
+    if camera is not None:
+        return _resolve_camera_from_mapping(nested, camera, feature_name)
+    if feature_name in {IMAGES, _OBS_IMAGE} and allow_bare_images and len(nested) == 1:
+        return True, next(iter(nested.values()))
+    return False, None
+
+
+def _try_resolve_visual_input(
     observation: Mapping[str, Any],
     feature: InferenceFeature,
     *,
     allow_bare_images: bool,
-) -> Any:  # noqa: ANN401
+) -> tuple[bool, Any]:
     if feature.name in observation:
         value = observation[feature.name]
         if feature.name != IMAGES or not isinstance(value, Mapping):
-            return value
+            return True, value
         if allow_bare_images and len(value) == 1 and not any(key.startswith(f"{IMAGES}.") for key in observation):
-            return next(iter(value.values()))
-        msg = f"Expected single image for {feature.name!r}, got camera mapping with keys {sorted(value)}"
-        raise ValueError(msg)
+            return True, next(iter(value.values()))
+        return False, None
 
     camera = _camera_name(feature.name)
-    if camera is not None:
-        flat_key = f"{IMAGES}.{camera}"
-        if flat_key in observation:
-            return observation[flat_key]
-        nested = observation.get(IMAGES)
-        if isinstance(nested, Mapping):
-            found, value = _resolve_camera_from_mapping(nested, camera, feature.name)
-            if found:
-                return value
-    elif feature.name == _OBS_IMAGE and allow_bare_images and isinstance(observation.get(IMAGES), Mapping):
-        nested = observation[IMAGES]
-        if len(nested) == 1:
-            return next(iter(nested.values()))
+    if camera is not None and f"{IMAGES}.{camera}" in observation:
+        return True, observation[f"{IMAGES}.{camera}"]
 
-    if camera is not None or feature.name == _OBS_IMAGE:
-        found_bare, bare_value = _resolve_bare_visual(observation, allow_bare_images=allow_bare_images)
-        if found_bare:
-            return bare_value
+    nested = observation.get(IMAGES)
+    if isinstance(nested, Mapping):
+        return _resolve_nested_camera(nested, feature.name, camera, allow_bare_images=allow_bare_images)
 
-    msg = f"Missing required visual input {feature.name!r} in observation keys {sorted(observation)}"
+    return (
+        _resolve_bare_visual(observation, allow_bare_images=allow_bare_images)
+        if camera is not None or feature.name == _OBS_IMAGE
+        else (False, None)
+    )
+
+
+def _collect_observed_visuals(observation: Mapping[str, Any]) -> dict[str, Any]:
+    observed: dict[str, Any] = {}
+    nested = observation.get(IMAGES)
+    if isinstance(nested, Mapping):
+        for cam, value in nested.items():
+            cam_name = str(cam)
+            if "is_pad" not in cam_name and value is not None:
+                key = cam_name if cam_name.startswith(f"{IMAGES}.") else f"{IMAGES}.{cam_name}"
+                observed[key] = value
+    elif nested is not None:
+        observed[IMAGES] = nested
+
+    for key, value in observation.items():
+        if value is None or "is_pad" in key:
+            continue
+        if key.startswith(f"{IMAGES}."):
+            observed[key] = value
+        elif key.startswith(_OBS_IMAGES_PREFIX):
+            observed.setdefault(f"{IMAGES}.{key.removeprefix(_OBS_IMAGES_PREFIX)}", value)
+        elif key == _OBS_IMAGE:
+            observed.setdefault(_OBS_IMAGE, value)
+
+    return observed
+
+
+def _validate_visual_features(
+    observation: Mapping[str, Any],
+    visual_features: list[InferenceFeature],
+) -> None:
+    if not visual_features:
+        return
+
+    allow_bare_images = len(visual_features) == 1
+    resolved: list[tuple[str, Any]] = []
+    first_missing: InferenceFeature | None = None
+
+    for feature in visual_features:
+        found, value = _try_resolve_visual_input(
+            observation,
+            feature,
+            allow_bare_images=allow_bare_images,
+        )
+        if found:
+            resolved.append((feature.name, value))
+        elif first_missing is None:
+            first_missing = feature
+
+    if first_missing is None:
+        for name, value in resolved:
+            _validate_visual_value(name, value)
+        return
+
+    observed = _collect_observed_visuals(observation)
+    if len(observed) == len(visual_features):
+        logger.warning(
+            "Observation cameras {} do not match the declared visual features {}; falling back to observation order.",
+            sorted(observed),
+            sorted(feature.name for feature in visual_features),
+        )
+        for name, value in observed.items():
+            _validate_visual_value(name, value)
+        return
+
+    msg = f"Missing required visual input {first_missing.name!r} in observation keys {sorted(observation)}"
     raise ValueError(msg)
 
 
@@ -470,26 +541,17 @@ class InferenceModel:
             msg = f"Expected observation mapping, got {type(observation).__name__}"
             raise TypeError(msg)
 
+        for feature in features:
+            if feature.name not in RTC_INPUTS and feature.ftype == InferenceFeatureType.STATE:
+                state_value = _resolve_state_input(observation, feature)
+                _validate_state_value(feature.name, state_value, feature.shape)
+
         visual_features = [
             feature
             for feature in features
             if feature.ftype == InferenceFeatureType.VISUAL and feature.name not in RTC_INPUTS
         ]
-        allow_bare_images = len(visual_features) == 1
-
-        for feature in features:
-            if feature.name in RTC_INPUTS:
-                continue
-            if feature.ftype == InferenceFeatureType.STATE:
-                state_value = _resolve_state_input(observation, feature)
-                _validate_state_value(feature.name, state_value, feature.shape)
-            elif feature.ftype == InferenceFeatureType.VISUAL:
-                visual_value = _resolve_visual_input(
-                    observation,
-                    feature,
-                    allow_bare_images=allow_bare_images,
-                )
-                _validate_visual_value(feature.name, visual_value)
+        _validate_visual_features(observation, visual_features)
 
     @classmethod
     def from_pretrained(

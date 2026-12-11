@@ -1486,15 +1486,15 @@ class TestValidateInputs:
         "obs",
         [
             {"state": np.zeros((1, 6), dtype=np.float32)},
-            {"state": np.zeros((1, 6), dtype=np.float32), "images.top": np.zeros((1, 64, 64, 3), dtype=np.uint8)},
             {
                 "state": np.zeros((1, 6), dtype=np.float32),
-                "images": {"top": np.zeros((1, 64, 64, 3), dtype=np.uint8)},
+                "images.top": np.zeros((1, 64, 64, 3), dtype=np.uint8),
+                "images.side": np.zeros((1, 64, 64, 3), dtype=np.uint8),
             },
         ],
-        ids=["missing", "wrong-flat-cam", "wrong-nested-cam"],
+        ids=["missing", "wrong-count"],
     )
-    def test_single_visual_feature_rejects_missing_or_mismatched_named_camera(
+    def test_single_visual_feature_rejects_wrong_camera_count(
         self,
         tmp_path: Path,
         obs: dict[str, object],
@@ -1507,7 +1507,85 @@ class TestValidateInputs:
         with pytest.raises(ValueError, match="Missing required visual input 'images.wrist'"):
             model.validate_inputs(obs)
 
-    def test_multi_camera_requires_exact_named_keys_and_rejects_bare_images(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        ("declared", "obs"),
+        [
+            (
+                ["images.wrist"],
+                {"state": np.zeros((1, 6), dtype=np.float32), "images.top": np.zeros((1, 64, 64, 3), dtype=np.uint8)},
+            ),
+            (
+                ["images.wrist"],
+                {
+                    "state": np.zeros((1, 6), dtype=np.float32),
+                    "images": {"top": np.zeros((1, 64, 64, 3), dtype=np.uint8)},
+                },
+            ),
+            (
+                ["images.wrist", "images.overview"],
+                {
+                    "state": np.zeros((1, 6), dtype=np.float32),
+                    "images.top": np.zeros((1, 64, 64, 3), dtype=np.uint8),
+                    "images.wrist": np.zeros((1, 64, 64, 3), dtype=np.uint8),
+                },
+            ),
+            (
+                ["images.wrist", "images.overview"],
+                {
+                    "state": np.zeros((1, 6), dtype=np.float32),
+                    "images": {
+                        "top": np.zeros((64, 64, 3), dtype=np.uint8),
+                        "base": np.zeros((64, 64, 3), dtype=np.uint8),
+                    },
+                },
+            ),
+        ],
+        ids=["1cam-flat", "1cam-nested", "2cam-flat", "2cam-nested"],
+    )
+    def test_renamed_cameras_with_matching_count_warn_and_pass(
+        self,
+        tmp_path: Path,
+        declared: list[str],
+        obs: dict[str, object],
+    ) -> None:
+        features = [
+            _feature_spec("STATE", [6], "state", "float32"),
+            *(_feature_spec("VISUAL", [3, 224, 224], name, "float32") for name in declared),
+        ]
+        model = InferenceModel(_make_feature_export_dir(tmp_path, features))
+        messages: list[str] = []
+        handler_id = logger.add(lambda message: messages.append(message.record["message"]), level="WARNING")
+        try:
+            model.validate_inputs(obs)
+        finally:
+            logger.remove(handler_id)
+
+        assert any("do not match the declared visual features" in msg for msg in messages)
+
+    @pytest.mark.parametrize(
+        "bad_renamed_value",
+        [np.zeros((64, 64), dtype=np.uint8), np.zeros((1, 0, 64, 3), dtype=np.uint8)],
+        ids=["bad-rank-2d", "empty-array"],
+    )
+    def test_renamed_cameras_still_reject_invalid_image_value(
+        self,
+        tmp_path: Path,
+        bad_renamed_value: np.ndarray,
+    ) -> None:
+        features = [
+            _feature_spec("STATE", [6], "state", "float32"),
+            _feature_spec("VISUAL", [3, 224, 224], "images.wrist", "float32"),
+            _feature_spec("VISUAL", [3, 224, 224], "images.overview", "float32"),
+        ]
+        model = InferenceModel(_make_feature_export_dir(tmp_path, features))
+        with pytest.raises(ValueError, match="must have rank in|must be non-empty"):
+            model.validate_inputs({
+                "state": np.zeros((1, 6), dtype=np.float32),
+                "images.top": bad_renamed_value,
+                "images.wrist": np.zeros((1, 64, 64, 3), dtype=np.uint8),
+            })
+
+    def test_multi_camera_accepts_matching_names_and_rejects_missing_or_bare_images(self, tmp_path: Path) -> None:
         features = [
             _feature_spec("STATE", [6], "state", "float32"),
             _feature_spec("VISUAL", [3, 224, 224], "images.top", "float32"),

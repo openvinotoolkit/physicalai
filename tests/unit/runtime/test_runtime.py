@@ -1636,13 +1636,17 @@ class TestPolicySourceValidationAndTaskSwitch:
                 sensor_data=None,
                 images=None,
             )
-            bad_input = source.to_model_input(obs, {"top": _make_frame(1), "side": _make_frame(2)})
+            bad_input = source.to_model_input(obs, {"top": _make_frame(1)})
             with (
                 patch.object(execution, "warmup", wraps=execution.warmup) as exec_warmup,
-                pytest.raises(ValueError, match="Missing required visual input 'images.wrist'"),
+                pytest.raises(ValueError, match="Missing required visual input 'images.top'"),
             ):
                 source.warmup(bad_input)
             exec_warmup.assert_not_called()
+
+            renamed_input = source.to_model_input(obs, {"top": _make_frame(1), "side": _make_frame(2)})
+            source.warmup(renamed_input)
+            assert source.action_queue.remaining == 4
         finally:
             source.disconnect()
 
