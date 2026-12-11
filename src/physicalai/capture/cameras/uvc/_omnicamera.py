@@ -197,7 +197,8 @@ def _classify(index: int, meta: dict) -> _Usb | str:
     Returns:
         ``_Usb`` for a USB camera stream (sysfs interface, ``bInterfaceNumber``,
         ``index`` and device serial readable; nokhwa's serial non-empty and
-        equal to sysfs's in nokhwa's spelling; nokhwa's bus ``usb-...``);
+        equal to sysfs's in nokhwa's spelling; nokhwa's bus ``usb-...`` and
+        equal to the bus sysfs gives for that device);
         ``_CLEARED`` for a node known not to be one (not under a ``usbN``
         bus, a readable non-USB subsystem or a virtual device, and a
         non-empty non-USB nokhwa bus); ``_UNKNOWN`` for anything else.
@@ -211,7 +212,7 @@ def _classify(index: int, meta: dict) -> _Usb | str:
     if usb is None:
         under_usb = any(re.fullmatch(r"usb\d+", part) for part in real.parts)
         return _CLEARED if non_usb_bus and not under_usb else _UNKNOWN
-    if serial and bus.startswith("usb-") and _reported_serial(usb.serial) == serial:
+    if serial and bus.startswith("usb-") and bus == usb.bus and _reported_serial(usb.serial) == serial:
         return _Usb(usb.devpath, serial, bus, usb.interface, usb.stream)
     return _UNKNOWN
 

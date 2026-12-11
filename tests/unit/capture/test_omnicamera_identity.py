@@ -372,6 +372,19 @@ def test_sysfs_serial_disagreeing_with_nokhwa_is_mains_refusal(cexd: Any) -> Non
     assert "cannot be classified" in message
 
 
+def test_nokhwa_bus_disagreeing_with_sysfs_is_mains_refusal(cexd: Any) -> None:
+    """query() reports the moved gripper on another port than sysfs does: unknown, so main's refusal."""
+    nodes = copy.deepcopy(_FIXTURE["nodes"])
+    for node in nodes:
+        if _serial_of(node) == "CV2T66100093":
+            node["device_meta_json"]["bus"] = "usb-0000:00:14.0-9"
+
+    message = _assert_refuses_or_equals_main(cexd(nodes), _SAVED["gripper"])
+
+    assert isinstance(message, str)
+    assert "cannot be classified" in message
+
+
 # ------------------------------------------------------------------
 # Review replays (rounds 3-6): each refuses or equals main
 # ------------------------------------------------------------------
