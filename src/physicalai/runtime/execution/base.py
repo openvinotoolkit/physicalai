@@ -9,6 +9,8 @@ import logging
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from physicalai.inference.constants import RTC_INPUTS
 
 if TYPE_CHECKING:
@@ -19,6 +21,23 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 NOT_STARTED = "start() must be called before this method"
+_CHUNK_RANK = 2
+
+
+def predict_owned_chunk(model: InferenceModel, inputs: dict[str, Any]) -> np.ndarray:
+    """Predict and detach a chunk before buffering it for later ticks.
+
+    Returns:
+        A nonempty two-dimensional action chunk owned by the caller.
+
+    Raises:
+        ValueError: If the output is not a nonempty (steps, action_dim) array.
+    """
+    chunk = model.predict_action_chunk(inputs)
+    if not isinstance(chunk, np.ndarray) or chunk.ndim != _CHUNK_RANK or not chunk.size:
+        msg = "Expected a nonempty (steps, action_dim) chunk"
+        raise ValueError(msg)
+    return chunk.copy()
 
 
 class WorkerDiedError(RuntimeError):

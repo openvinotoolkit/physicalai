@@ -16,14 +16,14 @@ from threading import Event, Lock, Thread, current_thread
 from time import monotonic_ns
 from typing import TYPE_CHECKING, Self
 
-from physicalai.graph.compiler import NANOSECONDS_PER_SECOND
+from physicalai.graph.compiler import NANOSECONDS_PER_SECOND, GroupPlan
 
 from .trace import RunTrace
 
 if TYPE_CHECKING:
     from types import TracebackType
 
-    from physicalai.graph.compiler import ExecutionPlan, NodePlan
+    from physicalai.graph.compiler import ExecutionPlan, NodePlan, ThreadPlan
     from physicalai.graph.types import PortAddress
 
     from .trace import ThreadTrace
@@ -101,7 +101,7 @@ class GraphExecutor:
     joins dedicated threads on exit. Each ``run()`` starts with empty
     input buffers and fresh stats, but does not reset node state between
     runs in the same context. The executor skips missed ticks rather than
-    replaying them, and lets steps already in progress finish at the cutoff.
+    replaying them, and lets node or group ticks in progress finish at the cutoff.
 
     Examples:
         Run a compiled graph and export the latest run's timing trace::
@@ -212,7 +212,7 @@ class GraphExecutor:
         for plan in self._plan.threads:
             if plan.name is not None:
                 state = _ThreadState()
-                thread = Thread(target=self._thread_main, name=plan.name, args=(plan.nodes, state))
+                thread = Thread(target=self._thread_main, name=plan.name, args=(plan, state))
                 thread.start()
                 self._threads.append((thread, state))
 
@@ -226,14 +226,14 @@ class GraphExecutor:
         for _, state in threads:
             state.stopped.result()
 
-    def _thread_main(self, entries: tuple[NodePlan, ...], state: _ThreadState) -> None:
+    def _thread_main(self, plan: ThreadPlan, state: _ThreadState) -> None:
         """Own this thread's node lifecycle and service one schedule per run request."""
         try:
             with ExitStack() as cleanup:
-                self._setup_nodes(entries, cleanup)
+                self._setup_nodes(plan.nodes, cleanup)
                 state.ready.set_result(None)
                 while (request := state.requests.get()) is not None:
-                    self._run_request(entries, request)
+                    self._run_request(plan.schedule, request)
         except BaseException as exc:  # noqa: BLE001  # Report even SystemExit to the waiting caller.
             if state.ready.done():
                 state.stopped.set_exception(exc)
@@ -241,7 +241,7 @@ class GraphExecutor:
             state.ready.set_exception(exc)
         state.stopped.set_result(None)
 
-    def _run_request(self, entries: tuple[NodePlan, ...], request: _RunRequest) -> None:
+    def _run_request(self, entries: tuple[NodePlan | GroupPlan, ...], request: _RunRequest) -> None:
         """Run a dedicated-thread schedule and report its result to the caller."""
         try:
             stats = self._run_schedule(entries, request.window, thread_name=current_thread().name)
@@ -312,7 +312,7 @@ class GraphExecutor:
             The combined stats, after all schedules finish.
         """
         pending: list[Future[dict[str, NodeStats]]] = []
-        caller_entries = self._caller.nodes if self._caller is not None else ()
+        caller_entries = self._caller.schedule if self._caller is not None else ()
         try:
             for _, state in self._threads:
                 request = _RunRequest(window)
@@ -331,7 +331,7 @@ class GraphExecutor:
 
     def _run_schedule(
         self,
-        entries: tuple[NodePlan, ...],
+        entries: tuple[NodePlan | GroupPlan, ...],
         window: _RunWindow,
         *,
         thread_name: str,
@@ -341,47 +341,109 @@ class GraphExecutor:
         Returns:
             The stats for this thread's nodes.
         """
-        stats = {entry.node.name: NodeStats() for entry in entries}
+        stats = {plan.node.name: NodeStats() for entry in entries for plan in entry.nodes}
         if not entries:
             return stats
 
         thread_trace = window.trace.register_thread(thread_name) if window.trace is not None else None
-        inputs: dict[str, dict[str, object]] = {entry.node.name: {} for entry in entries}
-        next_due = dict.fromkeys(inputs, window.start)
+        inputs: dict[str, dict[str, object]] = {name: {} for name in stats}
+        next_due = [window.start] * len(entries)
         end = window.end
 
         while not window.cancelled.is_set() and (now := monotonic_ns()) < end:
-            wake_at = min(next_due.values())
+            wake_at = min(next_due)
             if now < wake_at:
                 window.cancelled.wait((min(wake_at, end) - now) / NANOSECONDS_PER_SECOND)
                 continue
 
-            for entry in entries:
-                name = entry.node.name
-                scheduled = next_due[name]
+            for index, entry in enumerate(entries):
+                scheduled = next_due[index]
                 now = monotonic_ns()
                 if now >= end or window.cancelled.is_set():
                     break
                 if now < scheduled:
                     continue
 
-                next_deadline = self._run_tick(entry, scheduled, window, inputs, stats[name], thread_trace)
+                next_deadline = self._run_tick(entry, scheduled, window, inputs, stats, thread_trace)
                 if next_deadline is None:
                     break
-                next_due[name] = next_deadline
+                next_due[index] = next_deadline
 
         # A long step can prevent us from reaching other due nodes at all.
-        for entry in entries:
-            name = entry.node.name
-            scheduled = next_due[name]
+        for entry, scheduled in zip(entries, next_due, strict=True):
             if scheduled < end:
                 missed = (end - 1 - scheduled) // entry.period_ns + 1
-                stats[name].missed_periods += missed
-                if thread_trace is not None:
-                    thread_trace.record_missed_ticks(name, scheduled, missed)
+                self._record_missed(entry, scheduled, missed, stats, thread_trace)
         return stats
 
     def _run_tick(
+        self,
+        entry: NodePlan | GroupPlan,
+        scheduled: int,
+        window: _RunWindow,
+        inputs: dict[str, dict[str, object]],
+        stats: dict[str, NodeStats],
+        thread_trace: ThreadTrace | None,
+    ) -> int | None:
+        """Attempt one tick for a due node or group.
+
+        Returns:
+            The next deadline, or None if cancellation or the cutoff prevented the attempt.
+        """
+        if isinstance(entry, GroupPlan):
+            started = monotonic_ns()
+            self._run_group(entry, scheduled, window, inputs, stats, thread_trace)
+        else:
+            started = scheduled
+            values = inputs[entry.node.name]
+            for edge in entry.incoming:
+                destination = edge.destination
+                if (mailbox := window.mailboxes.get(destination.address)) is not None:
+                    mailbox.read_into(values, destination.name)
+            if monotonic_ns() >= window.end or window.cancelled.is_set():
+                return None
+            self._step(entry, scheduled, window, inputs, stats[entry.node.name], thread_trace)
+
+        finished = monotonic_ns()
+        missed = (min(finished, window.end - 1) - scheduled) // entry.period_ns
+        if missed:
+            self._record_missed(entry, scheduled + entry.period_ns, missed, stats, thread_trace)
+        if isinstance(entry, GroupPlan) and finished - started > entry.period_ns:
+            # Resume after the overrun without waiting for the old schedule's next slot.
+            return finished
+        return scheduled + (missed + 1) * entry.period_ns
+
+    def _run_group(
+        self,
+        group: GroupPlan,
+        scheduled: int,
+        window: _RunWindow,
+        inputs: dict[str, dict[str, object]],
+        stats: dict[str, NodeStats],
+        thread_trace: ThreadTrace | None,
+    ) -> None:
+        """Snapshot external inputs and complete the group's ordered steps."""
+        snapshot: dict[str, dict[str, object]] = {entry.node.name: {} for entry in group.nodes}
+        for edge in group.external_inputs:
+            destination = edge.destination
+            values = snapshot[destination.node.name]
+            if (mailbox := window.mailboxes.get(destination.address)) is not None:
+                mailbox.read_into(values, destination.name)
+            elif destination.name in inputs[destination.node.name]:
+                values[destination.name] = inputs[destination.node.name][destination.name]
+            if destination.name not in values:
+                for name in snapshot:
+                    stats[name].missing_input_skips += 1
+                    if thread_trace is not None:
+                        thread_trace.record_missing_input(name, scheduled, monotonic_ns())
+                return
+
+        # Replacing member inputs drops values produced inside the previous tick.
+        inputs.update(snapshot)
+        for entry in group.nodes:
+            self._step(entry, scheduled, window, inputs, stats[entry.node.name], thread_trace)
+
+    def _step(
         self,
         entry: NodePlan,
         scheduled: int,
@@ -389,43 +451,41 @@ class GraphExecutor:
         inputs: dict[str, dict[str, object]],
         stats: NodeStats,
         thread_trace: ThreadTrace | None,
-    ) -> int | None:
-        """Attempt one tick for a due node.
-
-        Returns:
-            The next deadline, or None if cancellation or the cutoff prevented the attempt.
-        """
-        values = inputs[entry.node.name]
-        for edge in entry.incoming:
-            destination = edge.destination
-            if (mailbox := window.mailboxes.get(destination.address)) is not None:
-                mailbox.read_into(values, destination.name)
+    ) -> None:
+        """Call a node if its inputs are available, then route its outputs."""
+        name = entry.node.name
+        values = inputs[name]
+        started = monotonic_ns()
         if not all(edge.destination.name in values for edge in entry.incoming):
             stats.missing_input_skips += 1
             if thread_trace is not None:
-                thread_trace.record_missing_input(entry.node.name, scheduled, monotonic_ns())
-        else:
-            started = monotonic_ns()
-            if started >= window.end or window.cancelled.is_set():
-                return None
+                thread_trace.record_missing_input(name, scheduled, started)
+            return
 
-            stats.max_start_lateness_ns = max(stats.max_start_lateness_ns, started - scheduled)
-            outputs = entry.node(**values)
-            step_finished = monotonic_ns()
+        stats.max_start_lateness_ns = max(stats.max_start_lateness_ns, started - scheduled)
+        outputs = entry.node(**values)
+        step_finished = monotonic_ns()
+        if thread_trace is not None:
+            thread_trace.record_step(name, scheduled, started, step_finished)
+        stats.steps += 1
+        if step_finished - started > entry.period_ns:
+            stats.overruns += 1
+        self._route(entry, outputs, inputs, window.mailboxes)
+
+    @staticmethod
+    def _record_missed(
+        entry: NodePlan | GroupPlan,
+        first_due: int,
+        missed: int,
+        stats: dict[str, NodeStats],
+        thread_trace: ThreadTrace | None,
+    ) -> None:
+        """Attribute missed periods to every member of the scheduling unit."""
+        for node in entry.nodes:
+            name = node.node.name
+            stats[name].missed_periods += missed
             if thread_trace is not None:
-                thread_trace.record_step(entry.node.name, scheduled, started, step_finished)
-            stats.steps += 1
-            if step_finished - started > entry.period_ns:
-                stats.overruns += 1
-            self._route(entry, outputs, inputs, window.mailboxes)
-
-        # Skip ticks at or before completion, but not outside the run window.
-        finished = min(monotonic_ns(), window.end - 1)
-        missed = (finished - scheduled) // entry.period_ns
-        stats.missed_periods += missed
-        if thread_trace is not None and missed:
-            thread_trace.record_missed_ticks(entry.node.name, scheduled + entry.period_ns, missed)
-        return scheduled + (missed + 1) * entry.period_ns
+                thread_trace.record_missed_ticks(name, first_due, missed)
 
     @staticmethod
     def _route(

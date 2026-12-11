@@ -5,6 +5,6 @@
 
 from .executor import GraphExecutor
 from .graph import Graph
-from .types import Edge, Node, OnCaller, OnThread, Port
+from .types import Edge, Group, Node, OnCaller, OnThread, Port
 
-__all__ = ["Edge", "Graph", "GraphExecutor", "Node", "OnCaller", "OnThread", "Port"]
+__all__ = ["Edge", "Graph", "GraphExecutor", "Group", "Node", "OnCaller", "OnThread", "Port"]

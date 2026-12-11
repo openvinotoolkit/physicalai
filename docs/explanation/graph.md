@@ -28,7 +28,7 @@ When you connect two ports, the graph checks that they belong to registered node
 
 When you call `compile()`, the graph:
 
-1. Validates each rate and converts it to a target period. It checks that every input is connected and that the node accepts exactly the declared input names as keyword arguments.
+1. Validates each rate and converts it to a target period. It checks that every input is connected and that the node can be called with the declared inputs as keyword arguments, including through `**kwargs`.
 2. Orders producers before their consumers and rejects cycles. For the example above, the counter precedes the printer.
 3. Assigns nodes to thread schedules, preserving that order within each thread, and identifies edges that cross thread boundaries. By default, every node runs on the caller. Explicit placement must assign every node exactly once.
 
@@ -38,9 +38,17 @@ Compilation does not start threads or call node hooks. Producer-before-consumer 
 
 The executor starts any dedicated threads and calls each node's `setup()` on its assigned thread. No steps run until every node is ready. Each `run()` starts with empty inputs and fresh scheduling deadlines. The executor calls `stop()` on each node's assigned thread and joins dedicated threads when the context exits.
 
-An edge does not trigger a consumer. The consumer follows its own schedule and skips a due step until every input has received a value. After that, it uses the most recent value available on each input, even if a value has not changed since its last step. Values on different inputs need not come from the same tick.
+An edge does not trigger a consumer. A scheduling group runs its nodes in dependency order on one thread at a shared rate. Inputs from outside the group are sampled at the start of its tick. Within the group, a consumer needs values published on that tick. Across scheduling units, the executor retains the latest value on each edge; those values need not come from the same tick.
 
 In the example, the 10 Hz counter can publish several values before the 2 Hz printer runs again. The printer sees the latest value available when it runs, not a queue of all the intervening counts. Rates are scheduling targets: the executor does not replay missed ticks, and the run cutoff prevents new steps from starting without interrupting a step already in progress.
+
+### When a node publishes nothing
+
+Returning `None` or `{}` publishes no values. Returning `{"action": None}` attempts to publish a value and fails validation because the action port requires a NumPy array.
+
+Put the execution node and `RobotActionNode` in the same control group when no output should mean no command on that tick. The executor clears in-group inputs before each tick, so it skips `RobotActionNode` if execution has no action ready. Observation and camera nodes can keep supplying inputs while the first prediction or an episode reset is pending. If execution explicitly publishes the last action as a hold, the action node sends it again.
+
+Across scheduling units, publishing nothing leaves the previous value available. A separately scheduled action node can therefore send an earlier action again, even when it runs on the same thread as the execution node.
 
 ## How values move between workers
 

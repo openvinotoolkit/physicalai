@@ -30,6 +30,7 @@ from physicalai.inference.constants import (
     RTC_MAX_GUIDANCE_WEIGHT,
     STATE,
 )
+from physicalai.runtime.events import InferenceEvent
 from physicalai.runtime.execution.base import Execution, WorkerDiedError, check_export_mode
 
 if TYPE_CHECKING:
@@ -51,6 +52,7 @@ _LATENCY_WINDOW_SIZE = 100
 # RTC inpainting needs at least as many guided actions as fresh ones, so the
 # execution horizon may cover at most half of a chunk.
 _MAX_HORIZON_DIVISOR: int = 2
+_CHUNK_RANK = 2
 
 
 @dataclass
@@ -122,7 +124,7 @@ class RTCExecution(Execution):
             depend on the resolved chunk size are checked in :meth:`start`.
     """
 
-    def __init__(  # noqa: D107
+    def __init__(
         self,
         chunk_size: int | None = None,
         execution_horizon: int = 15,
@@ -132,6 +134,7 @@ class RTCExecution(Execution):
         latency_tracker: RTCLatencyTracker | None = None,
         warmup_inferences: int = 2,
     ) -> None:
+        """Configure RTC timing, guidance, and warmup."""
         self._chunk_size_param = chunk_size
         self._execution_horizon = execution_horizon
         self._fps = fps
@@ -151,6 +154,9 @@ class RTCExecution(Execution):
         self._obs_lock = threading.Lock()
         self._model_lock = threading.Lock()
         self._obs_slot: _RTCRequest | None = None
+        self._nonblocking = False
+        self._reset_pending = False
+        self._guidance_width: int | None = None
         self._delay_ticks = 0  # Published by the worker under _obs_lock.
         self._delay_clamp_warned = False
         self._warmup_signal: _WarmupSignal | None = None
@@ -239,12 +245,14 @@ class RTCExecution(Execution):
         """Number of completed inference calls."""
         return self._inference_count
 
-    def start(self, model: InferenceModel, action_queue: RTCActionQueue) -> None:  # type: ignore[override]
+    def start(self, model: InferenceModel, action_queue: RTCActionQueue, *, nonblocking: bool = False) -> None:  # type: ignore[override]
         """Bind model and queue, spawn background thread.
 
         Args:
             model: The inference model.
             action_queue: The RTC dual-track action queue.
+            nonblocking: Schedule model resets on the worker and join it fully
+                at stop. Use ``maybe_request`` to start inference without warmup.
 
         Raises:
             RuntimeError: If the previous worker is still inside the model after
@@ -256,7 +264,7 @@ class RTCExecution(Execution):
                 anything, so the execution stays exactly as it was.
             ValueError: If the resolved chunk size does not admit the configured
                 execution horizon.
-        """  # noqa: DOC502 — raised by the delegated helpers, but callers see it here.
+        """  # noqa: DOC502 — Export checks and worker startup can raise these errors.
         # An export without RTC inputs would drop them and run every chunk unguided.
         check_export_mode(model, type(self).__name__, rtc=True)
 
@@ -273,12 +281,32 @@ class RTCExecution(Execution):
 
         self._model = model
         self._rtc_queue = action_queue
+        self._nonblocking = nonblocking
 
         # Infer chunk_size
+        features = getattr(model, "input_features", None)
+        guidance_shape = (
+            next(
+                (getattr(feature, "shape", None) for feature in features if feature.name == PREV_CHUNK_LEFT_OVER), None
+            )
+            if nonblocking and isinstance(features, list)
+            else None
+        )
+        self._guidance_width = None
+        if guidance_shape is not None:
+            if len(guidance_shape) != _CHUNK_RANK or min(guidance_shape) <= 0:
+                msg = "RTC guidance input must have shape (chunk_size, action_dim)"
+                raise ValueError(msg)
+            if self._chunk_size_param is not None and self._chunk_size_param != guidance_shape[0]:
+                msg = "RTC chunk size does not match the model's guidance input"
+                raise ValueError(msg)
+            self._guidance_width = guidance_shape[1]
         if self._chunk_size_param is not None:
             self._chunk_size = self._chunk_size_param
+        elif guidance_shape is not None:
+            self._chunk_size = guidance_shape[0]
         else:
-            rtc_config = model.manifest.model_extra.get("rtc", {}) if hasattr(model, "manifest") else {}
+            rtc_config = (model.manifest.model_extra or {}).get("rtc", {}) if hasattr(model, "manifest") else {}
             if isinstance(rtc_config, dict) and "chunk_size" in rtc_config:
                 self._chunk_size = int(rtc_config["chunk_size"])
             elif model.chunk_size > 1:
@@ -299,6 +327,9 @@ class RTCExecution(Execution):
         self._death_cause = None
         with self._obs_lock:
             self._obs_slot = None
+            self._reset_pending = False
+            if nonblocking:
+                self._delay_ticks = 0
         self._thread = threading.Thread(
             target=self._rtc_loop,
             args=(self._stop_event,),
@@ -393,7 +424,11 @@ class RTCExecution(Execution):
         with self._obs_lock:
             if not self._rtc_queue.below_threshold(self._queue_threshold_locked()):
                 return
-            snapshot = {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in observation.items()}
+            snapshot = (
+                deepcopy(observation)
+                if self._nonblocking
+                else {k: v.copy() if isinstance(v, np.ndarray) else v for k, v in observation.items()}
+            )
             # Anchor the refill before the control loop pops this tick's action.
             self._obs_slot = _RTCRequest(
                 snapshot, self._incarnation, self._rtc_queue.get_action_index(), time.perf_counter()
@@ -402,7 +437,8 @@ class RTCExecution(Execution):
     def reset(self, *, reset_model: bool = True) -> None:
         """Invalidate pending RTC work and optionally wait for active inference.
 
-        With ``reset_model=True``, waits for inference already inside the model.
+        With ``reset_model=True``, waits for inference already inside the model
+        unless nonblocking mode schedules the reset on the inference worker.
 
         Raises:
             RuntimeError: If :meth:`start` has not been called.
@@ -413,12 +449,16 @@ class RTCExecution(Execution):
             self._incarnation += 1
             self._obs_slot = None
             self._cancel_warmup_locked("RTCExecution warmup cancelled by reset")
-        if reset_model:
+            if self._nonblocking:
+                self._delay_ticks = 0
+                if reset_model:
+                    self._reset_pending = True
+        if reset_model and not self._nonblocking:
             with self._model_lock:
                 self._model.reset()
 
     def stop(self) -> None:
-        """Signal the worker and join it, with a timeout.
+        """Signal the worker and join it, with a timeout in the default mode.
 
         Best-effort by nature: a worker inside a blocking inference cannot be
         preempted. It is left to finish and discard its chunk, so this never
@@ -432,7 +472,7 @@ class RTCExecution(Execution):
             self._cancel_warmup_locked("RTCExecution warmup cancelled because execution stopped")
         if self._thread is not None:
             self._stop_event.set()
-            self._thread.join(timeout=_JOIN_TIMEOUT_S)
+            self._thread.join(timeout=None if self._nonblocking else _JOIN_TIMEOUT_S)
             if self._thread.is_alive():
                 logger.warning(
                     "RTC worker did not exit within %.1fs — still inside the model. "
@@ -499,15 +539,19 @@ class RTCExecution(Execution):
                     signal.error = error
                     signal.event.set()
 
-    def _infer_until_stopped(self, stop_event: threading.Event) -> None:
+    def _infer_until_stopped(self, stop_event: threading.Event) -> None:  # noqa: PLR0915
         """Infer chunks and merge them into the queue until *stop_event* is set.
 
         Takes its own events rather than reading ``self``, so a worker that
         outlives ``stop()`` keeps observing its own set stop event even after a
-        later ``start()`` has installed fresh ones.
+        later ``start()`` has installed fresh ones. Keep request handling and
+        result delivery in order so cancellation points are visible.
+
+        Raises:
+            RuntimeError: If the model or queue is not bound.
         """
-        assert self._model is not None  # noqa: S101
-        assert self._rtc_queue is not None  # noqa: S101
+        if self._model is None or self._rtc_queue is None:
+            raise RuntimeError(_NOT_STARTED)
         consecutive_errors = 0
         latency_window: deque[float] = deque(maxlen=_LATENCY_WINDOW_SIZE)
         latency_incarnation = None
@@ -520,6 +564,11 @@ class RTCExecution(Execution):
                 request = self._obs_slot
                 self._obs_slot = None
                 delay_ticks = self._delay_ticks
+                reset_pending = self._reset_pending
+                self._reset_pending = False
+            if reset_pending:
+                with self._model_lock:
+                    self._model.reset()
             if request is None:
                 time.sleep(_IDLE_SLEEP_S)
                 continue
@@ -574,8 +623,6 @@ class RTCExecution(Execution):
             # Emit inference event so callbacks (e.g. RerunCallback) can
             # plot predicted future actions.
             if self._bus:
-                from physicalai.runtime.events import InferenceEvent  # noqa: PLC0415
-
                 self._bus.emit_inference(
                     InferenceEvent(
                         session_id=self._session_id,
@@ -625,8 +672,13 @@ class RTCExecution(Execution):
 
         Returns:
             Processed actions, or ``None`` when the incarnation has changed.
+
+        Raises:
+            RuntimeError: If the queue is not bound.
+            ValueError: If a nonblocking prediction is incompatible with the guidance shape.
         """
-        assert self._rtc_queue is not None  # noqa: S101
+        if self._rtc_queue is None:
+            raise RuntimeError(_NOT_STARTED)
         with self._obs_lock:
             # Check before reading the outputs, so a malformed chunk from an
             # episode that was reset mid-inference is discarded, not raised.
@@ -635,8 +687,18 @@ class RTCExecution(Execution):
                 return None
 
             raw_actions = outputs[ACTION]
-            if raw_actions.ndim == 3:  # noqa: PLR2004
+            if raw_actions.ndim == _CHUNK_RANK + 1 and (not self._nonblocking or len(raw_actions) == 1):
                 raw_actions = raw_actions[0]
+            if self._nonblocking:
+                if (
+                    raw_actions.ndim != _CHUNK_RANK
+                    or len(raw_actions) != self._chunk_size
+                    or (self._guidance_width is not None and raw_actions.shape[1] != self._guidance_width)
+                    or not raw_actions.size
+                ):
+                    msg = "RTC prediction shape does not match its guidance input"
+                    raise ValueError(msg)
+                raw_actions = raw_actions.copy()
             processed_actions = raw_actions
 
             self._rtc_queue.merge(
@@ -681,8 +743,8 @@ class RTCExecution(Execution):
         signal.event.set()
 
     def _inject_rtc_inputs(
-        self, inputs: dict[str, np.ndarray], prev_chunk: np.ndarray | None, delay_ticks: int
-    ) -> dict[str, np.ndarray]:
+        self, inputs: dict[str, Any], prev_chunk: np.ndarray | None, delay_ticks: int
+    ) -> dict[str, Any]:
         """Add RTC-specific model inputs.
 
         Returns:
@@ -690,7 +752,7 @@ class RTCExecution(Execution):
         """
         if prev_chunk is None:
             prev_chunk_padded = np.zeros(
-                (1, self._chunk_size, inputs[STATE].shape[-1]),
+                (1, self._chunk_size, self._guidance_width or inputs[STATE].shape[-1]),
                 dtype=np.float32,
             )
             # Suppress correction on the first step since there's no real previous trajectory
@@ -711,7 +773,7 @@ class RTCExecution(Execution):
             execution_horizon = min(self._execution_horizon, remaining)
             delay = self._clamped_delay(delay_ticks, execution_horizon)
 
-        updated_inputs: dict[str, np.ndarray | np.int64 | np.float32] = dict(inputs)
+        updated_inputs = dict(inputs)
         updated_inputs[PREV_CHUNK_LEFT_OVER] = prev_chunk_padded
         updated_inputs[RTC_INFERENCE_DELAY] = np.int64(delay)
         updated_inputs[RTC_MAX_GUIDANCE_WEIGHT] = np.float32(max_guidance_weight)

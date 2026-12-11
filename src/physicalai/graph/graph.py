@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
 from physicalai.graph.compiler import ExecutionPlan, compile_graph
-from physicalai.graph.types import Edge, Node, Port, PortAddress
+from physicalai.graph.types import Edge, Group, Node, Port, PortAddress
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -44,6 +44,8 @@ class Graph:
         self._nodes: dict[str, Node] = {}
         self._edges: dict[PortAddress, Edge] = {}
         self._rates_hz: dict[str, float] = {}
+        self._groups: dict[str, Group] = {}
+        self._membership: dict[str, Group] = {}
 
     @property
     def nodes(self) -> tuple[Node, ...]:
@@ -55,15 +57,31 @@ class Graph:
         """The registered edges."""
         return tuple(self._edges.values())
 
-    def add_node(self, node: NodeT, *, rate_hz: float) -> NodeT:
-        """Register a node for wiring.
+    def add_group(self, name: str, *, rate_hz: float) -> Group:
+        """Create a group whose members share one scheduled tick.
+
+        Returns:
+            The group to pass to :meth:`add_node`.
+
+        Raises:
+            ValueError: The name is empty or already registered.
+        """
+        if not isinstance(name, str) or not name.strip() or name in self._groups:
+            msg = f"Invalid or duplicate group name: {name!r}"
+            raise ValueError(msg)
+        group = Group(name, rate_hz)
+        self._groups[name] = group
+        return group
+
+    def add_node(self, node: NodeT, *, rate_hz: float | None = None, group: Group | None = None) -> NodeT:
+        """Register a node with its own rate or as part of a group.
 
         Returns:
             The registered node.
 
         Raises:
             TypeError: The argument is not a node.
-            ValueError: The name is already registered.
+            ValueError: The node name or schedule assignment is invalid.
         """
         if not isinstance(node, Node):
             msg = "Graph only accepts Node instances"
@@ -74,7 +92,17 @@ class Graph:
             msg = f"Duplicate node name: {node.name!r}"
             raise ValueError(msg)
 
-        self._rates_hz[node.name] = rate_hz
+        if (rate_hz is None) == (group is None):
+            msg = "Specify exactly one of rate_hz or group"
+            raise ValueError(msg)
+        if group is not None:
+            if self._groups.get(group.name) is not group:
+                msg = f"Unknown group: {group.name!r}"
+                raise ValueError(msg)
+            self._membership[node.name] = group
+            self._rates_hz[node.name] = group.rate_hz
+        elif rate_hz is not None:
+            self._rates_hz[node.name] = rate_hz
         self._nodes[node.name] = node
         return node
 
@@ -131,7 +159,7 @@ class Graph:
         Returns:
             The execution plan for the requested placement.
         """
-        return compile_graph(self.nodes, self.edges, self._rates_hz, placement=placement)
+        return compile_graph(self.nodes, self.edges, self._rates_hz, placement=placement, membership=self._membership)
 
     def __str__(self) -> str:
         """Summarize the registered nodes and connections.
