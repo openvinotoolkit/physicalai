@@ -69,6 +69,7 @@ def omnicamera_cls(monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
     # Keep discovery hermetic: the real helper reads /sys and would otherwise
     # report whatever cameras happen to be plugged into the test machine.
     monkeypatch.setattr(module, "_usb_identity", lambda _index: None)
+    monkeypatch.setattr(module, "_SYSFS_V4L2", pathlib.Path("/nonexistent/video4linux"))
     camera_cls = module.OmniCamera
 
     yield camera_cls, mock_omni_camera
