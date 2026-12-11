@@ -70,10 +70,30 @@ class PolicySource(ActionSource):
         history_spec = getattr(model, "observation_history", None)
         self._history = ObservationHistory(history_spec) if isinstance(history_spec, ObservationHistorySpec) else None
 
-    def set_task(self, task: str | None) -> None:
-        """Update the task string used for the *next* inference request."""
+    def set_task(self, task: str | None, *, flush_queue: bool = False) -> None:
+        """Update the task string used for the *next* inference request.
+
+        Args:
+            task: New task instruction string, or ``None`` to clear it.
+            flush_queue: When ``True``, immediately discard queued actions and
+                invalidate any in-flight inference from the previous task so the
+                next update requests fresh actions for ``task``.
+
+        Raises:
+            RuntimeError: If ``flush_queue`` is ``True`` while connected to an
+                execution strategy that does not support safe queue flush.
+        """
         with self._state_lock:
+            if flush_queue and self._connected:
+                if not self._supports_reset:
+                    msg = f"{type(self._execution).__name__} does not support safe queue flush"
+                    raise RuntimeError(msg)
+                self._execution.reset(reset_model=False)
             self._task = task
+            if flush_queue:
+                self._action_queue.clear()
+                if self._last is None:
+                    self._warmed_up = False
 
     @property
     def model(self) -> InferenceModel:
@@ -171,6 +191,9 @@ class PolicySource(ActionSource):
                 raise RuntimeError(msg)
             if self._warmed_up:
                 return
+            validate_inputs = getattr(self._model, "validate_inputs", None)
+            if callable(validate_inputs):
+                validate_inputs(observation)
             self._execution.warmup(observation)
             self._warmed_up = True
 

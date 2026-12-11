@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import time
 from collections import deque
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, cast
 
@@ -18,15 +19,18 @@ from physicalai.config import export_config
 from physicalai.inference.adapters import adapter_registry, get_adapter
 from physicalai.inference.callbacks.base import Callback
 from physicalai.inference.component_factory import instantiate_component, resolve_artifact
-from physicalai.inference.constants import ACTION, IMAGES, RTC_INPUTS
+from physicalai.inference.constants import ACTION, IMAGES, RTC_INPUTS, STATE
 from physicalai.inference.data.features import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
 from physicalai.inference.manifest import ComponentSpec, Manifest, ObservationHistorySpec
+from physicalai.inference.postprocessors.action_chunk_trimmer import ActionChunkTrimmer
 from physicalai.inference.postprocessors.base import Postprocessor
 from physicalai.inference.preprocessors.base import Preprocessor
 from physicalai.inference.runners import get_runner
 from physicalai.inference.utils._hub import download_from_hub  # noqa: PLC2701
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from physicalai.inference.adapters.base import RuntimeAdapter
     from physicalai.inference.runners.base import InferenceRunner
 
@@ -40,6 +44,280 @@ _RTC_EXPORT_HINT = (
     "This model was exported with real-time chunking (RTC). Run it with RTCExecution, which sends the RTC inputs,"
     " or export it without RTC to use SyncExecution or AsyncExecution."
 )
+
+_OBS_IMAGE = "observation.image"
+_OBS_IMAGES_PREFIX = f"observation.{IMAGES}."
+_OBS_STATE = f"observation.{STATE}"
+_NUMERIC_KINDS = frozenset({"f", "u", "i"})
+_IMAGE_RANKS = frozenset({3, 4, 5})
+_IMAGE_WINDOW_RANKS = frozenset({3, 4})
+_STATE_RANKS = frozenset({1, 2, 3})
+_STATE_WINDOW_RANKS = frozenset({1, 2})
+_MIN_CHUNKED_ACTION_RANK = 2
+
+
+def _action_chunk_size_from_features(output_features: Sequence[InferenceFeature]) -> int | None:
+    """Return the temporal chunk length from declared ``ACTION`` output features, if any."""
+    action_features = [feature for feature in output_features if feature.ftype == InferenceFeatureType.ACTION]
+    feature = next(
+        (candidate for candidate in action_features if candidate.name == ACTION),
+        action_features[0] if action_features else None,
+    )
+    if feature is None or len(feature.shape) < _MIN_CHUNKED_ACTION_RANK:
+        return None
+    chunk_len = feature.shape[0]
+    if isinstance(chunk_len, int) and not isinstance(chunk_len, bool) and chunk_len >= 1:
+        return chunk_len
+    return None
+
+
+def _chunk_size_from_runner(runner_spec: ComponentSpec | None) -> int | None:
+    """Return legacy ``chunk_size`` from a runner spec, if present."""
+    if runner_spec is None:
+        return None
+    chunk = runner_spec.init_args.get("chunk_size")
+    if chunk is not None:
+        return int(chunk)
+    flat_chunk = runner_spec.flat_params.get("chunk_size")
+    if flat_chunk is not None:
+        return int(flat_chunk)
+    return None
+
+
+def _apply_chunk_trimmers(chunk_size: int, postprocessors: Sequence[Postprocessor]) -> int:
+    """Cap *chunk_size* by any :class:`ActionChunkTrimmer` in *postprocessors*.
+
+    Returns:
+        Effective chunk size after applying all action chunk trimmers.
+    """
+    for postprocessor in postprocessors:
+        if isinstance(postprocessor, ActionChunkTrimmer):
+            n_steps = postprocessor.n_action_steps
+            if isinstance(n_steps, int) and not isinstance(n_steps, bool) and n_steps >= 1:
+                chunk_size = min(chunk_size, n_steps)
+    return chunk_size
+
+
+def _resolve_state_input(observation: Mapping[str, Any], feature: InferenceFeature) -> Any:  # noqa: ANN401
+    if feature.name in observation:
+        return observation[feature.name]
+    if feature.name == STATE and _OBS_STATE in observation:
+        return observation[_OBS_STATE]
+    if feature.name == _OBS_STATE and STATE in observation:
+        return observation[STATE]
+    msg = f"Missing required state input {feature.name!r} in observation keys {sorted(observation)}"
+    raise ValueError(msg)
+
+
+def _validate_single_state(
+    name: str,
+    value: Any,  # noqa: ANN401
+    expected_shape: tuple[int, ...],
+    *,
+    allowed_ranks: frozenset[int],
+) -> None:
+    if value is None or isinstance(value, (str, bytes, Mapping)):
+        msg = f"State input {name!r} must be a numeric array, got {type(value).__name__}"
+        raise ValueError(msg)
+    arr = np.asarray(value)
+    if arr.dtype.kind not in _NUMERIC_KINDS:
+        msg = f"State input {name!r} must have a numeric dtype, got {arr.dtype}"
+        raise ValueError(msg)
+    if arr.ndim not in allowed_ranks:
+        msg = f"State input {name!r} must have rank in {sorted(allowed_ranks)}, got shape {arr.shape}"
+        raise ValueError(msg)
+    if arr.size == 0:
+        msg = f"State input {name!r} must be non-empty, got shape {arr.shape}"
+        raise ValueError(msg)
+    if expected_shape and arr.shape[-1] != expected_shape[-1]:
+        msg = (
+            f"State input {name!r} has feature dimension {arr.shape[-1]}, "
+            f"expected {expected_shape[-1]} (declared shape {expected_shape})"
+        )
+        raise ValueError(msg)
+
+
+def _validate_state_value(name: str, value: Any, expected_shape: tuple[int, ...]) -> None:  # noqa: ANN401
+    if isinstance(value, tuple):
+        if not value:
+            msg = f"State input {name!r} has an empty observation window"
+            raise ValueError(msg)
+        for index, item in enumerate(value):
+            _validate_single_state(f"{name}[{index}]", item, expected_shape, allowed_ranks=_STATE_WINDOW_RANKS)
+        return
+    _validate_single_state(name, value, expected_shape, allowed_ranks=_STATE_RANKS)
+
+
+def _camera_name(feature_name: str) -> str | None:
+    images_prefix = f"{IMAGES}."
+    if feature_name.startswith(images_prefix):
+        return feature_name.removeprefix(images_prefix)
+    if feature_name.startswith(_OBS_IMAGES_PREFIX):
+        return feature_name.removeprefix(_OBS_IMAGES_PREFIX)
+    return None
+
+
+def _resolve_camera_from_mapping(
+    images: Mapping[str, Any],
+    camera: str,
+    feature_name: str,
+) -> tuple[bool, Any]:
+    if camera in images:
+        return True, images[camera]
+    if feature_name in images:
+        return True, images[feature_name]
+    return False, None
+
+
+def _resolve_bare_visual(observation: Mapping[str, Any], *, allow_bare_images: bool) -> tuple[bool, Any]:
+    if not allow_bare_images or observation.get(IMAGES) is None:
+        return False, None
+    value = observation[IMAGES]
+    if not isinstance(value, Mapping):
+        return True, value
+    return False, None
+
+
+def _resolve_nested_camera(
+    nested: Mapping[str, Any],
+    feature_name: str,
+    camera: str | None,
+    *,
+    allow_bare_images: bool,
+) -> tuple[bool, Any]:
+    if camera is not None:
+        return _resolve_camera_from_mapping(nested, camera, feature_name)
+    if feature_name in {IMAGES, _OBS_IMAGE} and allow_bare_images and len(nested) == 1:
+        return True, next(iter(nested.values()))
+    return False, None
+
+
+def _try_resolve_visual_input(
+    observation: Mapping[str, Any],
+    feature: InferenceFeature,
+    *,
+    allow_bare_images: bool,
+) -> tuple[bool, Any]:
+    if feature.name in observation:
+        value = observation[feature.name]
+        if feature.name != IMAGES or not isinstance(value, Mapping):
+            return True, value
+        if allow_bare_images and len(value) == 1 and not any(key.startswith(f"{IMAGES}.") for key in observation):
+            return True, next(iter(value.values()))
+        return False, None
+
+    camera = _camera_name(feature.name)
+    if camera is not None and f"{IMAGES}.{camera}" in observation:
+        return True, observation[f"{IMAGES}.{camera}"]
+
+    nested = observation.get(IMAGES)
+    if isinstance(nested, Mapping):
+        return _resolve_nested_camera(nested, feature.name, camera, allow_bare_images=allow_bare_images)
+
+    return (
+        _resolve_bare_visual(observation, allow_bare_images=allow_bare_images)
+        if camera is not None or feature.name == _OBS_IMAGE
+        else (False, None)
+    )
+
+
+def _collect_observed_visuals(observation: Mapping[str, Any]) -> dict[str, Any]:
+    observed: dict[str, Any] = {}
+    nested = observation.get(IMAGES)
+    if isinstance(nested, Mapping):
+        for cam, value in nested.items():
+            cam_name = str(cam)
+            if "is_pad" not in cam_name and value is not None:
+                key = cam_name if cam_name.startswith(f"{IMAGES}.") else f"{IMAGES}.{cam_name}"
+                observed[key] = value
+    elif nested is not None:
+        observed[IMAGES] = nested
+
+    for key, value in observation.items():
+        if value is None or "is_pad" in key:
+            continue
+        if key.startswith(f"{IMAGES}."):
+            observed[key] = value
+        elif key.startswith(_OBS_IMAGES_PREFIX):
+            observed.setdefault(f"{IMAGES}.{key.removeprefix(_OBS_IMAGES_PREFIX)}", value)
+        elif key == _OBS_IMAGE:
+            observed.setdefault(_OBS_IMAGE, value)
+
+    return observed
+
+
+def _validate_visual_features(
+    observation: Mapping[str, Any],
+    visual_features: list[InferenceFeature],
+) -> None:
+    if not visual_features:
+        return
+
+    allow_bare_images = len(visual_features) == 1
+    resolved: list[tuple[str, Any]] = []
+    first_missing: InferenceFeature | None = None
+
+    for feature in visual_features:
+        found, value = _try_resolve_visual_input(
+            observation,
+            feature,
+            allow_bare_images=allow_bare_images,
+        )
+        if found:
+            resolved.append((feature.name, value))
+        elif first_missing is None:
+            first_missing = feature
+
+    if first_missing is None:
+        for name, value in resolved:
+            _validate_visual_value(name, value)
+        return
+
+    observed = _collect_observed_visuals(observation)
+    if len(observed) == len(visual_features):
+        logger.warning(
+            "Observation cameras {} do not match the declared visual features {}; falling back to observation order.",
+            sorted(observed),
+            sorted(feature.name for feature in visual_features),
+        )
+        for name, value in observed.items():
+            _validate_visual_value(name, value)
+        return
+
+    msg = f"Missing required visual input {first_missing.name!r} in observation keys {sorted(observation)}"
+    raise ValueError(msg)
+
+
+def _validate_single_image(
+    name: str,
+    value: Any,  # noqa: ANN401
+    *,
+    allowed_ranks: frozenset[int],
+) -> None:
+    if value is None or isinstance(value, (str, bytes, Mapping)):
+        msg = f"Visual input {name!r} must be a numeric array, got {type(value).__name__}"
+        raise ValueError(msg)
+    arr = np.asarray(value)
+    if arr.dtype.kind not in _NUMERIC_KINDS:
+        msg = f"Visual input {name!r} must have a numeric dtype, got {arr.dtype}"
+        raise ValueError(msg)
+    if arr.ndim not in allowed_ranks:
+        msg = f"Visual input {name!r} must have rank in {sorted(allowed_ranks)}, got shape {arr.shape}"
+        raise ValueError(msg)
+    if arr.size == 0:
+        msg = f"Visual input {name!r} must be non-empty, got shape {arr.shape}"
+        raise ValueError(msg)
+
+
+def _validate_visual_value(name: str, value: Any) -> None:  # noqa: ANN401
+    if isinstance(value, tuple):
+        if not value:
+            msg = f"Visual input {name!r} has an empty observation window"
+            raise ValueError(msg)
+        for index, frame in enumerate(value):
+            _validate_single_image(f"{name}[{index}]", frame, allowed_ranks=_IMAGE_WINDOW_RANKS)
+        return
+    _validate_single_image(name, value, allowed_ranks=_IMAGE_RANKS)
 
 
 def _is_safe_policy_name(name: str) -> bool:
@@ -254,12 +532,12 @@ class InferenceModel:
     @property
     def input_features(self) -> list[InferenceFeature]:
         """Input features declared by the model manifest."""
-        return self._input_features
+        return getattr(self, "_input_features", [])
 
     @property
     def output_features(self) -> list[InferenceFeature]:
         """Output features declared by the model manifest."""
-        return self._output_features
+        return getattr(self, "_output_features", [])
 
     @property
     def observation_history(self) -> ObservationHistorySpec | None:
@@ -268,16 +546,60 @@ class InferenceModel:
 
     @property
     def chunk_size(self) -> int:
-        """Action chunk size from manifest (backward compat)."""
-        runner_spec = self.manifest.model.runner
-        if runner_spec is not None:
-            chunk = runner_spec.init_args.get("chunk_size")
-            if chunk is not None:
-                return int(chunk)
-            flat_chunk = runner_spec.flat_params.get("chunk_size")
-            if flat_chunk is not None:
-                return int(flat_chunk)
-        return 1
+        """Effective action chunk size returned by this model.
+
+        Derived from the declared ``ACTION`` output feature shape
+        ``(chunk_size, *action_dim)`` (falling back to legacy runner
+        ``chunk_size`` config or ``1`` when undeclared) and capped by any
+        configured :class:`ActionChunkTrimmer` postprocessor so the value
+        always matches the truncated chunk emitted at runtime.
+        """
+        chunk_size = _action_chunk_size_from_features(self.output_features)
+        if chunk_size is None:
+            chunk_size = _chunk_size_from_runner(self.manifest.model.runner)
+        if chunk_size is None:
+            return 1
+        return _apply_chunk_trimmers(chunk_size, getattr(self, "postprocessors", ()))
+
+    def validate_inputs(self, observation: Mapping[str, Any]) -> None:
+        """Validate observation keys and ranks against manifest input features.
+
+        Validation is a no-op when no local manifest ``input_features`` are
+        declared (such as legacy exports or ``RemoteInferenceModel``). Only
+        ``STATE`` and ``VISUAL`` features are checked; dtype, channel layout,
+        spatial resolution, and preprocessor- or RTC-synthesized keys
+        (``COMMON``, ``LANGUAGE``, ``RTC_INPUTS``) are left to preprocessors
+        and adapters.
+
+        Args:
+            observation: Observation mapping supplied to the model or
+                ``PolicySource.warmup()``.
+
+        Raises:
+            TypeError: If ``observation`` is not a mapping when input features
+                are declared.
+            ValueError: If a required state or visual feature is missing, a
+                state feature dimension mismatches, or an image/state rank is
+                invalid.
+        """  # noqa: DOC502
+        features = self.input_features
+        if not features:
+            return
+        if not isinstance(observation, Mapping):
+            msg = f"Expected observation mapping, got {type(observation).__name__}"
+            raise TypeError(msg)
+
+        for feature in features:
+            if feature.name not in RTC_INPUTS and feature.ftype == InferenceFeatureType.STATE:
+                state_value = _resolve_state_input(observation, feature)
+                _validate_state_value(feature.name, state_value, feature.shape)
+
+        visual_features = [
+            feature
+            for feature in features
+            if feature.ftype == InferenceFeatureType.VISUAL and feature.name not in RTC_INPUTS
+        ]
+        _validate_visual_features(observation, visual_features)
 
     @classmethod
     def from_pretrained(

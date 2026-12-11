@@ -56,4 +56,5 @@ class TestActionChunkTrimmer:
 
     def test_repr(self) -> None:
         trimmer = ActionChunkTrimmer(n_action_steps=6)
+        assert trimmer.n_action_steps == 6
         assert repr(trimmer) == "ActionChunkTrimmer(n_action_steps=6)"
