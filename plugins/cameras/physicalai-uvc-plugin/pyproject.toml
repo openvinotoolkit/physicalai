@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling<1.30", "hatch-vcs"]
+build-backend = "hatchling.build"
+
+[project]
+name = "physicalai-uvc-plugin"
+dynamic = ["version"]
+description = "USB camera drivers and catalog integration for Physical AI"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = [
+    "physicalai>=0.4.1.dev0,<1.0",
+    "pynokhwa==0.1.4",
+    # Target PyTurboJPEG 1.x for libjpeg-turbo 2.x compatibility.
+    "PyTurboJPEG<2; sys_platform == 'linux'",
+    "numpy>=1.24",
+    "loguru>=0.7",
+    "physicalai-studio-plugin>=0.6.1.dev0,<1.0",
+    "pydantic>=2.0",
+]
+
+[project.optional-dependencies]
+tests = ["pytest", "pytest-asyncio"]
+
+[project.entry-points."physicalai.studio.catalog_plugins"]
+uvc = "physicalai_uvc_plugin.studio_catalog:register_physicalai_studio_plugin"
+
+[tool.hatch.version]
+source = "vcs"
+tag-pattern = '^physicalai-uvc-plugin-v(?P<version>\d+(?:\.\d+)*)$'
+raw-options = { search_parent_directories = true, git_describe_command = "git describe --dirty --tags --long --match physicalai-uvc-plugin-v*", fallback_version = "0.1.0" }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/physicalai_uvc_plugin"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/physicalai_uvc_plugin/**", "README.md", "pyproject.toml", "LICENSE"]
+
+[tool.hatch.build.targets.sdist.force-include]
+"../../../LICENSE" = "LICENSE"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "auto"
