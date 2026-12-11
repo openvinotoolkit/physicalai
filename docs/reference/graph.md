@@ -136,3 +136,24 @@ All three execution nodes record manifest-declared observation history on every 
 - **RTC:** Set `rate_hz` to the policy group's tick rate, and choose a `horizon` no greater than half the chunk length. RTC uses an `RTCActionQueue` to keep model guidance and robot actions aligned.
 
 Async and RTC emit nothing before the first result and repeat the last action on an underrun. Put the execution and robot action nodes in the same group when [no output should mean no command for that tick](../explanation/graph.md#when-a-node-publishes-nothing).
+
+### Interpolate between policy actions
+
+To command the robot faster than the policy runs, connect the execution node's `action` output through an `ActionInterpolationNode`. Both ports carry plain NumPy arrays. Execution nodes publish a fresh array for every action, so the interpolator can distinguish a new publication from a retained value on the graph edge. Custom producers must follow the same convention.
+
+For example, with policy execution at 30 Hz, give the interpolator and robot action node a 120 Hz command group. Keep robot observation and robot action on the same thread because they share the driver connection.
+
+```python
+from physicalai.graph.nodes import ActionInterpolationNode, RobotActionNode
+from physicalai.runtime import LinearInterpolator
+
+command = graph.add_group("command", rate_hz=120)
+interpolate = graph.add_node(ActionInterpolationNode("interpolate", LinearInterpolator(multiplier=4)), group=command)
+send = graph.add_node(RobotActionNode("send", resource), group=command)
+graph.connect(policy.output("action"), interpolate.input("action"))
+graph.connect(interpolate.output("action"), send.input("action"))
+```
+
+The first target of an episode is sent as-is. Subsequent targets are interpolated over four command ticks in this example. Once a target is reached, the node waits for a new publication before sending another command.
+
+To reset a graph with interpolation, exit the executor context, call `policy.reset()` if you need to choose whether model state is preserved, then enter the context again. The new setup clears the interpolator's current segment; resetting only the policy while the graph keeps running does not clear it.

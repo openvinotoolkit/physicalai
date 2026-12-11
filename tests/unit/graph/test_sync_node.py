@@ -175,6 +175,35 @@ def test_sync_blends_a_refill_using_the_supplied_queue() -> None:
     np.testing.assert_array_equal(actions, [0, 1, 2, 3, 4, 8, 11])
 
 
+def test_sync_publishes_fresh_arrays_even_if_the_queue_reuses_its_buffer() -> None:
+    """Keep publication identity and contents independent of the queue's storage."""
+
+    class ReusingQueue(ChunkedActionQueue):
+        def __init__(self) -> None:
+            super().__init__()
+            self.buffer = np.empty(1, dtype=np.float32)
+
+        def pop(self) -> np.ndarray | None:
+            action = super().pop()
+            if action is None:
+                return None
+            np.copyto(self.buffer, action)
+            return self.buffer
+
+    model = Mock(spec=InferenceModel, input_features=[], observation_history=None)
+    model.predict_action_chunk.return_value = np.array([[1.0], [2.0]], dtype=np.float32)
+    node = nodes.SyncExecutionNode("sync", model, action_queue=ReusingQueue())
+    observation = Mock(spec=RobotObservation, state=np.zeros(1), images=None)
+    node.setup()
+
+    first = node(observation)["action"]
+    second = node(observation)["action"]
+
+    assert first is not second
+    np.testing.assert_array_equal(first, [1.0])
+    np.testing.assert_array_equal(second, [2.0])
+
+
 @pytest.mark.parametrize("restart", [False, True])
 def test_sync_reset_can_preserve_model_state(restart: bool) -> None:
     """Drop old actions while keeping model state across a reset, including across setups."""

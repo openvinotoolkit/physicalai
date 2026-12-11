@@ -71,7 +71,8 @@ class ExecutionNode(Node):
 
     Every execution node accepts a ``RobotObservation`` on ``observation`` and
     a ``Frame`` on each configured camera port. A tick emits at most one robot
-    action on ``action``. An implementation with no action ready emits nothing.
+    action on ``action``. Each publication owns a fresh array, even if its
+    values match the previous action. If no action is ready, the node emits nothing.
 
     The caller gives the node exclusive use of the model until ``stop()``
     returns. If the model declares observation history, the node records every
@@ -201,7 +202,8 @@ class SyncExecutionNode(ExecutionNode):
         else:
             self._execution.maybe_request(inputs)
         action = self._actions.pop()
-        return {} if action is None else {"action": action}
+        # A supplied queue can reuse its buffers across pops.
+        return {} if action is None else {"action": action.copy()}
 
 
 class AsyncExecutionNode(ExecutionNode):

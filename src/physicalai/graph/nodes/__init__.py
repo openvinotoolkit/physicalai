@@ -5,9 +5,11 @@
 
 from .camera import CameraNode
 from .execution import AsyncExecutionNode, ExecutionNode, RTCExecutionNode, SyncExecutionNode
+from .interpolator import ActionInterpolationNode
 from .robot import RobotActionNode, RobotObservationNode, RobotResource
 
 __all__ = [
+    "ActionInterpolationNode",
     "AsyncExecutionNode",
     "CameraNode",
     "ExecutionNode",
