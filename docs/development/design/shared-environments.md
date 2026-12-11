@@ -157,9 +157,19 @@ session = start(prepared, INFER_WORKER, stdin=PIPE, stdout=PIPE)
 session.close()                                              # stdin, then SIGTERM, then SIGKILL
 ```
 
-One prepared environment may back several sessions over time. `run` waits for a finite job; `start` retains a process for repeated requests. The message protocol over a session's pipes belongs to the consumer (Engine, Runtime adapter), not to `physicalai.isolate`.
+One prepared environment may back several sessions over time. A session that inherits the host's terminal as stdin gets the terminal's foreground while it runs, as a shell job does; otherwise its own process group would be stopped (SIGTTIN) the moment it read a prompt. `run` waits for a finite job; `start` retains a process for repeated requests.
+
+For structured calls across the process boundary — both finite jobs (training, export) and persistent serving (inference) — `physicalai.isolate` provides a single framed RPC primitive, `Worker` (plus one-shot `call`, direct terminal `run_handler`, and `run_command`):
+
+- `Worker` launches `isolate`'s built-in standard-library worker runner, claims private non-inheritable (`O_CLOEXEC`) copies of `stdin`/`stdout`, and redirects `fd 0` to `/dev/null` and `fd 1` to `fd 2` before loading any plugin code. Framework `print()` / C++ logs go cleanly to `stderr`, and child processes (`torchrun` ranks, native subprocesses) never inherit protocol descriptors or corrupt frames.
+- Messages use bounded, pickle-free `PAI1` frames (`MAGIC | header_len | UTF-8 JSON | contiguous raw NumPy buffers`), staying pure standard library whenever no arrays are carried and accepting only fixed-size numeric/boolean dtypes when arrays cross.
+- The `hello` handshake verifies the framework package version against `uv.lock` before any plugin handler code is imported.
+- Handlers are plain Python callables/classes inside a single file or a staged worker folder; handlers that accept `ctx` receive streaming `ctx.progress()` / `ctx.emit()`, cooperative `ctx.cancelled`, and `ctx.run_subprocess()`.
+- `Environment` accepts either one concrete `SyncProfile` or per-accelerator `profiles` (`cpu`, `cuda`, `xpu`), plus optional cache metadata (`name`, `owner`, `package`, `distribution`), so engines and tools share one declaration type and one canonical cache key.
 
 **Do not** put the worker script on the Environment declaration. Plugins already use different entrypoints on the same environment (train vs export vs infer). Those paths live next to the engine or adapter and are passed at launch.
+
+`ExternalInterpreter(python)` stands in for a prepared environment in `run` and `start` when the caller manages the interpreter, such as a user's own virtual environment chosen with Studio's `--interpreter`. The session behaves the same (bootstrap, process group, lifeline, `close()`), but isolate passes the environment through unchanged, including `PYTHONPATH`, so the child imports whatever that interpreter can.
 
 ### 4.3 Identity and provenance
 
@@ -170,6 +180,21 @@ For a Git checkout with patches, when the last patch series pins the resulting G
 **Provenance** still records where each layer came from (which repository or plugin directory), for audits and package metadata. Identity answers “same bytes?”; provenance answers “from where?”
 
 A bundled project's `uv.lock` must be current with its `pyproject.toml` (`uv sync --locked`); a stale lock fails preparation. A Git project's lock is installed as is (`uv sync --frozen`): it cannot be fixed without pinning another commit, and checking it reads every locked package, including other platforms' path wheels that a checkout may hold only as Git LFS pointers.
+
+### 4.4 Cache listing and removal
+
+Applications share one cache (`PHYSICALAI_ISOLATE_CACHE`, by default `~/.cache/physicalai/isolate`), so each records its own metadata as **labels** when it prepares an environment:
+
+```python
+prepared = prepare(env, labels={"framework": "lerobot", "accelerator": "cuda"})
+for entry in list_prepared():                                # complete entries, with their labels
+    if entry.labels.get("framework") == "lerobot" and entry.key not in current_keys:
+        remove_prepared(entry)
+```
+
+Labels are string metadata, not identity: they do not change the cache key or equality. Preparing again with new labels replaces all of them without rebuilding, so labels describe the last application that labelled an environment, not every application that uses it; they are not reference counts. If two applications label the same environment, only the last one finds its labels on it. Preparing without labels keeps the recorded ones, so an application that reuses another's environment does not erase its labels. An application lists only entries carrying its own labels and never removes anything else.
+
+`list_prepared` skips entries that are still being prepared or were interrupted. `remove_prepared` takes the same per-key lock as preparation, so it never removes an environment mid-build, but it does not stop sessions already running from it.
 
 ## 5. Declaring where code comes from
 

@@ -14,7 +14,20 @@ from pathlib import Path
 
 import pytest
 
-from physicalai.isolate import BundledProject, Environment, ProjectSource, SyncProfile, UvProvider, prepare
+from physicalai.isolate import (
+    BundledProject,
+    Environment,
+    ProjectSource,
+    SyncProfile,
+    UvProvider,
+    Worker,
+    call,
+    list_prepared,
+    prepare,
+    remove_prepared,
+    run_command,
+    run_handler,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -43,6 +56,20 @@ def test_prepare_syncs_a_project_whose_lock_is_current(tmp_path: Path) -> None:
 
     assert prepared.python.is_file()
 
+
+
+def test_labelled_environments_are_listed_and_removed(tmp_path: Path) -> None:
+    environment = Environment(BundledProject(_locked_project(tmp_path / "project")), SyncProfile(python=sys.executable))
+    cache = tmp_path / "cache"
+
+    prepared = prepare(environment, provider=UvProvider(cache_dir=cache), offline=True, labels={"owner": "test"})
+    (listed,) = list_prepared(cache_dir=cache)
+
+    assert listed == prepared
+    assert listed.labels == {"owner": "test"}
+    assert listed.python.is_file()
+    remove_prepared(listed, cache_dir=cache)
+    assert list_prepared(cache_dir=cache) == []
 
 def test_prepare_rejects_a_lock_that_is_out_of_date(tmp_path: Path) -> None:
     project = _locked_project(tmp_path / "project")
@@ -137,3 +164,60 @@ def test_verifying_the_lock_reads_the_unused_wheel(tmp_path: Path) -> None:
 
     with pytest.raises(subprocess.CalledProcessError):
         prepare(environment, provider=UvProvider(cache_dir=tmp_path / "cache"), offline=True)
+
+
+def test_prepared_uv_environment_runs_worker_rpc_streaming_and_direct_cli_end_to_end(tmp_path: Path) -> None:
+    """End-to-end: prepare a real multi-profile Environment with uv, verify lock, run Worker + CLI."""
+    project = _locked_project(tmp_path / "project")
+    env = Environment(
+        source=BundledProject(project),
+        profiles={"cpu": SyncProfile(python=sys.executable)},
+        name="default",
+        owner="demo",
+        package="worker",
+    )
+    cache = tmp_path / "cache"
+    prepared = env.prepare("cpu", provider=UvProvider(cache_dir=cache), offline=True)
+    assert prepared.labels["env.owner"] == "demo"
+    assert prepared.labels["env.name"] == "default"
+    assert prepared.labels["env.accelerator"] == "cpu"
+    assert prepared.labels["env.key"] == env.key("cpu")
+
+    worker_script = tmp_path / "handler.py"
+    worker_script.write_text(
+        "import os\n"
+        "def job(ctx, n: int) -> dict:\n"
+        "    print('stdout noise inside prepared venv', flush=True)\n"
+        "    for step in range(1, n + 1):\n"
+        "        ctx.progress(step, n, {'loss': 1.0 / step})\n"
+        "    return {'project': str(ctx.project), 'hosted': ctx.hosted, 'n': n}\n"
+        "class Stateful:\n"
+        "    def __init__(self):\n"
+        "        self.total = 0\n"
+        "    def add(self, x: int) -> int:\n"
+        "        self.total += x\n"
+        "        return self.total\n"
+        "    def reset(self) -> None:\n"
+        "        self.total = 0\n",
+        encoding="utf-8",
+    )
+
+    progress: list[dict[str, object]] = []
+    result = call(
+        prepared,
+        worker_script,
+        "job",
+        kwargs={"n": 3},
+        on_event=lambda name, data: progress.append(data) if name == "progress" else None,
+    )
+    assert result == {"project": str(prepared.project), "hosted": True, "n": 3}
+    assert [entry["step"] for entry in progress] == [1, 2, 3]
+
+    with Worker(prepared, worker_script, handler="Stateful", capture_stderr=True) as worker:
+        assert worker.call("add", x=10) == 10
+        assert worker.call("add", x=5) == 15
+        worker.call("reset")
+        assert worker.call("add", x=2) == 2
+
+    assert run_handler(prepared, worker_script, "job", kwargs={"n": 1}) == 0
+    assert run_command(prepared, ["python", "-c", "raise SystemExit(7)"]) == 7

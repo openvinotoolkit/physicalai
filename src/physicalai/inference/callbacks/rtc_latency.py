@@ -27,8 +27,7 @@ class RTCLatencyTracker(Callback):
 
     Measures the duration of each ``model(inputs)`` call via
     ``on_predict_start`` / ``on_predict_end`` hooks. Exposes
-    ``max_latency_s`` and ``compute_delay(fps)`` for the
-    ``RTCExecution`` to read.
+    ``max_latency_s`` and ``compute_delay(fps)`` for reporting.
 
     Args:
         window_size: Number of recent measurements to retain.

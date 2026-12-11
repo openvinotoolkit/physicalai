@@ -176,6 +176,22 @@ class TestSharedNumpyCodec:
         assert decoded["scalar"].dtype == np.float32
         assert decoded["scalar"].item() == pytest.approx(3.5)
 
+    def test_numpy_scalars_roundtrip_as_native_values(self) -> None:
+        bool_array = np.array([True, False])
+        payload = {
+            "flag": bool_array[0],
+            "all_set": bool_array.all(),
+            "count": np.int16(3),
+            "ratio": np.float32(0.5),
+        }
+
+        decoded = unpack_msgpack(pack_msgpack(payload))
+
+        assert isinstance(decoded, dict)
+        assert decoded == {"flag": True, "all_set": False, "count": 3, "ratio": 0.5}
+        assert type(decoded["flag"]) is bool
+        assert type(decoded["all_set"]) is bool
+
     def test_rejects_non_numeric_dtype(self) -> None:
         tagged = {"__np__": True, "dtype": "|O", "shape": [1], "data": b"x"}
 

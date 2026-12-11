@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from physicalai.isolate import Environment, PreparedEnvironment, SyncProfile, run, start
+from physicalai.isolate import Environment, ExternalInterpreter, PreparedEnvironment, SyncProfile, run, start
 from physicalai.isolate._runner import _BOOTSTRAP
 
 posix_only = pytest.mark.skipif(os.name != "posix", reason="worker process groups are POSIX-only")
@@ -121,7 +121,8 @@ def test_run_passes_the_entrypoint_and_arguments_as_argv(
     }
     assert child.communications == [(None, 5)]
     assert (result.args, result.returncode, result.stdout, result.stderr) == (command, 0, b"out", b"err")
-    assert {field.name for field in fields(Environment)} == {"source", "profile"}
+    field_names = {field.name for field in fields(Environment)}
+    assert {"worker", "entrypoint"}.isdisjoint(field_names)
 
 
 def test_run_and_start_execute_entrypoints_with_the_prepared_interpreter(tmp_path: Path) -> None:
@@ -742,3 +743,211 @@ def test_start_forwards_pass_fds_without_supervisor_holding_them_open(tmp_path: 
         if write_fd >= 0:
             os.close(write_fd)
 
+
+def test_external_interpreters_keep_the_host_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The caller manages an external interpreter, so isolate leaves its environment alone."""
+    interpreter = ExternalInterpreter(Path(sys.executable))
+    host_packages = tmp_path / "host-packages"
+    host_packages.mkdir()
+    (host_packages / "host_only_module.py").write_text("", encoding="utf-8")
+    entrypoint = tmp_path / "worker.py"
+    entrypoint.write_text(
+        "import importlib.util\n"
+        "import os\n"
+        "print(importlib.util.find_spec('host_only_module') is not None)\n"
+        "print(os.environ['VIRTUAL_ENV'])\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(host_packages))
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "host-venv"))
+
+    result = run(interpreter, entrypoint, capture_output=True)
+    session = start(interpreter, entrypoint, stdout=subprocess.PIPE)
+    stdout, _ = session.communicate(timeout=10)
+    explicit = run(
+        interpreter,
+        entrypoint,
+        env={**os.environ, "VIRTUAL_ENV": str(tmp_path / "explicit-venv")},
+        capture_output=True,
+    )
+
+    assert result.stdout == f"True\n{tmp_path / 'host-venv'}\n".encode()
+    assert stdout == result.stdout
+    assert explicit.stdout == f"True\n{tmp_path / 'explicit-venv'}\n".encode()
+    assert session.args[0] == sys.executable
+
+
+def test_external_interpreters_run_entrypoints_like_prepared_environments(tmp_path: Path) -> None:
+    """Entrypoints still run through the bootstrap: files next to a script are not importable."""
+    plugin = tmp_path / "plugin"
+    plugin.mkdir()
+    (plugin / "runtime.py").write_text("", encoding="utf-8")
+    entrypoint = plugin / "_worker.py"
+    entrypoint.write_text(
+        "import importlib.util\n"
+        "import sys\n"
+        "print(importlib.util.find_spec('runtime') is None, __file__, sys.argv)\n",
+        encoding="utf-8",
+    )
+
+    result = run(ExternalInterpreter(Path(sys.executable)), entrypoint, args=("a",), capture_output=True)
+
+    script = entrypoint.resolve()
+    assert result.stdout == f"True {script} {[str(script), 'a']}\n".encode()
+
+
+def test_external_interpreters_must_exist(tmp_path: Path) -> None:
+    entrypoint = tmp_path / "worker.py"
+    entrypoint.write_text("", encoding="utf-8")
+
+    with pytest.raises(FileNotFoundError, match="External interpreter has no Python interpreter"):
+        start(ExternalInterpreter(tmp_path / "missing" / "python"), entrypoint)
+
+
+def test_external_interpreter_paths_expand_the_home_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    assert ExternalInterpreter("~/venv/bin/python").python == tmp_path / "venv" / "bin" / "python"
+
+
+def test_external_interpreters_accept_strings_and_reject_an_empty_path() -> None:
+    interpreter = ExternalInterpreter(sys.executable)
+
+    assert interpreter.python == Path(sys.executable).absolute()
+    assert interpreter == ExternalInterpreter(Path(sys.executable))
+    with pytest.raises(ValueError, match="cannot be empty"):
+        ExternalInterpreter("")
+
+
+@posix_only
+def test_relative_external_interpreters_do_not_follow_the_session_cwd(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A relative interpreter is fixed against the host's directory, and its venv symlink is kept."""
+    host = tmp_path / "host"
+    (host / "venv" / "bin").mkdir(parents=True)
+    (host / "venv" / "bin" / "python").symlink_to(sys.executable)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    entrypoint = tmp_path / "worker.py"
+    entrypoint.write_text("import sys\nprint(sys.executable)\n", encoding="utf-8")
+    monkeypatch.chdir(host)
+
+    interpreter = ExternalInterpreter(Path("venv/bin/python"))
+    result = run(interpreter, entrypoint, cwd=elsewhere, capture_output=True)
+
+    assert interpreter.python == host / "venv" / "bin" / "python"
+    assert result.stdout.decode().strip() == str(host / "venv" / "bin" / "python")
+
+
+@posix_only
+def test_close_stops_the_subprocesses_of_an_external_interpreter_worker(tmp_path: Path) -> None:
+    worker = tmp_path / "worker.py"
+    worker.write_text(_SPAWNING_WORKER, encoding="utf-8")
+    pid_file = tmp_path / "pids"
+    session = start(ExternalInterpreter(Path(sys.executable)), worker, args=(str(pid_file),))
+    pids = _read_pids(pid_file)
+
+    try:
+        session.close(timeout=2)
+        assert _survivors(pids) == []
+    finally:
+        _kill(pids)
+
+
+def test_bare_external_interpreter_names_are_found_on_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    python = bin_dir / "custom-python"
+    python.write_text("", encoding="utf-8")
+    python.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.chdir(tmp_path)
+
+    assert ExternalInterpreter("custom-python").python == python
+    assert ExternalInterpreter("missing-python").python == tmp_path / "missing-python"
+
+
+_TERMINAL_HOST = """\
+import fcntl
+import os
+import sys
+import termios
+from pathlib import Path
+from physicalai.isolate import ExternalInterpreter, run, start
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)  # The pseudo-terminal becomes this new session's terminal.
+worker = Path(sys.argv[2])
+if sys.argv[1] == "run":
+    result = run(ExternalInterpreter(sys.executable), worker, check=False)
+    print("host", result.returncode, os.tcgetpgrp(0) == os.getpgrp(), flush=True)
+else:
+    with start(ExternalInterpreter(sys.executable), worker) as session:
+        print("host read", input("Host prompt: "), flush=True)
+"""
+
+
+def _in_terminal(tmp_path: Path, mode: str, worker_source: str, replies: dict[bytes, bytes]) -> bytes:
+    """Run a host script with a pseudo-terminal as its controlling terminal; answer each prompt once."""
+    import pty
+    import select
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(worker_source, encoding="utf-8")
+    controller, terminal = pty.openpty()
+    host = subprocess.Popen(
+        [sys.executable, "-c", _TERMINAL_HOST, mode, str(worker)],
+        stdin=terminal,
+        stdout=terminal,
+        stderr=terminal,
+        start_new_session=True,
+    )
+    os.close(terminal)
+    output = b""
+    pending = dict(replies)
+    try:
+        deadline = time.monotonic() + 20
+        while b"host " not in output and time.monotonic() < deadline:
+            for prompt in [prompt for prompt in pending if prompt in output]:
+                time.sleep(0.2)
+                os.write(controller, pending.pop(prompt))
+            with suppress(OSError):
+                if select.select([controller], [], [], 0.1)[0]:
+                    output += os.read(controller, 1024)
+        with suppress(subprocess.TimeoutExpired):
+            host.wait(timeout=10)
+    finally:
+        if host.poll() is None:
+            host.kill()
+            host.wait()
+        os.close(controller)
+    return output
+
+
+@posix_only
+def test_run_gives_the_terminal_to_a_worker_that_prompts(tmp_path: Path) -> None:
+    """The worker can read a prompt and ignores Ctrl+Z, and the host gets the terminal back.
+
+    A worker left in a background process group is stopped (SIGTTIN) as soon as it reads a prompt;
+    stopped by Ctrl+Z, it would keep the terminal while the host waits.
+    """
+    output = _in_terminal(
+        tmp_path,
+        "run",
+        "print('worker read', input('Enter your choice: '))\n",
+        {b"Enter your choice": b"\x1ayes\n"},  # Ctrl+Z, then the answer.
+    )
+
+    assert b"worker read yes" in output, output
+    assert b"host 0 True" in output, output
+
+
+@posix_only
+def test_start_leaves_the_terminal_with_the_host(tmp_path: Path) -> None:
+    """A long-lived session does not take the keyboard away from the host."""
+    output = _in_terminal(tmp_path, "start", "import time\ntime.sleep(30)\n", {b"Host prompt": b"key\n"})
+
+    assert b"host read key" in output, output

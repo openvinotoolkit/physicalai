@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 
 from physicalai.config import export_config
-from physicalai.runtime.execution.base import NOT_STARTED, Execution, WorkerDiedError
+from physicalai.runtime.execution.base import NOT_STARTED, Execution, WorkerDiedError, check_export_mode
 
 if TYPE_CHECKING:
     from physicalai.inference.model import InferenceModel
@@ -93,7 +93,13 @@ class AsyncExecution(Execution):
             RuntimeError: If the previous worker is still inside the model after
                 a short grace period. Running anyway would put two threads
                 through one ``InferenceModel``, which is not synchronised.
-        """  # noqa: DOC502 — raised by the delegated _await_previous_worker(), but callers see it here.
+            ExecutionModeError: If the model was exported with real-time chunking
+                (RTC), its manifest lists only some of the RTC inputs, or its graph
+                takes other RTC inputs than its manifest lists. A refused start()
+                raises before changing anything, so the execution stays exactly as
+                it was.
+        """  # noqa: DOC502 — raised by the delegated helpers, but callers see it here.
+        check_export_mode(model, type(self).__name__, rtc=False)
         self._await_previous_worker()
 
         self._model = model

@@ -74,6 +74,14 @@ class RuntimeAdapter(ABC):
             List of output tensor names
         """
 
+    def reset(self) -> None:  # noqa: B027  # Optional hook with a no-op default.
+        """Reset stateful adapter buffers between episodes.
+
+        :class:`~physicalai.inference.model.InferenceModel` calls this on every
+        :meth:`~physicalai.inference.model.InferenceModel.reset`. The default
+        holds no per-episode state.
+        """
+
     def close(self) -> None:  # noqa: B027  # Optional hook with a no-op default.
         """Release resources such as worker processes or device memory.
 

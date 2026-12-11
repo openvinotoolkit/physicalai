@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess  # noqa: S404  # nosec B404  # ruff: ignore[noqa-comments] - entrypoints use argv with shell disabled.
 import tempfile
 import weakref
 from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import dataclass
 
 # nosemgrep: python.lang.compatibility.python37.python37-compatibility-importlib2 - Runtime requires Python 3.11+.
 from importlib import resources
@@ -39,6 +41,11 @@ _HOST_INTERPRETER_VARIABLES = frozenset({
     "VIRTUAL_ENV_PROMPT",
     "__PYVENV_LAUNCHER__",
 })
+# Set only by run() when the worker gets the terminal: the bootstrap then ignores Ctrl+Z (SIGTSTP),
+# and so do the worker's subprocesses, which inherit the ignored disposition.
+# shortcut: Ctrl+Z does nothing during a terminal run; add job control (wait with WUNTRACED, take the
+# terminal back, stop the host) if users need to suspend a run.
+_FOREGROUND_VARIABLE = "PHYSICALAI_ISOLATE_FOREGROUND"
 
 # Runs the entrypoint without putting its folder or the working directory on sys.path.
 # argv[1] is a lifeline pipe fd (or "-"). A detached supervisor in the worker's process group
@@ -52,6 +59,8 @@ if sys.path[:1] == [""]:
 import os
 import runpy
 import signal
+if os.environ.pop("PHYSICALAI_ISOLATE_FOREGROUND", None):
+    signal.signal(signal.SIGTSTP, signal.SIG_IGN)
 lifeline = sys.argv[1]
 sys.argv = sys.argv[2:]
 def _supervise(fd):
@@ -109,8 +118,57 @@ _POSIX = os.name == "posix"
 _GRACE_SECONDS = 5.0
 
 
+@dataclass(frozen=True, init=False)
+class ExternalInterpreter:
+    """A Python interpreter managed outside isolate, such as a user's own virtual environment.
+
+    Pass it to :func:`run` or :func:`start` in place of a prepared environment. The entrypoint
+    runs the same way, in its own process group with the host lifeline and :meth:`Session.close`,
+    but isolate does not choose its packages: the child gets the host environment unchanged,
+    including ``PYTHONPATH`` and ``VIRTUAL_ENV``, and imports whatever the interpreter can.
+
+    Attributes:
+        python: Absolute path to the Python executable.
+        project: Optional project checkout directory forwarded as ``PHYSICALAI_WORKER_PROJECT``.
+    """
+
+    python: Path
+    project: Path | None
+
+    def __init__(
+        self,
+        python: str | os.PathLike[str],
+        *,
+        project: str | os.PathLike[str] | None = None,
+    ) -> None:
+        """Store the interpreter as an absolute path.
+
+        Args:
+            python: Path to the Python executable, such as ``sys.executable`` or a command-line
+                value. ``~`` is expanded; a bare name such as ``python3`` is looked up on ``PATH``,
+                as a shell would; and a relative path is made absolute against the current
+                directory, so a session's ``cwd`` does not change it.
+            project: Optional project checkout directory associated with this interpreter.
+
+        Raises:
+            ValueError: If *python* is empty.
+        """
+        name = os.fspath(python)
+        if not name:
+            msg = "External interpreter path cannot be empty."
+            raise ValueError(msg)
+        if Path(name).name == name and name not in {".", "..", "~"}:
+            # A name not found on PATH stays relative and fails at launch, like a missing path.
+            python = shutil.which(name) or name
+        # absolute(), not resolve(): following a venv's bin/python symlink would run the base
+        # interpreter without the venv.
+        object.__setattr__(self, "python", Path(python).expanduser().absolute())
+        resolved_project = Path(project).expanduser().resolve() if project is not None else None
+        object.__setattr__(self, "project", resolved_project)
+
+
 class Session:
-    """A running process launched from a prepared environment.
+    """A running process launched by :func:`start` or :func:`run`.
 
     On POSIX the worker runs in its own process group: :meth:`terminate`, :meth:`kill`, and
     :meth:`close` reach its subprocesses too. Subprocesses the worker leaves behind are killed
@@ -301,7 +359,7 @@ class Session:
 
 
 def run(
-    prepared: PreparedEnvironment,
+    prepared: PreparedEnvironment | ExternalInterpreter,
     entrypoint: str | os.PathLike[str] | Traversable,
     args: Sequence[str] = (),
     *,
@@ -312,22 +370,29 @@ def run(
     input_data: bytes | None = None,
     capture_output: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
-    """Run a Python entrypoint to completion in a prepared environment.
+    """Run a Python entrypoint to completion in a prepared environment or external interpreter.
 
-    Only the entrypoint's own code is importable: a single script, or a folder with
-    ``__main__.py`` whose modules sit inside that folder.
+    From a prepared environment, only the entrypoint's own code and the environment's packages
+    are importable: a single script, or a folder with ``__main__.py`` whose modules sit inside it.
+
+    Without *input_data*, when the host's stdin is a terminal and the host is its foreground job,
+    the worker gets the terminal while it runs, as a shell job does: it can prompt, and it receives
+    Ctrl+C itself. The host gets the terminal back when the run ends. Ctrl+Z is ignored, because
+    stopping the worker alone would leave the host waiting with the terminal. :func:`start` never
+    hands over the terminal; the host keeps it while a session runs.
 
     Args:
-        prepared: Environment returned by :func:`physicalai.isolate.prepare`.
+        prepared: Environment returned by :func:`physicalai.isolate.prepare`, or an
+            :class:`ExternalInterpreter`.
         entrypoint: Script, folder with ``__main__.py``, or importlib resource executed for this run.
         args: Arguments forwarded as individual argv items after the entrypoint.
         check: Raise :class:`subprocess.CalledProcessError` for a non-zero status.
         timeout: Maximum seconds to wait for completion; on expiry the worker and its
             subprocesses are killed and :class:`subprocess.TimeoutExpired` is raised.
         cwd: Optional child working directory.
-        env: Base child environment, defaulting to the host environment. Python path variables
-            such as ``PYTHONPATH`` are removed even when set here, and the prepared environment
-            is activated.
+        env: Base child environment, defaulting to the host environment. For a prepared
+            environment, Python path variables such as ``PYTHONPATH`` are removed even when set
+            here, and the environment is activated; an external interpreter gets it unchanged.
         input_data: Bytes sent to the child's stdin.
         capture_output: Capture stdout and stderr in the completed-process result.
 
@@ -338,7 +403,8 @@ def run(
         subprocess.CalledProcessError: If *check* is set and the worker exits with a non-zero status.
         subprocess.TimeoutExpired: If the worker does not finish within *timeout*.
     """
-    session = start(
+    foreground = input_data is None and _owns_terminal()
+    session = _start(
         prepared,
         entrypoint,
         args,
@@ -347,14 +413,20 @@ def run(
         stdin=None if input_data is None else subprocess.PIPE,
         stdout=subprocess.PIPE if capture_output else None,
         stderr=subprocess.PIPE if capture_output else None,
+        foreground=foreground,
     )
-    with session:
-        try:
-            stdout, stderr = session.communicate(input_data, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            session.kill()
-            raise
-        returncode = session.wait()
+    terminal = _take_terminal(session.pid) if foreground else None
+    try:
+        with session:
+            try:
+                stdout, stderr = session.communicate(input_data, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                session.kill()
+                raise
+            returncode = session.wait()
+    finally:
+        if terminal is not None:
+            _return_terminal(terminal, session.pid)
     command = list(session.args)
     if check and returncode:
         raise subprocess.CalledProcessError(returncode, command, stdout, stderr)
@@ -362,7 +434,7 @@ def run(
 
 
 def start(
-    prepared: PreparedEnvironment,
+    prepared: PreparedEnvironment | ExternalInterpreter,
     entrypoint: str | os.PathLike[str] | Traversable,
     args: Sequence[str] = (),
     *,
@@ -376,17 +448,18 @@ def start(
 ) -> Session:
     """Start an entrypoint and return a controllable process session.
 
-    Only the entrypoint's own code is importable: a single script, or a folder with
-    ``__main__.py`` whose modules sit inside that folder.
+    From a prepared environment, only the entrypoint's own code and the environment's packages
+    are importable: a single script, or a folder with ``__main__.py`` whose modules sit inside it.
 
     Args:
-        prepared: Environment returned by :func:`physicalai.isolate.prepare`.
+        prepared: Environment returned by :func:`physicalai.isolate.prepare`, or an
+            :class:`ExternalInterpreter`.
         entrypoint: Script, folder with ``__main__.py``, or importlib resource executed for this session.
         args: Arguments forwarded as individual argv items after the entrypoint.
         cwd: Optional child working directory.
-        env: Base child environment, defaulting to the host environment. Python path variables
-            such as ``PYTHONPATH`` are removed even when set here, and the prepared environment
-            is activated.
+        env: Base child environment, defaulting to the host environment. For a prepared
+            environment, Python path variables such as ``PYTHONPATH`` are removed even when set
+            here, and the environment is activated; an external interpreter gets it unchanged.
         stdin: Optional child stdin stream or subprocess stream constant.
         stdout: Optional child stdout stream or subprocess stream constant.
         stderr: Optional child stderr stream or subprocess stream constant.
@@ -399,8 +472,38 @@ def start(
     Returns:
         A session exposing process status, streams, and lifecycle methods.
     """
+    return _start(
+        prepared,
+        entrypoint,
+        args,
+        cwd=cwd,
+        env=env,
+        stdin=stdin,
+        stdout=stdout,
+        stderr=stderr,
+        pass_fds=pass_fds,
+        bufsize=bufsize,
+    )
+
+
+def _start(
+    prepared: PreparedEnvironment | ExternalInterpreter,
+    entrypoint: str | os.PathLike[str] | Traversable,
+    args: Sequence[str] = (),
+    *,
+    cwd: str | os.PathLike[str] | None = None,
+    env: Mapping[str, str] | None = None,
+    stdin: int | IO[Any] | None = None,
+    stdout: int | IO[Any] | None = None,
+    stderr: int | IO[Any] | None = None,
+    pass_fds: Sequence[int] = (),
+    bufsize: int = -1,
+    foreground: bool = False,
+) -> Session:
     _check_launch(prepared, args, pass_fds)
     child_env = _child_environment(prepared, env)
+    if foreground:
+        child_env[_FOREGROUND_VARIABLE] = "1"
     resources_stack = ExitStack()
     try:
         script = resources_stack.enter_context(_entrypoint_path(entrypoint))
@@ -423,8 +526,53 @@ def start(
     return Session(process, command, resources_stack.close)
 
 
+def _owns_terminal() -> bool:
+    """Return whether the host's stdin is a terminal whose foreground job is the host's process group."""
+    if not _POSIX:
+        return False
+    try:
+        return os.isatty(0) and os.tcgetpgrp(0) == os.getpgrp()
+    except OSError:
+        return False
+
+
+def _take_terminal(group: int) -> int | None:
+    """Make the worker's process group the terminal's foreground job, as a shell does.
+
+    The worker runs in its own process group, which the terminal treats as a background job:
+    reading the terminal would stop it with SIGTTIN, for example at a framework's prompt.
+
+    Returns:
+        The terminal descriptor handed to the worker, or ``None``.
+    """
+    if not _set_foreground(0, group):
+        return None
+    # The worker may have read the terminal before it got the foreground, and stopped.
+    with suppress(ProcessLookupError):
+        os.killpg(group, signal.SIGCONT)
+    return 0
+
+
+def _return_terminal(terminal: int, group: int) -> None:
+    with suppress(OSError):
+        if os.tcgetpgrp(terminal) == group:
+            _set_foreground(terminal, os.getpgrp())
+
+
+def _set_foreground(terminal: int, group: int) -> bool:
+    # A background caller gets SIGTTOU from tcsetpgrp() unless it blocks the signal, as shells do.
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTTOU})
+    try:
+        os.tcsetpgrp(terminal, group)
+    except OSError:
+        return False
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+    return True
+
+
 def _launch(
-    prepared: PreparedEnvironment,
+    prepared: PreparedEnvironment | ExternalInterpreter,
     script: Path,
     args: Sequence[str],
     resources_stack: ExitStack,
@@ -491,7 +639,11 @@ def _check_entrypoint(path: Path) -> None:
         raise FileNotFoundError(msg)
 
 
-def _check_launch(prepared: PreparedEnvironment, args: Sequence[str], pass_fds: Sequence[int] = ()) -> None:
+def _check_launch(
+    prepared: PreparedEnvironment | ExternalInterpreter,
+    args: Sequence[str],
+    pass_fds: Sequence[int] = (),
+) -> None:
     if isinstance(args, str) or not all(isinstance(argument, str) for argument in args):
         msg = "Entrypoint arguments must be a sequence of strings."
         raise TypeError(msg)
@@ -503,12 +655,13 @@ def _check_launch(prepared: PreparedEnvironment, args: Sequence[str], pass_fds: 
         msg = "pass_fds is only supported on POSIX."
         raise ValueError(msg)
     if not prepared.python.is_file():
-        msg = f"Prepared environment has no Python interpreter at {prepared.python}."
+        owner = "External interpreter" if isinstance(prepared, ExternalInterpreter) else "Prepared environment"
+        msg = f"{owner} has no Python interpreter at {prepared.python}."
         raise FileNotFoundError(msg)
 
 
 def _command(
-    prepared: PreparedEnvironment,
+    prepared: PreparedEnvironment | ExternalInterpreter,
     script: Path,
     args: Sequence[str],
     lifeline: int | None,
@@ -517,8 +670,16 @@ def _command(
     return [str(prepared.python), "-c", _BOOTSTRAP, lifeline_argument, str(script), *args]
 
 
-def _child_environment(prepared: PreparedEnvironment, env: Mapping[str, str] | None) -> dict[str, str]:
+def _child_environment(
+    prepared: PreparedEnvironment | ExternalInterpreter,
+    env: Mapping[str, str] | None,
+) -> dict[str, str]:
     base = os.environ if env is None else env
+    # Only isolate sets its bootstrap variable; inherited values must not reach the bootstrap.
+    base = {key: value for key, value in base.items() if _variable_name(key) != _FOREGROUND_VARIABLE}
+    if isinstance(prepared, ExternalInterpreter):
+        # The caller manages this interpreter, so its environment is theirs to set.
+        return base
     child = {key: value for key, value in base.items() if _variable_name(key) not in _HOST_INTERPRETER_VARIABLES}
     path_key = next((key for key in child if _variable_name(key) == "PATH"), "PATH")
     search_path = child.get(path_key, os.defpath)
@@ -532,4 +693,4 @@ def _variable_name(key: str) -> str:
     return key.upper() if os.name == "nt" else key
 
 
-__all__ = ["Session", "run", "start"]
+__all__ = ["ExternalInterpreter", "Session", "run", "start"]
