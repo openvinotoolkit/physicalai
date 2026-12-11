@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.2.0](https://github.com/openvinotoolkit/physicalai/compare/physicalai-openarm-plugin-v0.1.0...physicalai-openarm-plugin-v0.2.0) (2026-12-11)
+## 0.2.0 (2026-12-11)
 
 
 ### ✨ Features
