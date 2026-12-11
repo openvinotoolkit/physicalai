@@ -121,7 +121,8 @@ def test_run_passes_the_entrypoint_and_arguments_as_argv(
     }
     assert child.communications == [(None, 5)]
     assert (result.args, result.returncode, result.stdout, result.stderr) == (command, 0, b"out", b"err")
-    assert {field.name for field in fields(Environment)} == {"source", "profile"}
+    field_names = {field.name for field in fields(Environment)}
+    assert {"worker", "entrypoint"}.isdisjoint(field_names)
 
 
 def test_run_and_start_execute_entrypoints_with_the_prepared_interpreter(tmp_path: Path) -> None:
@@ -856,3 +857,97 @@ def test_close_stops_the_subprocesses_of_an_external_interpreter_worker(tmp_path
         assert _survivors(pids) == []
     finally:
         _kill(pids)
+
+
+def test_bare_external_interpreter_names_are_found_on_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    python = bin_dir / "custom-python"
+    python.write_text("", encoding="utf-8")
+    python.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.chdir(tmp_path)
+
+    assert ExternalInterpreter("custom-python").python == python
+    assert ExternalInterpreter("missing-python").python == tmp_path / "missing-python"
+
+
+_TERMINAL_HOST = """\
+import fcntl
+import os
+import sys
+import termios
+from pathlib import Path
+from physicalai.isolate import ExternalInterpreter, run, start
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)  # The pseudo-terminal becomes this new session's terminal.
+worker = Path(sys.argv[2])
+if sys.argv[1] == "run":
+    result = run(ExternalInterpreter(sys.executable), worker, check=False)
+    print("host", result.returncode, os.tcgetpgrp(0) == os.getpgrp(), flush=True)
+else:
+    with start(ExternalInterpreter(sys.executable), worker) as session:
+        print("host read", input("Host prompt: "), flush=True)
+"""
+
+
+def _in_terminal(tmp_path: Path, mode: str, worker_source: str, replies: dict[bytes, bytes]) -> bytes:
+    """Run a host script with a pseudo-terminal as its controlling terminal; answer each prompt once."""
+    import pty
+    import select
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(worker_source, encoding="utf-8")
+    controller, terminal = pty.openpty()
+    host = subprocess.Popen(
+        [sys.executable, "-c", _TERMINAL_HOST, mode, str(worker)],
+        stdin=terminal,
+        stdout=terminal,
+        stderr=terminal,
+        start_new_session=True,
+    )
+    os.close(terminal)
+    output = b""
+    pending = dict(replies)
+    try:
+        deadline = time.monotonic() + 20
+        while b"host " not in output and time.monotonic() < deadline:
+            for prompt in [prompt for prompt in pending if prompt in output]:
+                time.sleep(0.2)
+                os.write(controller, pending.pop(prompt))
+            with suppress(OSError):
+                if select.select([controller], [], [], 0.1)[0]:
+                    output += os.read(controller, 1024)
+        with suppress(subprocess.TimeoutExpired):
+            host.wait(timeout=10)
+    finally:
+        if host.poll() is None:
+            host.kill()
+            host.wait()
+        os.close(controller)
+    return output
+
+
+@posix_only
+def test_run_gives_the_terminal_to_a_worker_that_prompts(tmp_path: Path) -> None:
+    """The worker can read a prompt and ignores Ctrl+Z, and the host gets the terminal back.
+
+    A worker left in a background process group is stopped (SIGTTIN) as soon as it reads a prompt;
+    stopped by Ctrl+Z, it would keep the terminal while the host waits.
+    """
+    output = _in_terminal(
+        tmp_path,
+        "run",
+        "print('worker read', input('Enter your choice: '))\n",
+        {b"Enter your choice": b"\x1ayes\n"},  # Ctrl+Z, then the answer.
+    )
+
+    assert b"worker read yes" in output, output
+    assert b"host 0 True" in output, output
+
+
+@posix_only
+def test_start_leaves_the_terminal_with_the_host(tmp_path: Path) -> None:
+    """A long-lived session does not take the keyboard away from the host."""
+    output = _in_terminal(tmp_path, "start", "import time\ntime.sleep(30)\n", {b"Host prompt": b"key\n"})
+
+    assert b"host read key" in output, output

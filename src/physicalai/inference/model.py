@@ -18,9 +18,9 @@ from physicalai.config import export_config
 from physicalai.inference.adapters import adapter_registry, get_adapter
 from physicalai.inference.callbacks.base import Callback
 from physicalai.inference.component_factory import instantiate_component, resolve_artifact
-from physicalai.inference.constants import ACTION, IMAGES
-from physicalai.inference.data.features import InferenceFeature, InferenceFeatureType
-from physicalai.inference.manifest import ComponentSpec, Manifest
+from physicalai.inference.constants import ACTION, IMAGES, RTC_INPUTS
+from physicalai.inference.data.features import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
+from physicalai.inference.manifest import ComponentSpec, Manifest, ObservationHistorySpec
 from physicalai.inference.postprocessors.base import Postprocessor
 from physicalai.inference.preprocessors.base import Preprocessor
 from physicalai.inference.runners import get_runner
@@ -34,6 +34,12 @@ if TYPE_CHECKING:
 # Policy names from the manifest are used to construct filesystem paths.
 # Restrict to safe characters to prevent "../" traversal attacks.
 _SAFE_POLICY_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.\-]*$", re.ASCII)
+
+# Added to the missing-input error when the missing input is an RTC input.
+_RTC_EXPORT_HINT = (
+    "This model was exported with real-time chunking (RTC). Run it with RTCExecution, which sends the RTC inputs,"
+    " or export it without RTC to use SyncExecution or AsyncExecution."
+)
 
 
 def _is_safe_policy_name(name: str) -> bool:
@@ -54,6 +60,37 @@ def _training_camera_order(features: list[InferenceFeature]) -> list[str]:
         if feature.ftype == InferenceFeatureType.VISUAL and feature.name.startswith(prefix)
     ]
     return names if len(names) > 1 else []
+
+
+# NumPy dtype of each element type the manifest can declare for an RTC input.
+_RTC_DTYPES = {InferenceFeatureDtype.FLOAT32: np.dtype(np.float32), InferenceFeatureDtype.INT64: np.dtype(np.int64)}
+
+
+def _as_declared(name: str, value: Any, features: list[InferenceFeature]) -> Any:  # noqa: ANN401
+    """Return the RTC input ``value`` as the manifest's input features declare it.
+
+    Unchanged when they do not declare it. ONNX Runtime rejects NumPy scalars
+    such as ``np.int64(0)``, so scalars become rank-0 arrays. A float array
+    becomes the declared float type (manifest stats turn float32 inputs into
+    float64) and an int array the declared int type. Anything else is left to
+    the backend.
+
+    Raises:
+        ValueError: If a float value does not fit the declared type (overflow).
+    """
+    dtype = next((_RTC_DTYPES.get(feature.dtype) for feature in features if feature.name == name), None)
+    if dtype is None:
+        return value
+    if isinstance(value, np.generic):
+        value = np.asarray(value)
+    if not isinstance(value, np.ndarray) or value.dtype == dtype or value.dtype.kind != dtype.kind:
+        return value
+    with np.errstate(over="ignore"):  # overflow is checked just below
+        cast = value.astype(dtype)
+    if not np.array_equal(np.isfinite(cast), np.isfinite(value)):
+        msg = f"Input '{name}' has {value.dtype} values outside the range of the declared {dtype}"
+        raise ValueError(msg)
+    return cast
 
 
 def _with_keys_in_order(mapping: dict[str, Any], keys: list[str]) -> dict[str, Any]:
@@ -186,8 +223,8 @@ class InferenceModel:
             if postprocessors is not None
             else self._load_processors(self.manifest.model.postprocessors, Postprocessor)
         )
-        self.input_features: list[InferenceFeature] = self._load_features(self.manifest.model.input_features)
-        self.output_features: list[InferenceFeature] = self._load_features(self.manifest.model.output_features)
+        self._input_features = self._load_features(self.manifest.model.input_features)
+        self._output_features = self._load_features(self.manifest.model.output_features)
         self._camera_order = _training_camera_order(self.input_features)
         self._warned_camera_mismatch = False
 
@@ -213,6 +250,21 @@ class InferenceModel:
             self.chunk_size,
             time.monotonic() - load_started,
         )
+
+    @property
+    def input_features(self) -> list[InferenceFeature]:
+        """Input features declared by the model manifest."""
+        return self._input_features
+
+    @property
+    def output_features(self) -> list[InferenceFeature]:
+        """Output features declared by the model manifest."""
+        return self._output_features
+
+    @property
+    def observation_history(self) -> ObservationHistorySpec | None:
+        """Observation history sampling settings declared by the model manifest."""
+        return self.manifest.model.observation_history
 
     @property
     def chunk_size(self) -> int:
@@ -375,7 +427,7 @@ class InferenceModel:
     def reset(self) -> None:
         """Reset policy state for new episode.
 
-        Clears runner internal state (e.g. action queues) and
+        Clears runner internal state, action buffer, adapter episode state, and
         notifies all callbacks.
         Call this at the start of each episode.
 
@@ -390,6 +442,7 @@ class InferenceModel:
         """
         self.runner.reset()
         self._action_buffer.clear()
+        self.adapter.reset()
         for callback in self.callbacks:
             callback.on_reset()
 
@@ -478,7 +531,12 @@ class InferenceModel:
 
         Flattens nested dicts using dot notation (e.g., ``{"obs": {"image": x}}``
         becomes ``{"obs.image": x}``), then filters to only the keys the adapter
-        expects.
+        expects. Only the four RTC inputs are converted, and only when the
+        manifest's ``input_features`` declare them: NumPy scalars become rank-0
+        arrays, a float array becomes the declared float type (stats in float64
+        would otherwise turn the float32 tail into float64, which ONNX Runtime
+        rejects), and an int array the declared int type. Every other input
+        reaches the adapter unchanged.
 
         Args:
             inputs: Input dict mapping names to arrays. Values
@@ -517,9 +575,14 @@ class InferenceModel:
             filtered: dict[str, np.ndarray] = {}
             for k in expected:
                 if k in flat_inputs:
-                    filtered[k] = flat_inputs[k]
+                    value = flat_inputs[k]
+                    if k in RTC_INPUTS:
+                        value = _as_declared(k, value, self.input_features)
+                    filtered[k] = value
                 else:
                     msg = f"Expected input '{k}' not found in inputs.\nAvailable keys: {list(flat_inputs.keys())}"
+                    if k in RTC_INPUTS:
+                        msg += f"\n{_RTC_EXPORT_HINT}"
                     raise KeyError(msg)
 
             return filtered
