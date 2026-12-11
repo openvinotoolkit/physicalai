@@ -177,7 +177,6 @@ def _cleanup_serve(
 def _serve(cfg: Namespace) -> int:
     from physicalai.inference.remote import InferenceServer  # noqa: PLC0415
 
-    _validate_backend(cfg.backend)
     model_key_prefix(cfg.name)
     model = _load_served_model(cfg)
     logger = logging.getLogger(__name__)

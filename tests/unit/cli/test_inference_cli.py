@@ -248,9 +248,6 @@ def test_serve_rejects_unknown_backend_before_loading_model(monkeypatch: pytest.
     assert exc.value.code == 2
     assert "nonexistent_backend" in capsys.readouterr().err
 
-    with pytest.raises(ValueError, match="nonexistent_backend"):
-        inference._serve(cfg.serve)  # noqa: SLF001
-
 
 @pytest.mark.parametrize("failure_mode", ["normal", "start_error", "stop_error", "close_error"])
 def test_serve_closes_model_after_server_stop_and_protects_cleanup(
