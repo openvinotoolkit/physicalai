@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling<1.30", "hatch-vcs"]  # cap <1.30: hatchling>=1.30 emits Metadata 2.5, rejected by PyPI/twine (pypi/warehouse#19083)
+build-backend = "hatchling.build"
+
+[project]
+name = "physicalai-realsense-plugin"
+dynamic = ["version"]
+description = "Intel RealSense RGB-D camera driver and catalog plugin for Physical AI"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = [
+    "physicalai>=0.4.0,<1.0",
+    "pyrealsense2>=2.58.4.10922; sys_platform != 'darwin'",
+    "pyrealsense2-macosx; sys_platform == 'darwin'",
+    "loguru>=0.7",
+    "numpy>=1.24",
+    "physicalai-studio-plugin>=0.6.1.dev0,<1.0",
+    "pydantic>=2.0",
+]
+
+[project.optional-dependencies]
+tests = ["pytest"]
+
+[project.urls]
+Homepage = "https://github.com/openvinotoolkit/physicalai"
+Repository = "https://github.com/openvinotoolkit/physicalai"
+Issues = "https://github.com/openvinotoolkit/physicalai/issues"
+
+[project.entry-points."physicalai.studio.catalog_plugins"]
+realsense = "physicalai_realsense_plugin.studio_catalog:register_physicalai_studio_plugin"
+
+[tool.hatch.version]
+source = "vcs"
+tag-pattern = '^physicalai-realsense-plugin-v(?P<version>\d+(?:\.\d+)*)$'
+raw-options = { search_parent_directories = true, git_describe_command = "git describe --dirty --tags --long --match physicalai-realsense-plugin-v*", fallback_version = "0.1.0" }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/physicalai_realsense_plugin"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/physicalai_realsense_plugin/**",
+    "README.md",
+    "pyproject.toml",
+    "LICENSE",
+]
+
+[tool.hatch.build.targets.sdist.force-include]
+"../../../LICENSE" = "LICENSE"
+
+[tool.pytest.ini_options]
+addopts = ["--strict-markers", "--strict-config", "-ra"]
+testpaths = "tests"
+pythonpath = "src"
