@@ -6,13 +6,14 @@ Physical AI Runtime is the deployment-side repo for the Physical AI workflow: lo
 
 - `src/physicalai/config/`: unified `Config` construction recipes — `Config.from_instance()` / `instantiate()`, `@export_config`, typed dataclass configs, YAML. Shared with Studio (runtime owns `physicalai.config`).
 - `src/physicalai/inference/`: `InferenceModel`, manifests, adapters, preprocessors/postprocessors, runners.
-- `src/physicalai/capture/`: unified camera API, discovery, transport.
+- `src/physicalai/capture/`: unified camera API, discovery, transport, and lazy compatibility shims for camera plugins.
 - `src/physicalai/runtime/`: `RobotRuntime`, action sources, execution modes, action queues, callbacks.
 - `src/physicalai/robot/`: robot protocol and hardware integrations.
 - `src/physicalai/cli/`: `physicalai` / `pai` host CLI (`run` and entry-point subcommands from other packages).
 - `src/physicalai/benchmark/`: inference performance tooling.
 - `plugins/physicalai-studio-plugin/`: the shared Studio plugin SDK, with its own `pyproject.toml`, `src/`, and `tests/`.
 - `plugins/robots/`: first-party robot plugin packages (`physicalai-so101-plugin`, `physicalai-trossen-plugin`, `physicalai-rebot-b601-plugin`, `physicalai-stararm-plugin`, `physicalai-lerobot-plugin`, `physicalai-mujoco-plugin`), including their catalog entries, tests, and robot assets.
+- `plugins/cameras/`: dedicated camera plugin packages (`physicalai-uvc-plugin`, `physicalai-realsense-plugin`, `physicalai-basler-plugin`, `physicalai-ip-camera-plugin`, `physicalai-orbbec-plugin`, `physicalai-zed-plugin`, `physicalai-zed-uvc-plugin`), each owning its drivers, SDK dependencies, Studio catalog, and backend tests under its own `pyproject.toml`, `src/`, and `tests/`.
 - `plugins/robots/physicalai-mujoco-plugin/`: MuJoCo simulation of the SO-101 (single-arm and bimanual) and other MuJoCo Menagerie robots (`MuJoCoRobot`, profiles in `profiles/`), viser viewer, MJPEG cameras, and Studio catalog entries. Its scene tests load real MuJoCo models without a display; fetch Git LFS assets before running them.
 - `skills/using/` and `skills/contributing/`: canonical customer and source-contribution agent skills. Committed adapters under `.claude/skills/` and `.agents/skills/` expose both locally; only `using/` is intended for the OEP catalog. See `skills/README.md`.
 - `docs/`: user and contributor documentation (MkDocs).
