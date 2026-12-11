@@ -1,11 +1,12 @@
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Scripted demonstrator for the ``bucket_sort`` scene: a Franka FR3, a Panda or the FR3 Duo, with the Franka Hand.
+"""Scripted demonstrator for the ``bucket_sort`` scene across supported robot profiles.
 
 What differs per robot (joint and actuator names, the gripper's command, the home pose, the joint
 speed limits) comes from its arms in :mod:`.bucket_sort_arms`; on the Duo, each attempt goes to one
 arm while the other holds its home.
+The SO-101 uses :mod:`.bucket_sort_so101` for its five-joint task and asymmetric grasp geometry.
 
 It reads privileged simulation state (the instruction, the bucket and object poses) and writes the
 arm's joint targets one control tick at a time, so the autopilot (``autopilot.py``) can drive the arm
@@ -64,11 +65,11 @@ from loguru import logger
 
 from physicalai_mujoco_plugin.bucket_sort import (
     BUCKET_COLORS,
-    BUCKET_INTERIOR,
     DEFAULT_LAYOUT,
     OBJECT_Y,
     OBJECTS,
     bucket_containing,
+    bucket_interior,
 )
 from physicalai_mujoco_plugin.bucket_sort_arms import (
     FR3_ARM,
@@ -689,10 +690,11 @@ class FrankaIK:
         """World yaw of the closing axis at :attr:`home`."""
 
     def set_arm(self, q: np.ndarray, grip: float | None = None) -> None:
-        """Put the private model's arm at *q* (and the fingers at half *grip* each) and update its kinematics."""
+        """Put the private arm at *q*, set its gripper from opening *grip*, and update kinematics."""
         self.data.qpos[self.qpos_adr] = q
         if grip is not None:
-            self.data.qpos[self.finger_adr] = min(max(grip, 0.0), self.grip_open) / 2.0
+            width = min(max(grip, 0.0), self.grip_open)
+            self.data.qpos[self.finger_adr] = self.arm.grip_target(width) if self.arm.hinged_gripper else width / 2.0
         self._mujoco.mj_kinematics(self.model, self.data)
 
     def tcp(self, data: object | None = None) -> np.ndarray:
@@ -874,6 +876,16 @@ class FrankaIK:
                 dq *= MAX_IK_STEP / biggest
             q = np.clip(q + dq, self.lower, self.upper)
         return q, pos_err, rot_err
+
+    def rotation_error(self, pos: np.ndarray, yaw: float, tilt: float) -> float:
+        """Measure the orientation task on the current private kinematics.
+
+        Returns:
+            The orientation residual in radians.
+        """
+        target = self.target_rotation(pos, yaw, tilt)
+        rot = self.data.xmat[self.hand].reshape(3, 3) @ target.T
+        return float(np.arccos(np.clip((np.trace(rot) - 1.0) / 2.0, -1.0, 1.0)))
 
     def optimize(
         self, q0: np.ndarray, pos: np.ndarray, yaw: float, iters: int = 80, tilt: float = 0.0
@@ -1283,13 +1295,16 @@ class Planner:
         """Return the width the hand closes on, at most the hand's opening."""
         return min(self.ik.grip_open, self.grasp_axes(name, rotation)[2])
 
-    def grasp_point(self, name: str, position: np.ndarray, rotation: np.ndarray, params: DemoParams) -> np.ndarray:
+    def grasp_point(
+        self, name: str, position: np.ndarray, rotation: np.ndarray, params: DemoParams, *, yaw: float | None = None
+    ) -> np.ndarray:
         """Return the TCP's grasp position: the centre, shifted along the long side, at a safe height.
 
         Returns:
             The position.
         """
         _, along, _ = self.grasp_axes(name, rotation)
+        del yaw  # Parallel jaws are centred; asymmetric-gripper planners use the grasp heading.
         # Keep the fingers (2 cm wide) on the object.
         limit = self.shapes[name].half_length - 0.012
         point = position + along * float(np.clip(params.grasp_offset, -limit, limit))
@@ -1341,7 +1356,7 @@ class Planner:
         """
         name = instruction.object
         position, rotation = self.object_pose(name)
-        grasp = self.grasp_point(name, position, rotation, params)
+        grasp = self.grasp_point(name, position, rotation, params, yaw=yaw)
         key, _, _ = self.ik.optimize(q, grasp, yaw, iters=40, tilt=self.tilt_at(grasp, yaw, grasp=True) or 0.0)
         margin = self.ik.margin(key)
         bucket_pos, bucket_rot = self.bucket_pose(instruction.bucket)
@@ -1397,7 +1412,7 @@ class Planner:
         p = params
         name = instruction.object
         position, rotation = self.object_pose(name)
-        grasp = self.grasp_point(name, position, rotation, p)
+        grasp = self.grasp_point(name, position, rotation, p, yaw=grasp_yaw)
         self.held_width = self.grasp_width(name, rotation)
         script = MotionScript(start, slow)
         x0 = start[:3]
@@ -1498,7 +1513,7 @@ class Planner:
             The release yaw.
         """
         bucket_pos, bucket_rot = self.bucket_pose(instruction.bucket)
-        (x_lo, x_hi), (y_lo, y_hi), _ = BUCKET_INTERIOR
+        (x_lo, x_hi), (y_lo, y_hi), _ = bucket_interior(self.model, instruction.bucket)
         local = np.array([(x_lo + x_hi) / 2 + p.place_offset[0], (y_lo + y_hi) / 2 + p.place_offset[1], 0.0])
         place = bucket_pos + bucket_rot @ local
         across = float(np.arctan2(bucket_rot[1, 0], bucket_rot[0, 0]))
@@ -1725,7 +1740,7 @@ class Planner:
         Returns:
             ``(targets (ticks, joints), largest position error, largest orientation error)``.
         """
-        ik, data = self.ik, self.ik.data
+        ik = self.ik
         key = q_start
         for move in script.moves:
             tilt = float(move.target[5]) if len(move.target) > 5 else 0.0  # noqa: PLR2004
@@ -1773,10 +1788,8 @@ class Planner:
         # Measure the task again on the targets as they will run (after the fade-in).
         for k in range(int(np.ceil(START_BLEND_S / dt)), n_script, CHECK_EVERY):
             ik.set_arm(q_script[k])
-            target = ik.target_rotation(cartesian[k, :3], float(cartesian[k, 3]), float(tilts[k]))
-            rot = data.xmat[ik.hand].reshape(3, 3) @ target.T
             pos_error = max(pos_error, float(np.linalg.norm(cartesian[k, :3] - ik.tcp())))
-            rot_error = max(rot_error, float(np.arccos(np.clip((np.trace(rot) - 1.0) / 2.0, -1.0, 1.0))))
+            rot_error = max(rot_error, ik.rotation_error(cartesian[k, :3], float(cartesian[k, 3]), float(tilts[k])))
         return q_script, pos_error, rot_error
 
     def _check_joints(self, plan: JointPlan) -> None:
@@ -1792,6 +1805,17 @@ class Planner:
             plan.problems.append(f"joint speed {plan.peak_speed_ratio:.0%} of the {self.arm.label} limit")
         if plan.peak_accel_ratio > ACCEL_FRACTION:
             plan.problems.append(f"joint acceleration {plan.peak_accel_ratio:.0%} of the {self.arm.label} limit")
+
+    def finalize_attempt(  # noqa: PLR6301 - subclasses use their bound robot model to validate fallbacks
+        self, plan: JointPlan, snapshot: SceneSnapshot, target: str
+    ) -> JointPlan:
+        """Apply a robot-specific fallback after all normal attempt variants fail.
+
+        Returns:
+            The best-effort plan, unchanged for robots without a final fallback.
+        """
+        del snapshot, target
+        return plan
 
     def arm_clearance(self, q: np.ndarray, snapshot: SceneSnapshot) -> float:
         """Return how close the working arm comes to the arms holding still, at each row of *q* (capped at 5 cm).
@@ -1964,7 +1988,12 @@ class BucketSortDemonstrator:
         self.model = model
         self.task = task
         self.arms = tuple(arms)
-        self.planners = tuple(Planner(model, arm, tuple(o for o in self.arms if o is not arm)) for arm in self.arms)
+        from physicalai_mujoco_plugin.bucket_sort_so101 import SO101Planner  # noqa: PLC0415
+
+        self.planners = tuple(
+            (SO101Planner if arm.hinged_gripper else Planner)(model, arm, tuple(o for o in self.arms if o is not arm))
+            for arm in self.arms
+        )
         self._active = 0
         self.stats = DemoStats()
         self.randomize = randomize
@@ -1979,7 +2008,6 @@ class BucketSortDemonstrator:
         self._ctrl_per_unit = np.array([
             control_kind(model, int(a))[1] * float(model.actuator_gear[a, 0]) for a in self._actuators
         ])
-        self._grip_per_width = np.array([arm.grip_per_width for arm in self.arms])
         self._rows: list[tuple[int, int]] = []
         """Each arm's first output and joint count: its joints, then its gripper."""
         for arm in self.arms:
@@ -2257,7 +2285,8 @@ class BucketSortDemonstrator:
             Eight values per arm.
         """
         targets = np.concatenate([self._ctrl_targets(data, arm) for arm in range(len(self.arms))])
-        targets[self._grip_rows] *= self._grip_per_width
+        for arm, row in zip(self.arms, self._grip_rows, strict=True):
+            targets[row] = arm.grip_target(float(targets[row]))
         return targets
 
     def _plan_then(self, data: object, dt: float, brake: np.ndarray | None, work: Callable[[object], None]) -> None:
@@ -2327,7 +2356,8 @@ class BucketSortDemonstrator:
             [*q, grip] if i == self._active else self._hold[i]  # type: ignore[list-item]
             for i in range(len(self.arms))
         ])
-        targets[self._grip_rows] *= self._grip_per_width
+        for arm, row in zip(self.arms, self._grip_rows, strict=True):
+            targets[row] = arm.grip_target(float(targets[row]))
         return targets
 
     def write_targets(self, data: object, targets: np.ndarray) -> None:
@@ -2446,7 +2476,7 @@ class BucketSortDemonstrator:
         start, count = self._rows[arm]
         rows = slice(start, start + count + 1)
         targets = np.array(data.ctrl[self._actuators[rows]]) / self._ctrl_per_unit[rows]
-        opening = targets[count] / self._grip_per_width[arm]
+        opening = self.arms[arm].grip_width(float(targets[count]))
         targets[count] = float(np.clip(opening, 0.0, self.arms[arm].grip_open))
         return targets
 
@@ -2489,20 +2519,21 @@ class BucketSortDemonstrator:
         if self._phase == "settle":
             self._settle(data, dt, now)
             return
-        settling = episode.outcome == "running" and self._phase in {"retreat", "return", "done"}
-        if settling and self.task.evaluate(self.model, data).success:
-            episode.outcome = "success"
-            self.stats.successes += 1
         plan = self._plan
         if plan is not None:
             if self._tick < len(plan):
                 self._follow(data, plan, dt)
             elif self._arrived(data, plan, now):
                 self._plan = None
-                if episode.retry_pending and episode.outcome == "running":
+                if (
+                    episode.retry_pending
+                    and episode.outcome == "running"
+                    and not self.task.evaluate(self.model, data).success
+                ):
                     episode.retry_pending = False
                     self._set_phase("settle", data)
                 else:
+                    episode.retry_pending = False
                     self._set_phase("failed" if episode.outcome == "failed" else "done", data)
             return
         if self._phase == "done" and episode.outcome == "running" and now - self._since >= SETTLE_CHECK_S:
@@ -2546,6 +2577,8 @@ class BucketSortDemonstrator:
         """
         if len(self.arms) == 1:
             return True
+        if self._q is None:
+            return False
         for index, planner in enumerate(self.planners):
             start, count = self._rows[index]
             target = self._q if index == self._active else self._hold[index][:count]  # type: ignore[index]
@@ -2650,11 +2683,12 @@ class BucketSortDemonstrator:
         if self._plan_end is None:
             self._plan_end = now
         error = float(np.abs(np.array(data.qpos[self.ik.qpos_adr]) - plan.q[-1]).max())
+        speed = float(np.abs(np.array(data.qvel[self.ik.dof_adr])).max())
         waited = now - self._plan_end
-        if (error < 0.02 and waited >= 0.1) or (waited >= CATCH_UP_S and error <= STALL_ERROR):  # noqa: PLR2004
+        if error < 0.02 and speed < 0.05 and waited >= 0.1:  # noqa: PLR2004
             self._plan_end = None
             return True
-        if waited >= CATCH_UP_S:
+        if (waited >= CATCH_UP_S and error > STALL_ERROR) or waited >= SETTLE_TIMEOUT_S:
             self._stall(error)
         return False
 
@@ -2807,6 +2841,8 @@ class BucketSortDemonstrator:
         self._plan_then(data, dt, brake, lambda live: self._plan_and_run_attempt(live, dt, brake))
 
     def _plan_and_run_attempt(self, data: object, dt: float, brake: np.ndarray | None) -> None:
+        if self._q is None:
+            return  # A reset discarded the targets before planning began.
         episode = self._episode
         snapshot = SceneSnapshot.take(data)
         if brake is None and len(self.arms) > 1:
@@ -2900,6 +2936,8 @@ class BucketSortDemonstrator:
         self._plan_then(data, dt, brake, lambda live: self._plan_and_run_place(live, dt, brake))
 
     def _plan_and_run_place(self, data: object, dt: float, brake: np.ndarray | None) -> None:
+        if self._q is None:
+            return
         episode = self._episode
         instruction = episode.instruction  # type: ignore[union-attr]
         self.planner.load(SceneSnapshot.take(data))
@@ -2990,7 +3028,9 @@ class BucketSortDemonstrator:
                     eligible = plan
         if eligible is not None:
             best = eligible  # a plan that would be refused must not hide one that may run
-        if report:
+        if best is not None:
+            best = planner.finalize_attempt(best, snapshot, instruction.object)
+        if report and best is not None and not best.ok:
             self._report_problems(best)  # type: ignore[arg-type]
         return best  # type: ignore[return-value]
 
@@ -3003,15 +3043,17 @@ class BucketSortDemonstrator:
         """
         return len(self.arms) > 1 or self.active_arm.max_tilt > 0.0
 
-    @staticmethod
-    def _may_run(plan: JointPlan) -> bool:
+    def _may_run(self, plan: JointPlan) -> bool:
         """Return whether a best-effort plan may run where :attr:`_gated`: near its path and clear of the other arm.
 
         Near is within :data:`OUT_OF_REACH`; clear is :data:`CLEARANCE` ``arm``.
+        The SO-101 instead requires every check to pass.
 
         Returns:
             ``True`` for a plan that misses some check but neither of these.
         """
+        if self.active_arm.hinged_gripper:
+            return plan.ok
         return (
             not plan.unreached
             and plan.pos_error <= OUT_OF_REACH
@@ -3091,7 +3133,8 @@ class BucketSortDemonstrator:
 
     def _report_problems(self, plan: JointPlan) -> None:
         self.stats.plan_problems += 1
-        logger.warning("Demonstrator: no plan passed every check ({}); running the best one", "; ".join(plan.problems))
+        action = "refusing the best one" if self.active_arm.hinged_gripper else "running the best one"
+        logger.warning("Demonstrator: no plan passed every check ({}); {}", "; ".join(plan.problems), action)
 
     def _run(self, plan: JointPlan, data: object, brake: np.ndarray | None = None) -> None:
         """Start *plan*, after *brake*; with several arms, every plan passes one gate here first.
@@ -3100,6 +3143,9 @@ class BucketSortDemonstrator:
         plan must stay within :data:`OUT_OF_REACH` of its path; otherwise the arm stops
         (:meth:`_stop_and_fail`). One arm runs its plans as before: the FR3's best-effort plans included.
         """
+        if self.active_arm.hinged_gripper and not plan.ok:
+            self._stop_and_fail(data, plan.dt, brake, f"the SO-101 plan failed validation: {'; '.join(plan.problems)}")
+            return
         if len(self.arms) > 1:
             needed = CLEARANCE["arm"] * 1000
             reason = self._brake_blocked(data, brake)

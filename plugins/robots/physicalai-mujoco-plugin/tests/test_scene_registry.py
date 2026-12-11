@@ -131,9 +131,10 @@ class TestArmCompatibility:
 
     def test_every_tabletop_scene_runs_one_or_two_arms(self) -> None:
         single, bimanual = list_scenes_for_arms(1), list_scenes_for_arms(2)
-        # Floor scenes spawn floating-base robots, never SO-101 arms; bucket_sort is for Franka arms, and the
-        # OpenArm cell holds the one OpenArm model (both arms).
-        assert set(single) == set(bimanual) == set(list_scenes()) - {"floor_flat", "bucket_sort", "openarm_cell"}
+        # Floor scenes spawn floating bases; OpenArm has both arms in one model.
+        # SO-101 bucket sorting and colour matching are single-arm.
+        assert set(single) == set(list_scenes()) - {"floor_flat", "openarm_cell"}
+        assert set(bimanual) == set(single) - {"bucket_sort", "multiple_pick_place"}
         assert get_scene("floor_flat").arm_counts == get_scene("openarm_cell").arm_counts == (1,)
         assert list_scenes_for_arms(3) == {}
 
