@@ -8,6 +8,10 @@ import pytest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from physicalai_studio_plugin import (
+    CameraCatalogDefinition,
+    CatalogRegistry,
+    camera_field_ui,
+    camera_payload_ui,
     PortScanner,
     RobotAdapterOptions,
     RobotAsset,
@@ -20,6 +24,7 @@ from physicalai_studio_plugin import (
     robot_field_ui,
     robot_payload_ui,
     validate_robot_payload_ui,
+    validate_camera_payload_ui,
 )
 
 
@@ -110,6 +115,41 @@ def test_adapter_options_field_is_deprecated_compatibility_metadata() -> None:
     field = RobotCatalogDefinition.__dataclass_fields__["adapter_options"]
 
     assert field.metadata["deprecated"] is True
+
+
+def test_camera_definition_creation() -> None:
+    definition = CameraCatalogDefinition[TestPayload](
+        type="TestCamera",
+        display_name="Test Camera",
+        camera_payload=TestPayload,
+    )
+
+    assert definition.type == "TestCamera"
+    assert definition.camera_payload is TestPayload
+    assert definition.camera_builder is None
+
+
+def test_combined_catalog_registry_supports_robot_and_camera_registration() -> None:
+    class Registry:
+        def __init__(self) -> None:
+            self.robots: list[RobotCatalogDefinition] = []
+            self.cameras: list[CameraCatalogDefinition] = []
+
+        def register_robot(self, definition: RobotCatalogDefinition) -> None:
+            self.robots.append(definition)
+
+        def register_camera(self, definition: CameraCatalogDefinition) -> None:
+            self.cameras.append(definition)
+
+    def register_catalog(registry: CatalogRegistry) -> None:
+        registry.register_robot(RobotCatalogDefinition(type="TestRobot", display_name="Test Robot", role="follower"))
+        registry.register_camera(CameraCatalogDefinition(type="TestCamera", display_name="Test Camera"))
+
+    registry = Registry()
+    register_catalog(registry)
+
+    assert [definition.type for definition in registry.robots] == ["TestRobot"]
+    assert [definition.type for definition in registry.cameras] == ["TestCamera"]
 
 
 async def _noop_calibration_step(robot: object) -> None:
@@ -487,6 +527,98 @@ def test_no_payload_model_returns_raw_dict() -> None:
 
 def test_robot_field_ui_supports_required_option() -> None:
     assert robot_field_ui({"required": True}) == {"x-physicalai-ui": {"required": True}}
+
+
+def test_camera_field_ui_supports_required_option() -> None:
+    assert camera_field_ui({"required": True}) == {"x-physicalai-ui": {"required": True}}
+
+
+def test_camera_payload_ui_supports_recursive_items() -> None:
+    assert camera_payload_ui(
+        [
+            {
+                "kind": "section",
+                "id": "settings",
+                "items": [
+                    {"kind": "info", "text": "Configure the selected camera."},
+                    {"kind": "field", "name": "connection_string"},
+                ],
+            }
+        ]
+    ) == {
+        "x-physicalai-ui": [
+            {
+                "kind": "section",
+                "id": "settings",
+                "items": [
+                    {"kind": "info", "text": "Configure the selected camera."},
+                    {"kind": "field", "name": "connection_string"},
+                ],
+            }
+        ]
+    }
+
+
+def test_validate_camera_payload_ui_accepts_nested_item_lists() -> None:
+    class CameraPayload(BaseModel):
+        connection_string: str
+        serial_number: str
+
+        model_config = ConfigDict(  # pyrefly: ignore[bad-argument-type]
+            json_schema_extra=camera_payload_ui(
+                [
+                    {
+                        "kind": "section",
+                        "id": "connection",
+                        "items": [
+                            {"kind": "field", "name": "connection_string"},
+                            {"kind": "field", "name": "serial_number"},
+                        ],
+                    }
+                ]
+            )
+        )
+
+    validate_camera_payload_ui(CameraPayload)
+
+
+def test_camera_form_defaults_are_separate_from_payload_defaults() -> None:
+    class CameraPayload(BaseModel):
+        url: str
+        fps: int = 25
+
+        model_config = ConfigDict(  # pyrefly: ignore[bad-argument-type]
+            json_schema_extra=camera_payload_ui(
+                [{"kind": "field", "name": "url", "fingerprint_key": "url"}],
+                form_defaults={"fps": 30},
+            )
+        )
+
+    validate_camera_payload_ui(CameraPayload)
+    assert CameraPayload(url="http://example.test/stream").fps == 25
+    assert CameraPayload.model_json_schema()["x-physicalai-form-defaults"] == {"fps": 30}
+
+
+@pytest.mark.parametrize(
+    ("items", "message"),
+    [
+        ({"groups": {}}, "must be a list of items"),
+        ([{"kind": "field", "name": "missing"}], "must reference an existing payload field"),
+        ([{"kind": "field", "name": "connection_string", "info": "bad"}], "info must be an object"),
+        ([{"kind": "field", "name": "connection_string", "fingerprint_key": ""}], "fingerprint_key must be"),
+        ([{"kind": "stream_profile", "fps_fallback": "invalid"}], "fps_fallback must be"),
+        ([{"kind": "info", "text": "Hello", "variant": "error"}], "variant must be 'info' or 'warning'"),
+        ([{"kind": "field", "name": "connection_string"}, {"kind": "field", "name": "connection_string"}], "owned more than once"),
+    ],
+)
+def test_validate_camera_payload_ui_rejects_invalid_metadata(items: object, message: str) -> None:
+    class InvalidPayload(BaseModel):
+        connection_string: str
+
+        model_config = ConfigDict(json_schema_extra={"x-physicalai-ui": cast(Any, items)})
+
+    with pytest.raises(ValueError, match=message):
+        validate_camera_payload_ui(InvalidPayload)
 
 
 def test_robot_field_ui_supports_advanced_configuration_option() -> None:
