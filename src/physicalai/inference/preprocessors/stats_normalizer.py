@@ -13,6 +13,10 @@ Supports two normalization modes:
 - **mean_std**: ``(x - mean) / (std + eps)``
 - **min_max**: ``2 * (x - min) / (max - min + eps) - 1`` → [-1, 1]
 - **quantiles**: ``2 * (x - q01) / (q99 - q01 + eps) - 1`` → [-1, 1]
+
+For the bounded modes (``min_max``, ``quantiles``), ``degenerate="zero"``
+maps constant channels (bounds equal) to ``0`` instead of ``-1``, and
+``clip=True`` clamps the result to ``[-1, 1]``.
 """
 
 from __future__ import annotations
@@ -25,6 +29,8 @@ from typing_extensions import override
 from physicalai.inference.preprocessors.base import Preprocessor
 
 _EPS = 1e-8
+_BOUNDED_MODES = {"min_max", "quantiles"}
+_DEGENERATE_POLICIES = {"eps", "zero"}
 
 
 class StatsNormalizer(Preprocessor):
@@ -71,6 +77,8 @@ class StatsNormalizer(Preprocessor):
         *,
         artifact: str | None = None,
         stats: dict[str, dict[str, Any]] | None = None,
+        degenerate: str = "eps",
+        clip: bool = False,
     ) -> None:
         """Initialize with stats file path and normalization config.
 
@@ -85,14 +93,26 @@ class StatsNormalizer(Preprocessor):
             stats: Optional pre-loaded stats dict.  If provided, skips
                 lazy loading from file.  Leaf values may be lists, scalars,
                 or numpy arrays; they are coerced to ``np.ndarray``.
+            degenerate: How bounded modes treat constant channels (equal
+                bounds). ``"eps"`` (default, LeRobot-compatible) divides
+                by ``eps``, so the bound value maps to ``-1``. ``"zero"``
+                (GR00T / RLDX) maps the channel to ``0``.
+            clip: Clamp bounded-mode outputs to ``[-1, 1]``.
 
         Raises:
-            ValueError: If *mode* is not a recognized normalization mode
-                or neither *stats_path* nor *artifact* is provided.
+            ValueError: If *mode* or *degenerate* is not recognized,
+                *clip* is set for an unbounded mode, or neither
+                *stats_path* nor *artifact* is provided.
         """
         valid_modes = {"mean_std", "min_max", "quantiles", "identity"}
         if mode not in valid_modes:
             msg = f"Unknown normalization mode {mode!r}. Expected one of {sorted(valid_modes)}"
+            raise ValueError(msg)
+        if degenerate not in _DEGENERATE_POLICIES:
+            msg = f"Unknown degenerate policy {degenerate!r}. Expected one of {sorted(_DEGENERATE_POLICIES)}"
+            raise ValueError(msg)
+        if clip and mode not in _BOUNDED_MODES:
+            msg = f"clip=True requires a bounded mode {sorted(_BOUNDED_MODES)}, got {mode!r}"
             raise ValueError(msg)
 
         resolved_path = stats_path or artifact
@@ -102,6 +122,8 @@ class StatsNormalizer(Preprocessor):
 
         self._stats_path = resolved_path
         self._mode = mode
+        self._degenerate = degenerate
+        self._clip = clip
         self._features: set[str] = set(features) if features else set()
         self._stats: dict[str, dict[str, np.ndarray]] | None = self._enforce_numpy(stats) if stats else None
 
@@ -146,7 +168,13 @@ class StatsNormalizer(Preprocessor):
         for key in target_keys:
             if key not in outputs or key not in self._stats:
                 continue
-            outputs[key] = _normalize(outputs[key], self._stats[key], self._mode)
+            outputs[key] = _normalize(
+                outputs[key],
+                self._stats[key],
+                self._mode,
+                degenerate=self._degenerate,
+                clip=self._clip,
+            )
 
         return outputs
 
@@ -178,6 +206,9 @@ def _normalize(
     tensor: np.ndarray,
     stats: dict[str, np.ndarray],
     mode: str,
+    *,
+    degenerate: str = "eps",
+    clip: bool = False,
 ) -> np.ndarray:
     """Apply forward normalization to a single tensor.
 
@@ -188,6 +219,7 @@ def _normalize(
         ValueError: If any stats array contains NaN or Inf.
     """
     transformed = tensor
+    lower = upper = None
     if mode == "mean_std":
         mean = stats["mean"]
         std = stats["std"]
@@ -204,6 +236,7 @@ def _normalize(
             raise ValueError(msg)
         denom = max_val - min_val + _EPS
         transformed = 2.0 * (tensor - min_val) / denom - 1.0
+        lower, upper = min_val, max_val
 
     elif mode == "quantiles":
         q01 = stats["q01"]
@@ -214,6 +247,13 @@ def _normalize(
         denom = q99 - q01
         denom = np.where(denom == 0, _EPS, denom)
         transformed = 2.0 * (tensor - q01) / denom - 1.0
+        lower, upper = q01, q99
+
+    if lower is not None and upper is not None:
+        if clip:
+            transformed = np.clip(transformed, -1.0, 1.0)
+        if degenerate == "zero":
+            transformed = np.where(np.isclose(upper, lower), 0.0, transformed)
 
     mask = stats.get("mask")
     return np.where(mask.astype(np.bool_), transformed, tensor) if mask is not None else transformed
