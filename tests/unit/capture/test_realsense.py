@@ -743,3 +743,40 @@ def test_scaled_aligner_matches_librealsense_with_non_identity_extrinsics() -> N
     assert (scaled_c.width, scaled_c.height) == (640, 360)
     assert scaled_c.model == color_intr.model
     assert np.allclose(scaled_c.coeffs, color_intr.coeffs)
+
+
+def test_scaled_aligner_skips_a_pair_left_over_from_an_earlier_push() -> None:
+    """A frameset left in the syncer must not be aligned in place of the current depth."""
+    import math
+
+    rs = pytest.importorskip("pyrealsense2")
+    from physicalai.capture.cameras.realsense._align import ScaledDepthAligner
+
+    def _intr(w: int, h: int) -> object:
+        intr = rs.intrinsics()
+        intr.width, intr.height = w, h
+        intr.fx = intr.fy = w / (2.0 * math.tan(math.radians(34.0)))
+        intr.ppx, intr.ppy = w / 2.0, h / 2.0
+        intr.model = rs.distortion.none
+        intr.coeffs = [0.0] * 5
+        return intr
+
+    extr = rs.extrinsics()
+    extr.rotation = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    extr.translation = [0.0, 0.0, 0.0]
+    aligner = ScaledDepthAligner(
+        rs,
+        depth_intrinsics=_intr(64, 36),
+        color_intrinsics=_intr(128, 72),
+        extrinsics=extr,
+        depth_scale=0.001,
+        width=64,
+        height=36,
+    )
+    try:
+        aligner._push_pair(np.full((36, 64), 500, np.uint16))  # a pair nobody waited for
+        out = aligner.align(np.full((36, 64), 900, np.uint16))
+    finally:
+        aligner.close()
+    assert set(np.unique(out).tolist()) <= {0, 900}
+    assert np.any(out == 900)

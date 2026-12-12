@@ -12,6 +12,10 @@ import numpy as np
 
 from physicalai.capture.errors import CaptureError
 
+_PAIR_WAIT_MS = 1000
+_PAIR_WAITS = 8
+"""How long to wait for a pushed pair, and how many leftover framesets to drop before giving up."""
+
 
 def scale_intrinsics(rs_mod: Any, intrinsics: Any, width: int, height: int) -> Any:  # noqa: ANN401
     """Scale pinhole intrinsics to a target pixel grid.
@@ -183,13 +187,38 @@ class ScaledDepthAligner:
             raise CaptureError(msg)
 
         self._push_pair(depth_u16)
-        frameset = self._syncer.wait_for_frames(1000)
+        frameset = self._wait_for_pair(self._frame_number)
         aligned = self._align.process(frameset)
         aligned_depth = aligned.get_depth_frame()
         if not aligned_depth:
             msg = "Scaled depth alignment produced no depth frame"
             raise CaptureError(msg)
         return np.asanyarray(aligned_depth.get_data()).copy()
+
+    def _wait_for_pair(self, frame_number: int) -> Any:  # noqa: ANN401
+        """The synced depth + target pair pushed as ``frame_number``.
+
+        The syncer hands out framesets in order, so a pair left over from an earlier push (one whose
+        wait timed out) would otherwise be aligned in place of this frame's depth; a frameset without
+        the target frame would pass through ``rs.align`` unaligned. Both are dropped.
+
+        Returns:
+            The frameset holding the depth and target frames pushed as ``frame_number``.
+
+        Raises:
+            CaptureError: If the pair does not arrive.
+        """
+        for _ in range(_PAIR_WAITS):
+            try:
+                frameset = self._syncer.wait_for_frames(_PAIR_WAIT_MS)
+            except RuntimeError as err:
+                msg = "Scaled depth alignment timed out waiting for its frame pair"
+                raise CaptureError(msg) from err
+            depth, target = frameset.get_depth_frame(), frameset.first_or_default(self._rs.stream.color)
+            if depth and target and depth.get_frame_number() == target.get_frame_number() == frame_number:
+                return frameset
+        msg = f"Scaled depth alignment did not get frame pair {frame_number}"
+        raise CaptureError(msg)
 
     def close(self) -> None:
         """Stop and close the in-memory software sensor."""
