@@ -42,7 +42,16 @@ _PUBLISHER_ENVELOPE_KEYS = frozenset({
     "_factory_override",
 })
 _RECONFIGURE_REQUEST_KEYS = frozenset({"kind", "settings"})
-_RECONFIGURABLE_SETTINGS = frozenset({"width", "height", "fps", "enable_depth", "depth_width", "depth_height"})
+_RECONFIGURABLE_SETTINGS = frozenset({
+    "width",
+    "height",
+    "fps",
+    "enable_depth",
+    "depth_width",
+    "depth_height",
+    "aligned_depth_width",
+    "aligned_depth_height",
+})
 _BOOL_RECONFIGURE_SETTINGS = frozenset({"enable_depth"})
 
 
@@ -75,9 +84,10 @@ def validate_reconfigure_request(request: Mapping[str, Any]) -> dict[str, int | 
     """Validate a control-channel camera reconfigure request.
 
     The peer may change only scalar capture settings: ``width``, ``height`` and
-    ``fps``, and for a depth camera ``enable_depth`` (a bool), ``depth_width``
-    and ``depth_height``. The publisher keeps the local startup ``class_path``
-    and all other constructor arguments.
+    ``fps``, and for a depth camera ``enable_depth`` (a bool), ``depth_width``,
+    ``depth_height``, ``aligned_depth_width`` and ``aligned_depth_height``. The
+    publisher keeps the local startup ``class_path`` and all other constructor
+    arguments.
 
     Returns:
         Validated settings to patch into the local camera recipe.

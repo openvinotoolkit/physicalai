@@ -121,9 +121,18 @@ class FakeDepthCamera(DepthMixin, FakeCamera):
     RealSense camera whose depth stream was not requested.
     """
 
-    def __init__(self, *, enable_depth: bool = True, **kwargs: Any) -> None:  # noqa: ANN401
+    def __init__(
+        self,
+        *,
+        enable_depth: bool = True,
+        aligned_depth_width: int | None = None,
+        aligned_depth_height: int | None = None,
+        **kwargs: Any,  # noqa: ANN401
+    ) -> None:
         super().__init__(**kwargs)
         self._enable_depth = enable_depth
+        self._aligned_depth_width = self._width if aligned_depth_width is None else aligned_depth_width
+        self._aligned_depth_height = self._height if aligned_depth_height is None else aligned_depth_height
 
     @property
     def depth_enabled(self) -> bool:
@@ -134,5 +143,9 @@ class FakeDepthCamera(DepthMixin, FakeCamera):
 
     def read_rgbd(self, timeout: float = 5.0) -> tuple[Frame, Frame]:
         color = self.read(timeout=timeout)
-        depth = np.full((self._height, self._width), color.sequence % 65536, dtype=np.uint16)
+        depth = np.full(
+            (self._aligned_depth_height, self._aligned_depth_width),
+            color.sequence % 65536,
+            dtype=np.uint16,
+        )
         return color, Frame(data=depth, timestamp=color.timestamp, sequence=color.sequence)

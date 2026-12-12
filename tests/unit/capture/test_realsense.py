@@ -587,3 +587,159 @@ def test_device_id_format(realsense_cls: tuple) -> None:
     camera_cls, _ = realsense_cls
     camera = camera_cls(serial_number="ABC123")
     assert camera.device_id == "realsense:ABC123"
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"aligned_depth_width": 0},
+        {"aligned_depth_width": -1},
+        {"aligned_depth_height": 0},
+        {"aligned_depth_height": -10},
+    ],
+)
+def test_aligned_depth_dimensions_must_be_positive(realsense_cls: tuple, kwargs: dict[str, int]) -> None:
+    camera_cls, _ = realsense_cls
+    with pytest.raises(ValueError, match="must be positive"):
+        camera_cls(serial_number="123", enable_depth=True, **kwargs)
+
+
+def test_aligned_depth_dimensions_do_not_implicitly_enable_depth(realsense_cls: tuple) -> None:
+    camera_cls, native = realsense_cls
+    camera = camera_cls(serial_number="123", width=1280, height=720, aligned_depth_width=640, aligned_depth_height=360)
+    camera.connect()
+    assert native.config.return_value.enable_stream.call_count == 1
+    native.align.assert_not_called()
+    assert camera._scaled_aligner is None
+
+
+def test_aligned_depth_matching_color_size_uses_native_align(realsense_cls: tuple) -> None:
+    camera_cls, native = realsense_cls
+    camera = camera_cls(
+        serial_number="123",
+        width=640,
+        height=480,
+        enable_depth=True,
+        aligned_depth_width=640,
+        aligned_depth_height=480,
+    )
+    camera.connect()
+    native.align.assert_called_once_with(native.stream.color)
+    assert camera._scaled_aligner is None
+
+
+def test_scaled_aligned_depth_uses_scaled_aligner_and_closes_it(realsense_cls: tuple) -> None:
+    camera_cls, native = realsense_cls
+    camera_module = sys.modules["physicalai.capture.cameras.realsense._camera"]
+    fake_aligner = mock.MagicMock()
+    expected_depth = np.full((360, 640), 777, dtype=np.uint16)
+    fake_aligner.align.return_value = expected_depth
+
+    with mock.patch.object(camera_module.ScaledDepthAligner, "from_pipeline_profile", return_value=fake_aligner) as mk:
+        camera = camera_cls(
+            serial_number="123",
+            width=1280,
+            height=720,
+            fps=30,
+            enable_depth=True,
+            depth_width=640,
+            depth_height=360,
+            aligned_depth_width=640,
+            aligned_depth_height=360,
+        )
+        camera.connect()
+        mk.assert_called_once_with(
+            native,
+            native.pipeline.return_value.start.return_value,
+            width=640,
+            height=360,
+            fps=30,
+        )
+        native.align.assert_not_called()
+
+        color, depth = camera.read_rgbd()
+        assert color.data.shape == (480, 640, 3)
+        assert depth.data.shape == (360, 640)
+        assert int(depth.data[0, 0]) == 777
+        assert fake_aligner.align.call_count == 1
+
+        depth_only = camera.read_depth()
+        assert depth_only.data.shape == (360, 640)
+        assert fake_aligner.align.call_count == 2
+
+        camera.disconnect()
+        fake_aligner.close.assert_called_once()
+
+
+def test_scaled_aligner_matches_librealsense_with_non_identity_extrinsics() -> None:
+    """Real pyrealsense2 check: non-identity extrinsics, distortion, occlusions, and holes."""
+    import math
+    from typing import Any
+
+    rs = pytest.importorskip("pyrealsense2")
+    from physicalai.capture.cameras.realsense._align import ScaledDepthAligner, scale_intrinsics
+
+    def _intr(w: int, h: int, hfov: float, model: Any, coeffs: list[float], dx: float, dy: float) -> Any:  # noqa: ANN401
+        intr = rs.intrinsics()
+        intr.width, intr.height = w, h
+        intr.fx = intr.fy = w / (2.0 * math.tan(math.radians(hfov / 2.0)))
+        intr.ppx, intr.ppy = w / 2.0 + dx, h / 2.0 + dy
+        intr.model = model
+        intr.coeffs = coeffs
+        return intr
+
+    depth_intr = _intr(640, 360, 65.0, rs.distortion.none, [0.0] * 5, 2.3, -1.7)
+    color_intr = _intr(1280, 720, 69.4, rs.distortion.inverse_brown_conrady, [0.055, -0.18, 0.001, -0.0005, 0.09], -5.4, 3.2)
+    extr = rs.extrinsics()
+    a = math.radians(0.5)
+    rot = np.array([[math.cos(a), -math.sin(a), 0.0], [math.sin(a), math.cos(a), 0.0], [0.0, 0.0, 1.0]])
+    extr.rotation = rot.T.reshape(-1).tolist()
+    extr.translation = [0.015, 0.0005, -0.002]
+
+    # Step scene: table at 1000mm, near box at 450mm (parallax occlusion), holes at 0.
+    raw = np.full((360, 640), 1000, dtype=np.uint16)
+    raw[90:230, 160:350] = 450
+    raw[0:30, 0:30] = 0
+    raw[140:170, 220:260] = 0
+
+    scaled_aligner = ScaledDepthAligner(
+        rs,
+        depth_intrinsics=depth_intr,
+        color_intrinsics=color_intr,
+        extrinsics=extr,
+        depth_scale=0.001,
+        width=640,
+        height=360,
+        fps=30,
+    )
+    full_aligner = ScaledDepthAligner(
+        rs,
+        depth_intrinsics=depth_intr,
+        color_intrinsics=color_intr,
+        extrinsics=extr,
+        depth_scale=0.001,
+        width=1280,
+        height=720,
+        fps=30,
+    )
+    try:
+        out_scaled = scaled_aligner.align(raw)
+        out_full_sub = full_aligner.align(raw)[::2, ::2]
+        out_zero = scaled_aligner.align(np.zeros_like(raw))
+    finally:
+        scaled_aligner.close()
+        full_aligner.close()
+
+    assert out_scaled.shape == (360, 640)
+    assert out_scaled.dtype == np.uint16
+    # Never invents non-zero values or interpolates between distances.
+    assert np.all(out_zero == 0)
+    assert set(np.unique(out_scaled).tolist()) <= {0, 450, 1000}
+    # Over 99% identical to full-res rs.align + ::2 on step scene.
+    assert float(np.mean(out_scaled == out_full_sub)) > 0.99
+
+    # Verify scale_intrinsics preserves distortion model and coefficients.
+    scaled_c = scale_intrinsics(rs, color_intr, 640, 360)
+    assert (scaled_c.width, scaled_c.height) == (640, 360)
+    assert scaled_c.model == color_intr.model
+    assert np.allclose(scaled_c.coeffs, color_intr.coeffs)

@@ -1693,3 +1693,138 @@ class TestDepthReconfigureIntegration:
                 camera.disconnect()
         assert depth is not None
         assert depth.data.shape == (48, 64)
+
+    def test_reconfigure_changes_aligned_depth_size(self) -> None:
+        from physicalai.capture.transport._publisher import CameraPublisher
+
+        service_name = _service_name()
+        spec = CameraPublisherConfig(
+            camera={
+                "class_path": "tests.unit.capture.fake.FakeDepthCamera",
+                "init_args": {"width": 64, "height": 48, "enable_depth": True},
+            },
+        )
+        with CameraPublisher(spec, service_name, _factory_override="tests.unit.capture.fake:FakeDepthCamera"):
+            camera = SharedCamera.from_config(
+                {
+                    "class_path": "tests.unit.capture.fake.FakeDepthCamera",
+                    "init_args": {
+                        "width": 64,
+                        "height": 48,
+                        "enable_depth": True,
+                        "aligned_depth_width": 32,
+                        "aligned_depth_height": 24,
+                    },
+                },
+                service_name=service_name,
+                overwrite_settings=True,
+            )
+            camera.connect(timeout=10.0)
+            try:
+                deadline = time.monotonic() + 5.0
+                depth = None
+                while time.monotonic() < deadline:
+                    camera.read(timeout=2.0)
+                    _, depth = camera.read_latest_rgbd()
+                    if depth is not None and depth.data.shape == (24, 32):
+                        break
+            finally:
+                camera.disconnect()
+        assert depth is not None
+        assert depth.data.shape == (24, 32)
+
+
+class TestAlignedDepthSizeNegotiation:
+    @staticmethod
+    def _camera(**init_args: object) -> SharedCamera:
+        return SharedCamera.from_config(
+            {"class_path": "physicalai.capture.RealSenseCamera", "init_args": {"serial_number": "1", **init_args}},
+            service_name="physicalai/test/aligned-depth-negotiation/frame",
+        )
+
+    @staticmethod
+    def _header(color_wh: tuple[int, int], depth_wh: tuple[int, int] | None) -> FrameHeader:
+        color = Frame(np.zeros((color_wh[1], color_wh[0], 3), dtype=np.uint8), timestamp=1.0, sequence=1)
+        depth_frame = (
+            Frame(np.zeros((depth_wh[1], depth_wh[0]), dtype=np.uint16), timestamp=1.0, sequence=1)
+            if depth_wh is not None
+            else None
+        )
+        header, _payload = encode_frame(color, ColorMode.RGB, depth_frame=depth_frame, fps=30)
+        return header
+
+    def test_mismatched_aligned_depth_size_is_detected(self) -> None:
+        camera = self._camera(
+            width=1280,
+            height=720,
+            fps=30,
+            enable_depth=True,
+            aligned_depth_width=640,
+            aligned_depth_height=360,
+        )
+        mismatch = camera._detect_mismatch(self._header((1280, 720), (1280, 720)))
+        assert mismatch == ("w=1280, h=720, fps=30, depth=640x360", "1280x720@30 with depth 1280x720")
+        assert camera._detect_mismatch(self._header((1280, 720), (640, 360))) is None
+
+    def test_unspecified_aligned_depth_size_accepts_any_depth_size(self) -> None:
+        camera = self._camera(width=1280, height=720, fps=30, enable_depth=True)
+        assert camera._detect_mismatch(self._header((1280, 720), (640, 360))) is None
+
+    def test_reconfigure_request_includes_aligned_depth_size_only_when_depth_enabled(self) -> None:
+        with_depth = self._camera(
+            width=1280,
+            height=720,
+            fps=30,
+            enable_depth=True,
+            depth_width=640,
+            depth_height=360,
+            aligned_depth_width=640,
+            aligned_depth_height=360,
+        )
+        assert with_depth._build_reconfigure_request()["settings"] == {
+            "width": 1280,
+            "height": 720,
+            "fps": 30,
+            "enable_depth": True,
+            "depth_width": 640,
+            "depth_height": 360,
+            "aligned_depth_width": 640,
+            "aligned_depth_height": 360,
+        }
+
+        without_depth = self._camera(
+            width=1280,
+            height=720,
+            enable_depth=False,
+            aligned_depth_width=640,
+            aligned_depth_height=360,
+        )
+        assert without_depth._build_reconfigure_request()["settings"] == {"width": 1280, "height": 720}
+
+    def test_validate_reconfigure_request_accepts_and_validates_aligned_depth_size(self) -> None:
+        from physicalai.capture.transport._spec import validate_reconfigure_request
+
+        ok = validate_reconfigure_request({
+            "kind": "RECONFIGURE",
+            "settings": {"enable_depth": True, "aligned_depth_width": 640, "aligned_depth_height": 360},
+        })
+        assert ok == {"enable_depth": True, "aligned_depth_width": 640, "aligned_depth_height": 360}
+
+        with pytest.raises(ValueError, match="greater than zero"):
+            validate_reconfigure_request({"kind": "RECONFIGURE", "settings": {"aligned_depth_width": 0}})
+
+        with pytest.raises(TypeError, match="must be an integer"):
+            validate_reconfigure_request({"kind": "RECONFIGURE", "settings": {"aligned_depth_height": True}})
+
+    def test_expected_depth_nbytes_uses_aligned_depth_dimensions(self) -> None:
+        from physicalai.capture.transport._publisher_worker import _expected_depth_nbytes
+
+        frame = Frame(np.zeros((720, 1280, 3), dtype=np.uint8), timestamp=0.0, sequence=0)
+        cfg_scaled = {
+            "camera": {
+                "class_path": "physicalai.capture.RealSenseCamera",
+                "init_args": {"aligned_depth_width": 640, "aligned_depth_height": 360},
+            }
+        }
+        assert _expected_depth_nbytes(cfg_scaled, frame) == 640 * 360 * 2
+        assert _expected_depth_nbytes({"camera": {"init_args": {}}}, frame) == 1280 * 720 * 2

@@ -475,7 +475,9 @@ class SharedCamera(Camera):
             # Only ever switch depth on: a colour-only subscriber must not take depth away from another one.
             settings["enable_depth"] = True
             settings.update({
-                key: value for key in ("depth_width", "depth_height") if (value := init_args.get(key)) is not None
+                key: value
+                for key in ("depth_width", "depth_height", "aligned_depth_width", "aligned_depth_height")
+                if (value := init_args.get(key)) is not None
             })
         request: dict[str, object] = {
             "kind": "RECONFIGURE",
@@ -651,29 +653,56 @@ class SharedCamera(Camera):
         if want_w is None and want_h is None and want_fps is None and not want_depth:
             return None
 
-        actual_w = header.width
-        actual_h = header.height
-        actual_fps = header.fps
-        actual_depth = bool(getattr(header, "depth_offset", 0))
-
-        w_ok = want_w is None or actual_w == want_w
-        h_ok = want_h is None or actual_h == want_h
-        fps_ok = want_fps is None or actual_fps in {0, want_fps}
-        depth_ok = not want_depth or actual_depth
-        if w_ok and h_ok and fps_ok and depth_ok:
+        depth_ok, depth_want, depth_suffix = self._check_depth_match(header, init_args, want_depth=want_depth)
+        color_ok = (
+            (want_w is None or header.width == want_w)
+            and (want_h is None or header.height == want_h)
+            and (want_fps is None or header.fps in {0, want_fps})
+        )
+        if color_ok and depth_ok:
             return None
 
-        want_parts = []
-        if want_w is not None:
-            want_parts.append(f"w={want_w}")
-        if want_h is not None:
-            want_parts.append(f"h={want_h}")
-        if want_fps is not None:
-            want_parts.append(f"fps={want_fps}")
-        if want_depth:
-            want_parts.append("depth")
-        actual_str = f"{actual_w}x{actual_h}@{actual_fps}" + ("" if actual_depth else " without depth")
+        want_parts = [
+            f"{label}={val}" for label, val in (("w", want_w), ("h", want_h), ("fps", want_fps)) if val is not None
+        ]
+        if depth_want is not None:
+            want_parts.append(depth_want)
+        actual_str = f"{header.width}x{header.height}@{header.fps}{depth_suffix}"
         return ", ".join(want_parts), actual_str
+
+    @staticmethod
+    def _check_depth_match(
+        header: FrameHeader,
+        init_args: Mapping[str, object],
+        *,
+        want_depth: bool,
+    ) -> tuple[bool, str | None, str]:
+        """Check whether *header* satisfies the requested depth stream and size.
+
+        Returns:
+            ``(matched, want_part, actual_suffix)``.
+        """
+        actual_depth = bool(getattr(header, "depth_offset", 0))
+        if not want_depth:
+            return True, None, "" if actual_depth else " without depth"
+
+        want_aligned_w = init_args.get("aligned_depth_width")
+        want_aligned_h = init_args.get("aligned_depth_height")
+        actual_w = getattr(header, "depth_width", 0)
+        actual_h = getattr(header, "depth_height", 0)
+        size_ok = (want_aligned_w is None or actual_w == want_aligned_w) and (
+            want_aligned_h is None or actual_h == want_aligned_h
+        )
+        want_part = (
+            f"depth={want_aligned_w}x{want_aligned_h}"
+            if want_aligned_w is not None or want_aligned_h is not None
+            else "depth"
+        )
+        if not actual_depth:
+            return False, want_part, " without depth"
+        if not size_ok:
+            return False, want_part, f" with depth {actual_w}x{actual_h}"
+        return True, want_part, ""
 
     def _wants_depth(self) -> bool:
         """Check whether the requested camera Config asks for depth.
