@@ -7,30 +7,22 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Protocol, override
+from typing import TYPE_CHECKING, override
 
 from physicalai_studio_plugin import (
     CameraCatalogDefinition,
     CameraDeviceInfo,
     CameraFormat,
     CameraProbe,
-    camera_field_ui,
     camera_payload_ui,
 )
 from pydantic import BaseModel, ConfigDict, Field
 
 if TYPE_CHECKING:
-    from physicalai_studio_plugin import CatalogCamera
+    from physicalai_studio_plugin import CameraCatalogRegistry, CatalogCamera
 
     from physicalai.capture import Camera
     from physicalai.capture.discovery import DeviceInfo
-
-
-class _CameraCatalogRegistry(Protocol):
-    """Subset of the combined Studio registry used by this plugin."""
-
-    def register_camera(self, definition: CameraCatalogDefinition[Any]) -> None:
-        """Register a camera definition."""
 
 
 class BaslerCameraPayload(BaseModel):
@@ -41,21 +33,18 @@ class BaslerCameraPayload(BaseModel):
         ge=1,
         le=10000,
         description="Requested RGB frame width in pixels.",
-        json_schema_extra=camera_field_ui({"stream_profile_field": "width"}),
     )
     height: int | None = Field(  # pyrefly: ignore [bad-argument-type, no-matching-overload]
         default=None,
         ge=1,
         le=10000,
         description="Requested RGB frame height in pixels.",
-        json_schema_extra=camera_field_ui({"stream_profile_field": "height"}),
     )
     fps: int = Field(  # pyrefly: ignore [bad-argument-type, no-matching-overload]
         default=30,
         ge=1,
         le=1000,
         description="Requested RGB frames per second.",
-        json_schema_extra=camera_field_ui({"stream_profile_field": "fps"}),
     )
 
     # Preserve existing Studio rows; only stream settings are passed to Runtime.
@@ -120,9 +109,7 @@ class BaslerCameraProbe(CameraProbe[BaslerCameraPayload]):
     @override
     async def discover(self, *, only_usable: bool = True) -> list[CameraDeviceInfo]:
         """Return attached cameras keyed by their stable serial numbers."""
-        from ._camera import (
-            BaslerCamera,  # ruff: ignore[import-outside-top-level] - avoid loading pypylon during registration.
-        )
+        from ._camera import BaslerCamera  # noqa: PLC0415 - keep the vendor SDK lazy.
 
         _ = only_usable  # Runtime's Basler enumeration does not distinguish cameras in use.
         devices = await asyncio.to_thread(BaslerCamera.discover)
@@ -159,9 +146,7 @@ def build_basler_camera(camera: CatalogCamera[BaslerCameraPayload]) -> Camera:
     Returns:
         An unconnected Runtime camera for Studio to wrap in ``SharedCamera``.
     """
-    from ._camera import (
-        BaslerCamera,  # ruff: ignore[import-outside-top-level] - avoid loading pypylon during registration.
-    )
+    from ._camera import BaslerCamera  # noqa: PLC0415 - keep the vendor SDK lazy.
 
     payload = camera.payload
     if not isinstance(payload, BaslerCameraPayload):
@@ -183,6 +168,6 @@ _BASLER_DEFINITION = CameraCatalogDefinition(
 )
 
 
-def register_physicalai_studio_plugin(registry: _CameraCatalogRegistry) -> None:
+def register_physicalai_studio_plugin(registry: CameraCatalogRegistry) -> None:
     """Register the Basler camera type with Physical AI Studio."""
     registry.register_camera(_BASLER_DEFINITION)
