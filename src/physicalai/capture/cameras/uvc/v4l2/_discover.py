@@ -199,6 +199,12 @@ def _identity_fields(device: DeviceInfo) -> dict[str, str]:
     return {key: str(value) for key, value in fields.items() if value is not None and str(value)}
 
 
+def _link_name(value: str) -> str:
+    """Return the link name of a full ``/dev/v4l/by-id`` or ``by-path`` path, as discovery reports it."""
+    path = pathlib.Path(value)
+    return path.name if path.parent in {_V4L_BY_ID, _V4L_BY_PATH} else value
+
+
 def find_v4l2_device(identity: str | dict[str, str | int]) -> str:
     """Find the ``/dev/videoN`` capture node of the camera an identity names.
 
@@ -206,6 +212,7 @@ def find_v4l2_device(identity: str | dict[str, str | int]) -> str:
     bus, by-id or by-path link, name, ...), like the OmniCamera backend does.
     A dict matches a camera that reports every given key with that value,
     for example the ``hardware_payload`` returned by :func:`discover_v4l2`.
+    By-id and by-path links match by name or by their full ``/dev/v4l/...`` path.
 
     Returns:
         The device path of the single matching camera.
@@ -217,9 +224,9 @@ def find_v4l2_device(identity: str | dict[str, str | int]) -> str:
     for device in discover_v4l2():
         fields = _identity_fields(device)
         if isinstance(identity, dict):
-            found = bool(identity) and all(fields.get(key) == str(value) for key, value in identity.items())
+            found = bool(identity) and all(fields.get(key) == _link_name(str(value)) for key, value in identity.items())
         else:
-            found = identity in fields.values()
+            found = _link_name(identity) in fields.values()
         if found:
             matches.append(device.device_id)
 

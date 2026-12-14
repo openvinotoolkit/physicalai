@@ -187,8 +187,9 @@ def _v4l2_device(index: int, serial: str, bus: str) -> DeviceInfo:
         metadata={
             "serial": serial,
             "bus_info": bus,
-            "by_id": f"/dev/v4l/by-id/usb-{serial}-video-index0",
-            "by_path": f"/dev/v4l/by-path/{bus}-video-index0",
+            # Discovery reports link names, not full paths (see _find_symlink).
+            "by_id": f"usb-{serial}-video-index0",
+            "by_path": f"{bus}-video-index0",
         },
     )
 
@@ -329,8 +330,16 @@ def test_v4l2_identity_shared_by_two_cameras_raises(v4l2_devices: list[DeviceInf
 
 @pytest.mark.parametrize(
     "identity",
-    [SERIAL_B, "usb-2", f"/dev/v4l/by-id/usb-{SERIAL_B}-video-index0", {"serial": SERIAL_B, "bus": "usb-2"}],
-    ids=["serial", "bus", "by-id-link", "dict"],
+    [
+        SERIAL_B,
+        "usb-2",
+        f"usb-{SERIAL_B}-video-index0",
+        f"/dev/v4l/by-id/usb-{SERIAL_B}-video-index0",
+        "/dev/v4l/by-path/usb-2-video-index0",
+        {"serial": SERIAL_B, "bus": "usb-2"},
+        {"by_id": f"/dev/v4l/by-id/usb-{SERIAL_B}-video-index0"},
+    ],
+    ids=["serial", "bus", "by-id-name", "by-id-path", "by-path-path", "dict", "dict-by-id-path"],
 )
 def test_find_v4l2_device_matches_any_reported_identity(
     v4l2_devices: list[DeviceInfo], identity: str | dict[str, str | int]
