@@ -844,13 +844,13 @@ def _fake_resolve_camera_for_device_meta_json(
     Returns:
         The camera(s) that tie for the best score, empty if none match.
     """
-    fields = ("serial", "bus", "sensor", "index")
-    criteria = {f: device_meta_json.get(f) for f in fields if device_meta_json.get(f)}
+    fields = ("serial", "bus", "sensor", "uuid", "index")
+    criteria = {f: device_meta_json.get(f, "") for f in fields if device_meta_json.get(f)}
     if not criteria:
         return []
     scored = [
         (sum(c.device_meta_json.get(f, "") == v for f, v in criteria.items()), c)
-        for c in mock_omni_camera.query.return_value
+        for c in mock_omni_camera.query(only_usable=True)
     ]
     scored = [(score, c) for score, c in scored if score > 0]
     if not scored:
