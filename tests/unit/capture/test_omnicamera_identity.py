@@ -325,6 +325,34 @@ def test_node_changed_between_snapshots_refuses(cexd: _Builder, monkeypatch: pyt
     _refused(machine, _SAVED["gripper"], "the cameras changed while it was being opened")
 
 
+def test_twin_arriving_during_second_classification_refuses(cexd: _Builder, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Twin arrives after the second snapshot listed sysfs, during its classification; post-check catches it."""
+    machine = cexd(*_same_serial_twins())
+    infos = machine.omni_camera.query(only_usable=False)
+    late = {i.index: machine.node(i.index).resolve() for i in infos if i.device_meta_json["bus"].endswith("-1.1")}
+    for idx in late:
+        machine.node(idx).unlink()
+    plugged = {"on": False}
+    machine.omni_camera.query.side_effect = lambda only_usable=True: [
+        i for i in infos if (plugged["on"] or i.index not in late) and (not only_usable or i.can_open())
+    ]
+    real_classify, calls = machine.module._classify, []
+    plug_at = len(infos) - len(late) + 1
+
+    def classify(index: int, meta: dict[str, Any]) -> object:
+        calls.append(index)
+        if len(calls) == plug_at:
+            for idx, real in late.items():
+                machine.node(idx).symlink_to(real)
+            plugged["on"] = True
+        return real_classify(index, meta)
+
+    monkeypatch.setattr(machine.module, "_classify", classify)
+
+    _refused(machine, _SAVED["gripper"], "the cameras changed while it was being opened")
+    assert len(machine.omni_camera.resolve_camera_for_device_meta_json(_SAVED["gripper"])) > 1
+
+
 def test_unchanged_camera_resolves_as_main(cexd: _Builder) -> None:
     assert _connect(cexd(), {**_meta(_GRIPPER_NOW), "interface": "1.4", "stream": 0}) == _GRIPPER_NOW
 
