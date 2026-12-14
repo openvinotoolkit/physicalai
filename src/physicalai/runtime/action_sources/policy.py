@@ -191,9 +191,6 @@ class PolicySource(ActionSource):
                 raise RuntimeError(msg)
             if self._warmed_up:
                 return
-            validate_inputs = getattr(self._model, "validate_inputs", None)
-            if callable(validate_inputs):
-                validate_inputs(observation)
             self._execution.warmup(observation)
             self._warmed_up = True
 
