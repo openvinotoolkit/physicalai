@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING
 
 from physicalai_studio_plugin import (
     CameraCatalogDefinition,
@@ -15,14 +15,9 @@ from physicalai_studio_plugin import (
 from pydantic import BaseModel, ConfigDict, Field
 
 if TYPE_CHECKING:
+    from physicalai_studio_plugin import CameraCatalogRegistry
+
     from ._camera import IPCamera
-
-
-class _CameraCatalogRegistry(Protocol):
-    """Subset of the combined Studio registry used by this plugin."""
-
-    def register_camera(self, definition: CameraCatalogDefinition[Any]) -> None:
-        """Register a camera definition."""
 
 
 class IPCameraPayload(BaseModel):
@@ -66,7 +61,7 @@ def build_ip_camera(camera: CatalogCamera[IPCameraPayload]) -> IPCamera:
     Returns:
         An unshared Runtime :class:`IPCamera` for Studio to own and wrap.
     """
-    from ._camera import IPCamera  # ruff: ignore[import-outside-top-level] - keep the capture backend lazy.
+    from ._camera import IPCamera  # noqa: PLC0415 - keep the capture backend lazy.
 
     payload = camera.payload
     if not isinstance(payload, IPCameraPayload):
@@ -82,6 +77,6 @@ _IP_CAMERA_DEFINITION = CameraCatalogDefinition(
 )
 
 
-def register_physicalai_studio_plugin(registry: _CameraCatalogRegistry) -> None:
+def register_physicalai_studio_plugin(registry: CameraCatalogRegistry) -> None:
     """Register the IP camera type with Physical AI Studio."""
     registry.register_camera(_IP_CAMERA_DEFINITION)
