@@ -53,6 +53,13 @@ def _compile_config(device: str, config: dict[str, Any]) -> dict[str, Any]:
     return resolved
 
 
+def _is_discrete_gpu(core: Any, device: str) -> bool:  # noqa: ANN401
+    try:
+        return str(core.get_property(device, "DEVICE_TYPE")).upper().endswith("DISCRETE")
+    except Exception:  # noqa: BLE001 — a device that cannot say what it is counts as integrated
+        return False
+
+
 @adapter_registry.register("openvino", extensions=(".xml",))
 class OpenVINOAdapter(RuntimeAdapter):
     """OpenVINO inference adapter.
@@ -179,16 +186,8 @@ class OpenVINOAdapter(RuntimeAdapter):
             return "CPU"
 
         gpus = [d for d in devices if d.split(".")[0] == "GPU"]
-        choice = "CPU"
-        if gpus:
-            choice = gpus[0]
-            for d in gpus:
-                try:
-                    if str(core.get_property(d, "DEVICE_TYPE")).upper().endswith("DISCRETE"):
-                        choice = d
-                        break
-                except Exception:  # noqa: BLE001, S112 — unreadable DEVICE_TYPE counts as integrated
-                    continue
+        discrete = [d for d in gpus if _is_discrete_gpu(core, d)]
+        choice = (discrete or gpus or ["CPU"])[0]
         logger.info("OpenVINO device 'auto' chose {} (available: {})", choice, ", ".join(devices) or "none")
         return choice
 
