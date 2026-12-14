@@ -63,8 +63,8 @@ When the USB-CAN adapter is unplugged, or drops off the USB bus when its cable
 is pulled, the kernel removes its interface. The driver then fails with
 `socketcan write failed: No such device or address`. When the adapter comes
 back, it gets the next free name (`can0`, `can1`, ...) and stays down
-(`STOPPED`). Name it by its USB serial and let `systemd-networkd` bring it up
-whenever it appears.
+(`STOPPED`). Name it by its USB serial, and have udev bring it up whenever it
+appears.
 
 Find the adapter's serial (here a candleLight on `can0`):
 
@@ -73,8 +73,8 @@ udevadm info /sys/class/net/can0 | grep ID_SERIAL=
 # E: ID_SERIAL=bytewerk_candleLight_USB_to_CAN_adapter_001900354B46570220393239
 ```
 
-Create `/etc/systemd/network/70-rebot-can.link` with your serial, and use that
-name as the robot's `port`:
+Create `/etc/systemd/network/70-rebot-can.link` with your serial, and use
+`canrebot` as the robot's `port`:
 
 ```ini
 [Match]
@@ -84,41 +84,32 @@ Property=ID_SERIAL=bytewerk_candleLight_USB_to_CAN_adapter_001900354B46570220393
 Name=canrebot
 ```
 
-Create `/etc/systemd/network/70-rebot-can.network`:
+Create `/etc/udev/rules.d/90-rebot-can.rules` (one line, same serial; numbered
+after `75-net-description.rules`, which imports `ID_SERIAL`):
 
-```ini
-[Match]
-Name=canrebot
-
-[Link]
-RequiredForOnline=no
-
-[CAN]
-BitRate=1M
-RestartSec=0
+```text
+ACTION=="add", SUBSYSTEM=="net", ENV{ID_SERIAL}=="bytewerk_candleLight_USB_to_CAN_adapter_001900354B46570220393239", RUN+="/bin/sh -c '/sbin/ip link set canrebot type can bitrate 1000000 restart-ms 0 && /sbin/ip link set canrebot up'"
 ```
 
-Enable them once, then unplug and replug the adapter:
+Load both once, then unplug and replug the adapter:
 
 ```bash
-sudo systemctl enable --now systemd-networkd
 sudo udevadm control --reload
-sudo networkctl reload
 ip -details link show canrebot   # expect: state UP, restart-ms 0, bitrate 1000000
 ```
 
-`RequiredForOnline=no` keeps boot from waiting for an adapter that is not
-plugged in. `systemd-networkd` only manages interfaces that a `.network` file
-matches, so NetworkManager keeps the others.
+No network manager is involved. If NetworkManager or `systemd-networkd`
+already configures this CAN interface on your host, remove that configuration
+so that only the udev rule sets it up.
 
-`RestartSec=0` keeps the kernel's automatic restart after bus-off off. A real
+`restart-ms 0` keeps the kernel's automatic restart after bus-off off. A real
 fault (a loose cable, missing termination, a wrong bit rate) would otherwise
 restart in a loop and hide it, and frames queued before the error could go out
 late. The driver reports the error instead.
 
-Bringing the interface up does not move the arm. The application connects to
-the robot again (in Studio: reload the environment), and the arm holds the pose
-it measures.
+Bringing the interface up does not move the arm: the application has to
+connect to the robot again (in Studio: reload the environment), and then holds
+the pose it measures. Check the arm before you reconnect.
 
 ---
 
