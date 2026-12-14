@@ -80,31 +80,6 @@ def _device_key(info: omni_camera.CameraInfo, usb: dict[int, _UsbIdentity | None
     return identity.devpath if identity else str(info.index)
 
 
-# Punctuation nokhwa keeps in a reported serial (encode_component in linux_port_name.rs).
-_NOKHWA_SERIAL_CHARS = frozenset("#+-.:=@")
-
-
-def _reported_serial(sysfs_serial: str) -> str:
-    """Return *sysfs_serial* spelled as pynokhwa reports it."""
-    out: list[str] = []
-    for ch in sysfs_serial.strip():
-        if (ch.isascii() and ch.isalnum()) or ch in _NOKHWA_SERIAL_CHARS:
-            out.append(ch)
-        elif not out or out[-1] != "_":
-            out.append("_")
-    return "".join(out).rstrip("_")
-
-
-def _usb_bus_info(usb_device: Path) -> str:
-    """Return *usb_device*'s V4L2 ``bus_info`` (``usb-<controller>-<port>``), or ``""``."""
-    parts = usb_device.parts
-    roots = [i for i, part in enumerate(parts) if re.fullmatch(r"usb\d+", part)]
-    _, sep, port = usb_device.name.partition("-")
-    if not roots or roots[-1] == 0 or not sep:
-        return ""
-    return f"usb-{parts[roots[-1] - 1]}-{port}"
-
-
 class _Usb(NamedTuple):
     """Sysfs identity of a USB camera V4L2 node."""
 
@@ -115,58 +90,50 @@ class _Usb(NamedTuple):
     stream: int
 
 
-_CLEARED = "cleared"
-_UNKNOWN = "unknown"
-
-
 def _read_usb_stream(node: Path) -> tuple[Path, _Usb | None] | None:
     """Return ``(real_path, _Usb | None)`` for *node*, or None if unreadable."""
     try:
         real = node.resolve(strict=True)
-        if real.is_relative_to(_SYSFS_V4L2.parent.parent / "devices" / "virtual"):
-            return real, None
         device = real.parent.parent  # <device>/video4linux/videoN
-        same_device = (node / "device").resolve(strict=True) == device
+        is_virtual = real.is_relative_to(_SYSFS_V4L2.parent.parent / "devices" / "virtual")
+        same_device = not is_virtual and (node / "device").resolve(strict=True) == device
         is_usb = same_device and (device / "subsystem").resolve(strict=True).name == "usb"
     except OSError:
         return None
-    if not same_device or not is_usb:
-        return (real, None) if same_device else None
-    _, sep, interface = device.name.partition(":")
+    if is_virtual or (same_device and not is_usb):
+        return real, None
+    if not same_device:
+        return None
     try:
         (device / "bInterfaceNumber").read_text()
         stream = (real / "index").read_text().strip()
-        serial = _reported_serial((device.parent / "serial").read_text().strip())
+        raw_serial = (device.parent / "serial").read_text().strip()
     except OSError:
         return None
-    if not sep or not interface or not stream.isdecimal():
+    usb_dev = device.parent
+    _, sep, interface = device.name.partition(":")
+    _, port_sep, port = usb_dev.name.partition("-")
+    roots = [i for i, part in enumerate(usb_dev.parts) if re.fullmatch(r"usb\d+", part)]
+    if not all((sep, interface, stream.isdecimal(), port_sep)) or not roots or roots[-1] == 0:
         return None
-    return real, _Usb(device.parent.name, serial, _usb_bus_info(device.parent), interface, int(stream))
+    # Match nokhwa's encode_component (linux_port_name.rs) for serial punctuation.
+    serial = re.sub(r"[^A-Za-z0-9#+\-.:=@]+", "_", raw_serial).rstrip("_")
+    return real, _Usb(usb_dev.name, serial, f"usb-{usb_dev.parts[roots[-1] - 1]}-{port}", interface, int(stream))
 
 
-def _classify(index: int, meta: dict) -> _Usb | str:
-    """Return ``_Usb``, ``_CLEARED``, or ``_UNKNOWN`` for *index*, requiring nokhwa and sysfs to agree."""
+def _classify(index: int, meta: dict) -> _Usb | str | None:
+    """Return ``_Usb``, ``"cleared"`` (non-USB), or ``None`` (unknown) for ``video<index>``."""
     serial, bus = meta.get("serial") or "", meta.get("bus") or ""
     read = _read_usb_stream(_SYSFS_V4L2 / f"video{index}")
     if read is None:
-        return _UNKNOWN
+        return None
     real, usb = read
     if usb is None:
         under_usb = any(re.fullmatch(r"usb\d+", part) for part in real.parts)
-        return _CLEARED if (bus and not bus.startswith("usb-") and not under_usb) else _UNKNOWN
+        return "cleared" if (bus and not bus.startswith("usb-") and not under_usb) else None
     if serial and bus.startswith("usb-") and bus == usb.bus and serial == usb.serial:
         return usb
-    return _UNKNOWN
-
-
-class _Snapshot(NamedTuple):
-    """Both node queries and every node's classification, taken together."""
-
-    infos: dict[int, omni_camera.CameraInfo]
-    usable: frozenset[int]
-    classes: dict[int, _Usb | str]
-    consistent: bool
-    stable: bool
+    return None
 
 
 def _sysfs_nodes() -> set[int] | None:
@@ -177,71 +144,67 @@ def _sysfs_nodes() -> set[int] | None:
         return None
 
 
-def _take_snapshot() -> _Snapshot:
+def _snapshot_target(identity: dict) -> tuple[omni_camera.CameraInfo | None, str]:  # noqa: PLR0911
+    """Return ``(target, "")`` from one stable snapshot, or ``(None, reason)``."""
     infos = omni_camera.query(only_usable=False)
     usable = omni_camera.query(only_usable=True)
     by_index = {c.index: c for c in infos}
-    consistent = (
-        len(by_index) == len(infos)
-        and _sysfs_nodes() == set(by_index)
-        and all(c.index in by_index and by_index[c.index].device_meta_json == c.device_meta_json for c in usable)
-    )
-    classes = {i: _classify(i, dict(c.device_meta_json or {})) for i, c in by_index.items()}
+    meta_map = {i: c.device_meta_json for i, c in by_index.items()}
+    if (
+        len(by_index) != len(infos)
+        or _sysfs_nodes() != set(by_index)
+        or not all(c.index in by_index and meta_map[c.index] == c.device_meta_json for c in usable)
+    ):
+        return None, "the camera queries and sysfs do not list the same video nodes"
+    classes = {i: _classify(i, dict(meta_map[i] or {})) for i in by_index}
     after = omni_camera.query(only_usable=False)
-    stable = _sysfs_nodes() == set(by_index) and {c.index: c.device_meta_json for c in after} == {
-        i: c.device_meta_json for i, c in by_index.items()
-    }
-    return _Snapshot(by_index, frozenset(c.index for c in usable), classes, consistent, stable)
-
-
-def _decide(snapshot: _Snapshot, identity: dict) -> int | str:  # noqa: PLR0911 - one refusal per rule
-    """Return the moved camera's node index from one snapshot, or a refusal reason."""
-    if not snapshot.consistent:
-        return "the camera queries and sysfs do not list the same video nodes"
-    if not snapshot.stable:
-        return "the cameras changed while it was being opened"
-    if unknown := [i for i, c in snapshot.classes.items() if c == _UNKNOWN]:
-        return f"{', '.join(f'/dev/video{i}' for i in sorted(unknown))} cannot be classified"
-    usb = {i: c for i, c in snapshot.classes.items() if isinstance(c, _Usb)}
+    if (
+        _sysfs_nodes() != set(by_index)
+        or len(after) != len(by_index)
+        or {c.index: c.device_meta_json for c in after} != meta_map
+    ):
+        return None, "the cameras changed while it was being opened"
+    if unknown := [i for i, c in classes.items() if c is None]:
+        return None, f"{', '.join(f'/dev/video{i}' for i in sorted(unknown))} cannot be classified"
+    usb = {i: c for i, c in classes.items() if isinstance(c, _Usb)}
     pairs = {(c.bus, c.devpath) for c in usb.values()}
-    if not len(pairs) == len({bus for bus, _ in pairs}) == len({dev for _, dev in pairs}):
-        return "the reported buses and the USB devices do not match one to one"
-    if any((c.device_meta_json or {}).get("bus") == identity["bus"] for c in snapshot.infos.values()):
-        return f"a camera is on its saved port {identity['bus']!r}"
+    if not len(pairs) == len({b for b, _ in pairs}) == len({d for _, d in pairs}):
+        return None, "the reported buses and the USB devices do not match one to one"
+    if any((m or {}).get("bus") == identity["bus"] for m in meta_map.values()):
+        return None, f"a camera is on its saved port {identity['bus']!r}"
     if any(identity.get(k) is None or not str(identity.get(k)) for k in ("serial", "interface", "stream")):
-        return "it does not name a serial, interface and stream to find the camera by"
+        return None, "it does not name a serial, interface and stream to find the camera by"
     devices = {c.devpath for c in usb.values() if c.serial == identity["serial"]}
     if len(devices) != 1:
-        return f"{len(devices)} cameras report serial {identity['serial']!r}"
+        return None, f"{len(devices)} cameras report serial {identity['serial']!r}"
     nodes = [
         i
         for i, c in usb.items()
         if c.devpath in devices and c.interface == identity["interface"] and c.stream == identity["stream"]
     ]
     if len(nodes) != 1:
-        return (
-            f"{len(nodes)} of its video nodes have interface {identity['interface']!r}, stream {identity['stream']!r}"
-        )
-    if nodes[0] not in snapshot.usable:
-        return f"/dev/video{nodes[0]} cannot be opened"
-    return nodes[0]
+        return None, f"{len(nodes)} nodes have interface {identity['interface']!r}, stream {identity['stream']!r}"
+    if nodes[0] not in {c.index for c in usable}:
+        return None, f"/dev/video{nodes[0]} cannot be opened"
+    return by_index[nodes[0]], ""
 
 
-def _resolve_moved_camera(identity: dict, refusal: str) -> omni_camera.CameraInfo:
+def _resolve_moved_camera(identity: dict, refusal: str, *, resolve_strict: bool) -> omni_camera.CameraInfo:
     """Return the moved camera's node if two snapshots agree, else raise *refusal*.
 
     Raises:
         CaptureError: *refusal*, with the reason it was not opened as a moved camera.
     """
-    if not sys.platform.startswith("linux") or not identity.get("bus") or not identity.get("serial"):
+    if resolve_strict or not sys.platform.startswith("linux") or not identity.get("bus") or not identity.get("serial"):
         raise CaptureError(refusal)
-    first = _decide(_take_snapshot(), identity)
-    second = _take_snapshot()
-    again = _decide(second, identity)
-    if isinstance(first, int) and first == again:
-        logger.info(f"Camera identity {identity!r} moved off its saved port: opening /dev/video{first}")
-        return second.infos[first]
-    reason = first if isinstance(first, str) else f"the cameras changed while it was being opened ({again})"
+    first, reason = _snapshot_target(identity)
+    second, again = _snapshot_target(identity) if first is not None else (None, "")
+    if first is not None and second is not None and first.index == second.index:
+        logger.info(f"Camera identity {identity!r} moved off its saved port: opening /dev/video{second.index}")
+        return second
+    if not reason:
+        detail = again or (f"/dev/video{second.index}" if second is not None else "changed")
+        reason = f"the cameras changed while it was being opened ({detail})"
     msg = f"{refusal.removesuffix('.')}. Not opened as a camera moved to another port: {reason}."
     raise CaptureError(msg)
 
@@ -249,36 +212,9 @@ def _resolve_moved_camera(identity: dict, refusal: str) -> omni_camera.CameraInf
 def _with_stream_identity(info: omni_camera.CameraInfo) -> dict:
     """Return *info*'s ``device_meta_json`` with USB ``interface`` and ``stream`` when sysfs agrees."""
     meta = info.device_meta_json
-    if not sys.platform.startswith("linux"):
-        return meta
-    read = _read_usb_stream(_SYSFS_V4L2 / f"video{info.index}")
-    usb = read[1] if read is not None else None
-    reported = meta or {}
-    if isinstance(usb, _Usb) and usb.serial == reported.get("serial") and usb.bus == reported.get("bus"):
-        return {**reported, "interface": usb.interface, "stream": usb.stream}
+    if sys.platform.startswith("linux") and isinstance(usb := _classify(info.index, dict(meta or {})), _Usb):
+        return {**(meta or {}), "interface": usb.interface, "stream": usb.stream}
     return meta
-
-
-def _resolve_identity(identity: dict, *, resolve_strict: bool) -> omni_camera.CameraInfo:
-    """Return the matching node via pynokhwa, falling back to moved-port resolution when lenient.
-
-    Raises:
-        CaptureError: The identity matches multiple devices or none.
-    """
-    matches = omni_camera.resolve_camera_for_device_meta_json(identity)
-    if len(matches) > 1:
-        msg = (
-            f"Camera identity {identity!r} is shared by more than one connected device "
-            "(duplicate or absent identity), so it cannot select a specific camera. "
-            "Open the camera by video index (e.g. device=0 or device='/dev/video0') instead."
-        )
-    elif len(matches) == 1 and (not resolve_strict or matches[0].device_meta_json == identity):
-        return matches[0]
-    else:
-        msg = f"No camera found matching {identity!r}"
-    if resolve_strict:
-        raise CaptureError(msg)
-    return _resolve_moved_camera(identity, msg)
 
 
 class OmniCamera(Camera):
@@ -390,7 +326,19 @@ class OmniCamera(Camera):
                 does not support.
         """
         if isinstance(device_id, dict):
-            return _resolve_identity(device_id, resolve_strict=resolve_strict)
+            matches = omni_camera.resolve_camera_for_device_meta_json(device_id)
+            if len(matches) > 1:
+                msg = (
+                    f"Camera identity {device_id!r} is shared by more than one connected device "
+                    "(duplicate or absent identity), so it cannot select a specific camera. "
+                    "Open the camera by video index (e.g. device=0 or device='/dev/video0') instead."
+                )
+                return _resolve_moved_camera(device_id, msg, resolve_strict=resolve_strict)
+            if len(matches) == 1 and (not resolve_strict or matches[0].device_meta_json == device_id):
+                return matches[0]
+            return _resolve_moved_camera(
+                device_id, f"No camera found matching {device_id!r}", resolve_strict=resolve_strict
+            )
 
         if isinstance(device_id, int):
             if not any(candidate.index == device_id for candidate in infos):
