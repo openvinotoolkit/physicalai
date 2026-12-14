@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import types
+import weakref
 from pathlib import Path
 from typing_extensions import override
 from unittest.mock import MagicMock, patch
@@ -329,25 +330,35 @@ class TestAutoDetection:
 
     @staticmethod
     def _fallback_adapters() -> tuple[MagicMock, MagicMock, list[str]]:
+        events: list[str] = []
         gpu_adapter = MagicMock()
         gpu_adapter.default_device.return_value = "GPU"
         gpu_adapter.fallback_device.return_value = "CPU"
-        gpu_adapter.load.side_effect = RuntimeError("out of device memory")
+
+        def fail_gpu_load(_: object) -> None:
+            events.append("gpu_load")
+            raise RuntimeError("out of device memory")
+
+        gpu_adapter.load.side_effect = fail_gpu_load
+        gpu_adapter.close.side_effect = lambda: events.append("gpu_close")
         cpu_adapter = MagicMock()
         cpu_adapter.input_names = ["state"]
         cpu_adapter.output_names = ["actions"]
-        return gpu_adapter, cpu_adapter, []
+        cpu_adapter.load.side_effect = lambda _: events.append("cpu_load")
+        return gpu_adapter, cpu_adapter, events
 
     def test_auto_device_falls_back_when_compile_fails(self, tmp_path: Path) -> None:
         export_dir = tmp_path / "exports"
         export_dir.mkdir()
         (export_dir / "model.xml").touch()
 
-        gpu_adapter, cpu_adapter, devices = self._fallback_adapters()
+        gpu_adapter, cpu_adapter, events = self._fallback_adapters()
 
         def fake_get_adapter(backend: str, device: str = "cpu", **_: object) -> MagicMock:
-            devices.append(device)
-            return cpu_adapter if device == "CPU" else gpu_adapter
+            if device == "CPU":
+                events.append("cpu_construct")
+                return cpu_adapter
+            return gpu_adapter
 
         messages: list[str] = []
         handler_id = logger.add(messages.append, level="WARNING", format="{message}")
@@ -359,21 +370,59 @@ class TestAutoDetection:
 
         assert model.device == "CPU"
         assert model.adapter is cpu_adapter
-        assert devices[-2:] == ["GPU", "CPU"]
-        gpu_adapter.close.assert_called_once()
+        assert events == ["gpu_load", "gpu_close", "cpu_construct", "cpu_load"]
         assert any("failed to compile on GPU" in m for m in messages)
+
+    def test_failed_adapter_with_cycle_is_collected_before_cpu_retry(self, tmp_path: Path) -> None:
+        export_dir = tmp_path / "exports"
+        export_dir.mkdir()
+        (export_dir / "model.xml").touch()
+
+        failed_ref: list[weakref.ref[object]] = []
+        alive_at_cpu_construct: list[bool] = []
+
+        class _CyclicGpuAdapter(TestAdapter):
+            def __init__(self, device: str = "cpu") -> None:
+                super().__init__(device=device)
+                self.last_error: RuntimeError | None = None
+
+            def default_device(self) -> str:
+                return "GPU"
+
+            def fallback_device(self) -> str:
+                return "CPU"
+
+            def load(self, model_path: Path | str) -> None:
+                failed_ref.append(weakref.ref(self))
+                err = RuntimeError("out of device memory")
+                self.last_error = err
+                raise err
+
+        def fake_get_adapter(backend: str, device: str = "cpu", **_: object) -> RuntimeAdapter:
+            if device == "CPU":
+                alive_at_cpu_construct.append(failed_ref[0]() is not None)
+                return TestAdapter(device=device)
+            return _CyclicGpuAdapter(device=device)
+
+        with patch("physicalai.inference.model.get_adapter", side_effect=fake_get_adapter):
+            model = InferenceModel(export_dir, device="auto")
+
+        assert model.device == "CPU"
+        assert alive_at_cpu_construct == [False]
 
     def test_explicit_device_does_not_fall_back(self, tmp_path: Path) -> None:
         export_dir = tmp_path / "exports"
         export_dir.mkdir()
         (export_dir / "model.xml").touch()
 
-        gpu_adapter, _, _ = self._fallback_adapters()
+        gpu_adapter, _, events = self._fallback_adapters()
         with (
-            patch("physicalai.inference.model.get_adapter", return_value=gpu_adapter),
+            patch("physicalai.inference.model.get_adapter", return_value=gpu_adapter) as get_adapter_mock,
             pytest.raises(RuntimeError, match="out of device memory"),
         ):
             InferenceModel(export_dir, device="GPU")
+        assert [call.kwargs["device"] for call in get_adapter_mock.call_args_list] == ["GPU"]
+        assert events == ["gpu_load"]
         gpu_adapter.close.assert_not_called()
 
     def test_device_setting(self, tmp_path: Path) -> None:

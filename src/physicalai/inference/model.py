@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import gc
 import re
 import time
 from collections import deque
@@ -760,6 +761,7 @@ class InferenceModel:
             )
             adapter.close()
             del adapter
+            gc.collect()
             self.device = fallback
             adapter = get_adapter(self.backend, device=fallback, **adapter_kwargs)
             compile_started = time.monotonic()
