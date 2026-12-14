@@ -3,7 +3,7 @@ requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [tool.uv.workspace]
-members = ["plugins/physicalai-studio-plugin", "plugins/robots/*"]
+members = ["plugins/physicalai-studio-plugin", "plugins/cameras/*", "plugins/robots/*"]
 exclude = ["plugins/robots/physicalai-lerobot-plugin"]
 
 [tool.uv.sources]
@@ -11,10 +11,14 @@ physicalai = { workspace = true }
 physicalai-studio-plugin = { workspace = true }
 physicalai-mujoco-plugin = { workspace = true }
 physicalai-rebot-b601-plugin = { workspace = true }
+physicalai-realsense-plugin = { workspace = true }
 physicalai-stararm-plugin = { workspace = true }
 physicalai-openarm-plugin = { workspace = true }
 physicalai-trossen-plugin = { workspace = true }
 physicalai-so101-plugin = { workspace = true }
+physicalai-ip-camera-plugin = { workspace = true }
+physicalai-basler-plugin = { workspace = true }
+physicalai-uvc-plugin = { workspace = true }
 
 [project]
 name = "physicalai"
@@ -34,9 +38,6 @@ classifiers = [
 dependencies = [
     "numpy>=1.24",
     "loguru>=0.7",
-    # target PyTurboJPEG 1.x for libjpeg-turbo 2.x compatibility
-    "PyTurboJPEG<2; sys_platform == 'linux'",
-    "pynokhwa==0.1.4",
     "pydantic>=2.5",
     "pyyaml>=6.0",
     "opencv-python-headless",
@@ -58,16 +59,17 @@ pai = "physicalai.cli.main:main"
 [project.optional-dependencies]
 tests = ["pytest", "mypy"]
 notebooks = ["matplotlib", "matplotlib-inline", "ipykernel", "ipywidgets", "jupyterlab"]
-realsense = [
-    "pyrealsense2>=2.58.4.10922; sys_platform != 'darwin'",
-    "pyrealsense2-macosx; sys_platform == 'darwin'",
-]
-basler = ["pypylon", "opencv-python-headless"]
+uvc = ["physicalai-uvc-plugin; python_version >= '3.12'"]
+ip = ["physicalai-ip-camera-plugin; python_version >= '3.12'"]
+realsense = ["physicalai-realsense-plugin; python_version >= '3.12'"]
+basler = ["physicalai-basler-plugin; python_version >= '3.12'"]
 # Pin iceoryx2 exact version and sync with PhysicalAI Studio so
 # publishers and subscribers across processes/venvs can attach to each other.
 transport = ["iceoryx2==0.9.0", "eclipse-zenoh==1.9.0", "msgpack==1.2.3"]
 genicam = []
 capture = [
+    "physicalai[uvc]",
+    "physicalai[ip]",
     "physicalai[realsense]",
     "physicalai[basler]",
     "physicalai[genicam]",
@@ -84,19 +86,23 @@ robots = [
     "physicalai[so101]",
     "physicalai[trossen]",
 ]
-# First-party packages and robot plugins require Python 3.12+, so on
+# First-party packages and camera/robot plugins require Python 3.12+, so on
 # 3.11 these extras install nothing. The Trossen plugin also requires
 # trossen-arm, which is distributed only for macOS and Linux.
 # physicalai-lerobot-plugin is left out: it pulls in torch and downgrades shared
 # dependencies such as OpenCV.
 plugin-mujoco = ["physicalai-mujoco-plugin; python_version >= '3.12'"]
 plugin-rebot-b601 = ["physicalai-rebot-b601-plugin; python_version >= '3.12'"]
+plugin-realsense = ["physicalai-realsense-plugin; python_version >= '3.12'"]
 plugin-stararm = ["physicalai-stararm-plugin; python_version >= '3.12'"]
 plugin-openarm = ["physicalai-openarm-plugin; python_version >= '3.12'"]
 plugin-so101 = ["physicalai-so101-plugin; python_version >= '3.12' and python_version < '3.14'"]
 so101 = ["physicalai-so101-plugin; python_version >= '3.12' and python_version < '3.14'"]
 plugin-trossen = ["physicalai-trossen-plugin; python_version >= '3.12' and python_version < '3.14' and (sys_platform == 'darwin' or sys_platform == 'linux')"]
 trossen = ["physicalai-trossen-plugin; python_version >= '3.12' and python_version < '3.14' and (sys_platform == 'darwin' or sys_platform == 'linux')"]
+plugin-ip = ["physicalai-ip-camera-plugin; python_version >= '3.12'"]
+plugin-basler = ["physicalai-basler-plugin; python_version >= '3.12'"]
+plugin-uvc = ["physicalai-uvc-plugin; python_version >= '3.12'"]
 
 [dependency-groups]
 dev = ["pytest", "mypy", "pyrefly", "ruff>=0.15.12", "prek", "physicalai-so101-plugin"]
@@ -135,6 +141,10 @@ search-path = [
     "src",
     "plugins/physicalai-studio-plugin/src",
     "plugins/robots/physicalai-mujoco-plugin/src",
+    "plugins/cameras/physicalai-basler-plugin/src",
+    "plugins/cameras/physicalai-ip-camera-plugin/src",
+    "plugins/cameras/physicalai-realsense-plugin/src",
+    "plugins/cameras/physicalai-uvc-plugin/src",
 ]
 project-includes = [
     "src",
@@ -247,7 +257,14 @@ enabled = false
 [tool.pytest.ini_options]
 addopts = ["--strict-markers", "--strict-config", "--showlocals", "-ra", "-m", "not ov_smoke and not mujoco_smoke"]
 testpaths = "tests"
-pythonpath = ["src", "tests/fuzz/harnesses"]
+pythonpath = [
+    "src",
+    "tests/fuzz/harnesses",
+    "plugins/cameras/physicalai-basler-plugin/src",
+    "plugins/cameras/physicalai-ip-camera-plugin/src",
+    "plugins/cameras/physicalai-realsense-plugin/src",
+    "plugins/cameras/physicalai-uvc-plugin/src",
+]
 # Prevent pytest from walking into the fuzz harness tree.
 norecursedirs = ["tests/fuzz"]
 markers = [

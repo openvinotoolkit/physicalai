@@ -561,6 +561,8 @@ class TestSharedCameraConstruction:
                 "physicalai.capture.UVCCamera",
                 "physicalai.capture.cameras.uvc.UVCCamera",
                 "physicalai.capture.cameras.uvc._camera.UVCCamera",
+                "physicalai_uvc_plugin.UVCCamera",
+                "physicalai_uvc_plugin._camera.UVCCamera",
             )
         }
         assert names == {"physicalai/camera/UVCCamera/0/frame"}
@@ -609,7 +611,8 @@ class TestSharedCameraConstruction:
             assert camera._service_name == "physicalai/camera/RealSenseCamera/0001/frame"
             leaked = sorted(
                 name for name in sys.modules
-                if name.startswith("physicalai.capture.cameras.realsense") or name == "pyrealsense2"
+                if name.startswith(("physicalai.capture.cameras.realsense", "physicalai_realsense_plugin"))
+                or name == "pyrealsense2"
             )
             assert not leaked, f"subscriber imported the driver package: {leaked}"
         """)

@@ -27,6 +27,7 @@
       "exclude-paths": [
         "packages/*",
         "plugins/physicalai-studio-plugin/*",
+        "plugins/cameras/*",
         "plugins/robots/*"
       ],
       "include-component-in-tag": false

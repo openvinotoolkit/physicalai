@@ -9,8 +9,8 @@ Public API::
     from physicalai.capture import read_cameras, async_read_cameras, SyncedFrames
     from physicalai.capture import create_camera, discover_all
     from physicalai.capture import DeviceInfo, DepthMixin
-    from physicalai.capture import UVCCamera   # requires: opencv-python on macos/win32 or PyTurboJPEG on linux
-    from physicalai.capture import IPCamera    # RTSP/HTTP network cameras, via opencv-python-headless
+    from physicalai.capture import UVCCamera   # requires: physicalai[uvc]
+    from physicalai.capture import IPCamera    # requires: physicalai[ip]
 """
 
 from typing import TYPE_CHECKING
