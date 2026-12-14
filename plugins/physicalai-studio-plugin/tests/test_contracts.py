@@ -607,6 +607,7 @@ def test_camera_form_defaults_are_separate_from_payload_defaults() -> None:
         ([{"kind": "field", "name": "connection_string", "info": "bad"}], "info must be an object"),
         ([{"kind": "field", "name": "connection_string", "fingerprint_key": ""}], "fingerprint_key must be"),
         ([{"kind": "stream_profile", "fps_fallback": "invalid"}], "fps_fallback must be"),
+        ([{"kind": "stream_profile", "fps_fallback": []}], "fps_fallback must be"),
         ([{"kind": "info", "text": "Hello", "variant": "error"}], "variant must be 'info' or 'warning'"),
         ([{"kind": "field", "name": "connection_string"}, {"kind": "field", "name": "connection_string"}], "owned more than once"),
     ],
