@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import platform
 from typing import TYPE_CHECKING, Any
-from xml.parsers import expat
 
 from loguru import logger
 
@@ -52,68 +51,6 @@ def _compile_config(device: str, config: dict[str, Any]) -> dict[str, Any]:
             logger.info("Using f32 inference precision on ARM CPU (set {} to override)", _PRECISION_HINT)
             _logged_arm_f32 = True
     return resolved
-
-
-def _random_layer_types(xml_path: Path) -> set[str]:
-    """Return the ``Random*`` layer types in an OpenVINO IR, at any nesting depth.
-
-    Parses the XML rather than matching text, so quoting, attribute order and
-    whitespace do not matter. ONNX ``RandomNormalLike`` (torch.normal traced
-    into old pi05 exports) appears here as ``RandomUniform`` plus Box-Muller.
-    The file is streamed through expat, and any DTD or entity declaration is
-    refused (an IR has none), so entity expansion and external entities never
-    happen.
-
-    Returns:
-        The random layer types found, e.g. ``{"RandomUniform"}``.
-
-    Raises:
-        ValueError: If the file declares a DTD or an entity.
-    """  # noqa: DOC502 — expat.ExpatError and OSError propagate from ParseFile
-    found: set[str] = set()
-
-    def start(name: str, attrs: dict[str, str]) -> None:
-        if name.rsplit(":", 1)[-1] == "layer":
-            layer_type = attrs.get("type", "")
-            if layer_type.lower().startswith("random"):
-                found.add(layer_type)
-
-    def refuse(*_: object) -> None:
-        msg = "DTD or entity declarations are not allowed in an OpenVINO IR"
-        raise ValueError(msg)
-
-    parser = expat.ParserCreate()
-    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
-    parser.StartDoctypeDeclHandler = refuse
-    parser.EntityDeclHandler = refuse
-    parser.StartElementHandler = start
-    with xml_path.open("rb") as stream:
-        parser.ParseFile(stream)
-    return found
-
-
-def _is_discrete_gpu(core: openvino.Core, device: str) -> bool:
-    try:
-        return str(core.get_property(device, "DEVICE_TYPE")).upper().endswith("DISCRETE")
-    except Exception:  # noqa: BLE001 — a device that cannot say what it is counts as integrated
-        return False
-
-
-def _pick_device(core: openvino.Core, devices: list[str]) -> str:
-    """Return the first discrete GPU, else the first GPU, else ``"CPU"``.
-
-    Args:
-        core: OpenVINO core used to query each GPU's ``DEVICE_TYPE``.
-        devices: ``core.available_devices``, e.g. ``["CPU", "GPU.0", "GPU.1", "NPU"]``.
-
-    Returns:
-        The chosen device name.
-    """
-    gpus = [device for device in devices if device.split(".")[0] == "GPU"]
-    if not gpus:
-        return "CPU"
-    discrete = [device for device in gpus if _is_discrete_gpu(core, device)]
-    return (discrete or gpus)[0]
 
 
 @adapter_registry.register("openvino", extensions=(".xml",))
@@ -226,18 +163,12 @@ class OpenVINOAdapter(RuntimeAdapter):
         return {name: np.array(results[i]) for i, name in enumerate(self._output_names)}
 
     def default_device(self) -> str:  # noqa: PLR6301
-        """Pick the device ``device="auto"`` runs on.
-
-        Prefers an Intel GPU over the CPU, in the order OpenVINO's own AUTO
-        plugin uses: a discrete GPU, then an integrated one, then the CPU. The
-        NPU is never picked, as AUTO leaves it out of its default list too.
-        The choice is made here rather than by compiling on ``"AUTO"`` because
-        AUTO starts inference on the CPU while the GPU compiles, which for a
-        large policy means seconds per chunk and a second copy of the model.
+        """Pick the device for ``device="auto"``: discrete GPU, integrated GPU, then CPU (never NPU).
 
         Returns:
-            An OpenVINO device name such as ``"GPU"``, ``"GPU.1"`` or ``"CPU"``.
+            Chosen OpenVINO device name (e.g. ``"GPU"``, ``"GPU.1"``, or ``"CPU"``).
         """
+        # Pick directly rather than using OpenVINO's "AUTO", which runs on CPU while GPU compiles.
         try:
             import openvino as ov  # noqa: PLC0415
 
@@ -247,39 +178,19 @@ class OpenVINOAdapter(RuntimeAdapter):
             logger.warning("OpenVINO device 'auto' chose CPU: could not list devices ({})", e)
             return "CPU"
 
-        choice = _pick_device(core, devices)
-        logger.info(
-            "OpenVINO device 'auto' chose {} (available: {})",
-            choice,
-            ", ".join(devices) or "none",
-        )
+        gpus = [d for d in devices if d.split(".")[0] == "GPU"]
+        choice = "CPU"
+        if gpus:
+            choice = gpus[0]
+            for d in gpus:
+                try:
+                    if str(core.get_property(d, "DEVICE_TYPE")).upper().endswith("DISCRETE"):
+                        choice = d
+                        break
+                except Exception:  # noqa: BLE001, S112 — unreadable DEVICE_TYPE counts as integrated
+                    continue
+        logger.info("OpenVINO device 'auto' chose {} (available: {})", choice, ", ".join(devices) or "none")
         return choice
-
-    def load_warning(self, model_path: Path, device: str) -> str | None:  # noqa: PLR6301
-        """Warn about start noise drawn inside the graph, on any device.
-
-        An unseeded ``RandomNormalLike`` (old pi05 exports) becomes a skewed
-        Box-Muller curve in OpenVINO's importer: never below about -1.21, not
-        zero-mean, and NaN in 0.13-0.20 % of calls.
-
-        Args:
-            model_path: The ``.xml`` IR about to be loaded.
-            device: OpenVINO device name.
-
-        Returns:
-            The note, or None for graphs without random ops or a file that
-            cannot be parsed (the load reports that itself).
-        """
-        try:
-            ops = sorted(_random_layer_types(model_path))
-        except (expat.ExpatError, OSError, ValueError):
-            return None
-        if not ops:
-            return None
-        return (
-            f"The model draws its start noise inside its graph ({', '.join(ops)}). For pi05 exports of this kind "
-            f"that noise is skewed and sometimes NaN, also on {device}"
-        )
 
     def fallback_device(self) -> str:  # noqa: PLR6301
         """Get the device to retry on when the ``"auto"`` choice fails to compile.

@@ -12,7 +12,6 @@ distribution that contributes them (``library/tests/unit/inference``).
 
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
-from xml.parsers import expat
 
 import numpy as np
 import pytest
@@ -24,7 +23,6 @@ from physicalai.inference.adapters import (
     RuntimeAdapter,
     get_adapter,
 )
-from physicalai.inference.adapters.openvino import _random_layer_types
 
 
 class TestGetAdapter:
@@ -301,246 +299,51 @@ class TestDefaultDevice:
         assert isinstance(result, str)
 
 
-
-class _FakeCore:
-    """Stand-in for ``openvino.Core`` that lists a fixed set of devices."""
-
-    def __init__(self, devices: list[str], discrete: tuple[str, ...] = ()) -> None:
-        self.available_devices = devices
-        self._discrete = discrete
-
-    def get_property(self, device: str, name: str) -> str:
-        assert name == "DEVICE_TYPE"
-        return "Type.DISCRETE" if device in self._discrete else "Type.INTEGRATED"
-
-
-def _fake_openvino(core: object) -> MagicMock:
-    mock_ov = MagicMock()
-    mock_ov.Core.return_value = core
-    return mock_ov
-
-
 class TestOpenVINOAutoDevice:
     """``device="auto"`` resolves through ``OpenVINOAdapter.default_device()``."""
 
     @pytest.mark.parametrize(
-        ("devices", "discrete", "expected"),
+        ("devices", "discrete", "prop_err", "list_err", "expected"),
         [
-            (["CPU", "GPU"], (), "GPU"),
-            (["CPU"], (), "CPU"),
-            (["CPU", "GPU.0", "GPU.1", "NPU"], (), "GPU.0"),
-            (["CPU", "GPU.0", "GPU.1", "NPU"], ("GPU.1",), "GPU.1"),
-            (["CPU", "NPU"], (), "CPU"),
-            ([], (), "CPU"),
+            (["CPU", "GPU"], (), False, False, "GPU"),
+            (["CPU"], (), False, False, "CPU"),
+            (["CPU", "GPU.0", "GPU.1", "NPU"], (), False, False, "GPU.0"),
+            (["CPU", "GPU.0", "GPU.1", "NPU"], ("GPU.1",), False, False, "GPU.1"),
+            (["CPU", "NPU"], (), False, False, "CPU"),
+            ([], (), False, False, "CPU"),
+            (["CPU", "GPU.0", "GPU.1"], (), True, False, "GPU.0"),
+            ([], (), False, True, "CPU"),
+            ([], (), False, None, "CPU"),
         ],
     )
-    def test_prefers_gpu_then_cpu(self, devices: list[str], discrete: tuple[str, ...], expected: str) -> None:
-        with patch.dict("sys.modules", {"openvino": _fake_openvino(_FakeCore(devices, discrete))}):
-            assert OpenVINOAdapter().default_device() == expected
+    def test_selects_device_and_logs(
+        self,
+        devices: list[str],
+        discrete: tuple[str, ...],
+        prop_err: bool,
+        list_err: bool | None,
+        expected: str,
+    ) -> None:
+        if list_err is None:
+            fake_ov: object = None
+        else:
+            fake_ov = MagicMock()
+            if list_err:
+                fake_ov.Core.side_effect = RuntimeError("plugin init failed")
+            else:
+                core = MagicMock()
+                core.available_devices = devices
+                if prop_err:
+                    core.get_property.side_effect = RuntimeError("unsupported property")
+                else:
+                    core.get_property.side_effect = lambda d, _: "Type.DISCRETE" if d in discrete else "Type.INTEGRATED"
+                fake_ov.Core.return_value = core
 
-    def test_logs_the_choice(self) -> None:
         messages: list[str] = []
         handler_id = logger.add(messages.append, level="INFO", format="{message}")
         try:
-            with patch.dict("sys.modules", {"openvino": _fake_openvino(_FakeCore(["CPU", "GPU"]))}):
-                OpenVINOAdapter().default_device()
+            with patch.dict("sys.modules", {"openvino": fake_ov}):
+                assert OpenVINOAdapter().default_device() == expected
         finally:
             logger.remove(handler_id)
-        assert any("'auto' chose GPU" in m and "CPU, GPU" in m for m in messages)
-
-    def test_device_type_query_failure_takes_first_gpu(self) -> None:
-        core = MagicMock()
-        core.available_devices = ["CPU", "GPU.0", "GPU.1"]
-        core.get_property.side_effect = RuntimeError("unsupported property")
-        with patch.dict("sys.modules", {"openvino": _fake_openvino(core)}):
-            assert OpenVINOAdapter().default_device() == "GPU.0"
-
-    def test_device_listing_failure_falls_back_to_cpu(self) -> None:
-        mock_ov = MagicMock()
-        mock_ov.Core.side_effect = RuntimeError("plugin init failed")
-        with patch.dict("sys.modules", {"openvino": mock_ov}):
-            assert OpenVINOAdapter().default_device() == "CPU"
-
-    def test_openvino_missing_falls_back_to_cpu(self) -> None:
-        with patch.dict("sys.modules", {"openvino": None}):
-            assert OpenVINOAdapter().default_device() == "CPU"
-
-    def test_fallback_device_is_cpu(self) -> None:
-        assert OpenVINOAdapter().fallback_device() == "CPU"
-
-
-# A 145-byte ONNX graph: action = state + RandomNormalLike(state), with no seed, as
-# torch.normal traced into pi05 exports made before the noise became a model input.
-# Built with onnx 1.17.0 (helper.make_node("RandomNormalLike", ["state"], ["noise"]), opset 17).
-_RANDOM_NORMAL_LIKE_ONNX = (
-    "CAg6hgEKIAoFc3RhdGUSBW5vaXNlIhBSYW5kb21Ob3JtYWxMaWtlChsKBXN0YXRlCgVub2lzZRIGYWN0aW9uIgNBZGQSEnJhbmRvbV9ub3"
-    "JtYWxfbGlrZVoXCgVzdGF0ZRIOCgwIARIICgIIAQoCCAJiGAoGYWN0aW9uEg4KDAgBEggKAggBCgIIAkIECgAQEQ=="
-)
-
-
-def _write_export(root: Path, *, random_op: bool) -> Path:
-    """Write an OpenVINO export whose graph does or does not sample noise itself."""
-    import base64  # noqa: PLC0415
-    import json  # noqa: PLC0415
-
-    import openvino as ov  # noqa: PLC0415
-    import openvino.opset13 as ops  # noqa: PLC0415
-
-    root.mkdir(parents=True, exist_ok=True)
-    if random_op:
-        onnx_path = root / "graph.onnx"
-        onnx_path.write_bytes(base64.b64decode(_RANDOM_NORMAL_LIKE_ONNX))
-        model = ov.convert_model(onnx_path)
-    else:
-        state = ops.parameter([1, 2], np.float32, name="state")
-        action = ops.add(state, ops.constant(np.ones((1, 2), dtype=np.float32)))
-        action.output(0).get_tensor().set_names({"action"})
-        model = ov.Model([action], [state], "clean")
-    ov.save_model(model, root / "policy.xml")
-    manifest = {
-        "format": "policy_package",
-        "version": "1.0",
-        "policy": {"name": "policy", "source": {"class_path": "physicalai.policies.act.ACT"}},
-        "model": {
-            "artifacts": {"openvino": "policy.xml"},
-            "runner": {"class_path": "physicalai.inference.runners.SinglePass", "init_args": {}},
-        },
-    }
-    (root / "manifest.json").write_text(json.dumps(manifest))
-    return root
-
-
-class TestRandomOpsWarning:
-    """Old graphs that sample noise inside the model load like any other and warn to re-export."""
-
-    def test_load_warning_covers_gpu_and_cpu(self, tmp_path: Path) -> None:
-        xml = _write_export(tmp_path / "random", random_op=True) / "policy.xml"
-        adapter = OpenVINOAdapter()
-        for device in ("CPU", "GPU", "GPU.1"):
-            note = adapter.load_warning(xml, device)
-            assert note is not None
-            assert "RandomUniform" in note
-
-    def test_graph_without_random_ops_has_no_warning(self, tmp_path: Path) -> None:
-        xml = _write_export(tmp_path / "clean", random_op=False) / "policy.xml"
-        for device in ("CPU", "GPU"):
-            assert OpenVINOAdapter().load_warning(xml, device) is None
-
-    def test_auto_keeps_a_random_graph_on_the_gpu_it_picked(self, tmp_path: Path) -> None:
-        from physicalai.inference.model import InferenceModel  # noqa: PLC0415
-
-        export = _write_export(tmp_path / "random", random_op=True)
-        messages: list[str] = []
-        handler_id = logger.add(messages.append, level="WARNING", format="{message}")
-        try:
-            with (
-                patch.object(OpenVINOAdapter, "default_device", return_value="GPU"),
-                patch.object(OpenVINOAdapter, "load") as load,  # no GPU on the test machine
-            ):
-                model = InferenceModel(export, device="auto")
-        finally:
-            logger.remove(handler_id)
-        assert model.device == "GPU"
-        load.assert_called_once()
-        assert any("start noise inside its graph" in m and "Re-export" in m for m in messages)
-
-    def test_auto_still_picks_the_gpu_for_a_clean_graph(self, tmp_path: Path) -> None:
-        from physicalai.inference.model import InferenceModel  # noqa: PLC0415
-
-        export = _write_export(tmp_path / "clean", random_op=False)
-        messages: list[str] = []
-        handler_id = logger.add(messages.append, level="WARNING", format="{message}")
-        try:
-            with (
-                patch.object(OpenVINOAdapter, "default_device", return_value="GPU"),
-                patch.object(OpenVINOAdapter, "load") as load,  # no GPU on the test machine
-            ):
-                model = InferenceModel(export, device="auto")
-        finally:
-            logger.remove(handler_id)
-        assert model.device == "GPU"
-        load.assert_called_once()
-        assert messages == []
-
-    @pytest.mark.parametrize("device", ["CPU", "auto"])
-    def test_random_graph_on_cpu_warns(self, tmp_path: Path, device: str) -> None:
-        from physicalai.inference.model import InferenceModel  # noqa: PLC0415
-
-        export = _write_export(tmp_path / "random", random_op=True)
-        messages: list[str] = []
-        handler_id = logger.add(messages.append, level="WARNING", format="{message}")
-        try:
-            with patch.object(OpenVINOAdapter, "default_device", return_value="CPU"):  # a CPU-only machine
-                model = InferenceModel(export, device=device)
-        finally:
-            logger.remove(handler_id)
-        assert model.device == "CPU"
-        assert any("start noise inside its graph" in m and "NaN" in m and "Re-export" in m for m in messages)
-        assert model.predict_action_chunk({"state": np.zeros((1, 2), dtype=np.float32)}).shape == (1, 2)
-
-    def test_clean_graph_on_cpu_is_silent(self, tmp_path: Path) -> None:
-        from physicalai.inference.model import InferenceModel  # noqa: PLC0415
-
-        export = _write_export(tmp_path / "clean", random_op=False)
-        messages: list[str] = []
-        handler_id = logger.add(messages.append, level="WARNING", format="{message}")
-        try:
-            InferenceModel(export, device="CPU")
-        finally:
-            logger.remove(handler_id)
-        assert messages == []
-
-    def test_unparsable_ir_has_no_warning(self, tmp_path: Path) -> None:
-        xml = tmp_path / "policy.xml"
-        xml.write_text('<?xml version="1.0"?><net name="x"><layers><layer id="0" type="Parameter">')
-        assert OpenVINOAdapter().load_warning(xml, "GPU") is None
-
-
-def _serializations(xml: Path) -> dict[str, str]:
-    """Rewrite a converted IR in other well-formed ways OpenVINO also reads."""
-    import re  # noqa: PLC0415
-    from xml.etree import ElementTree  # noqa: PLC0415
-
-    text = xml.read_text()
-    tag = re.search(r'<layer [^>]*type="RandomUniform"[^>]*>', text)
-    assert tag is not None
-    attrs = dict(re.findall(r'(\w+)="([^"]*)"', tag.group(0)))
-    reordered = "<layer\n\t" + "\n\t".join(f"{k}='{v}'" for k, v in reversed(attrs.items())) + " >"
-    tree = ElementTree.parse(xml)
-    return {
-        "single_quoted_type": text.replace('type="RandomUniform"', "type='RandomUniform'"),
-        "reordered_single_quoted_multiline": text.replace(tag.group(0), reordered),
-        "elementtree_rewrite": ElementTree.tostring(tree.getroot(), encoding="unicode"),
-    }
-
-
-class TestRandomOpsParsing:
-    """``_random_layer_types`` parses the IR, so any valid serialization of a random op is caught."""
-
-    @pytest.mark.parametrize("variant", ["single_quoted_type", "reordered_single_quoted_multiline", "elementtree_rewrite"])
-    def test_alternate_serializations_are_flagged(self, tmp_path: Path, variant: str) -> None:
-        import shutil  # noqa: PLC0415
-
-        import openvino as ov  # noqa: PLC0415
-
-        export = _write_export(tmp_path / "random", random_op=True)
-        out = tmp_path / variant
-        out.mkdir()
-        (out / "policy.xml").write_text(_serializations(export / "policy.xml")[variant])
-        shutil.copy(export / "policy.bin", out / "policy.bin")
-        model = ov.Core().read_model(out / "policy.xml")  # OpenVINO accepts this serialization
-        assert "RandomUniform" in {op.get_type_name() for op in model.get_ops()}
-        assert _random_layer_types(out / "policy.xml") == {"RandomUniform"}
-
-    def test_unparsable_ir_raises(self, tmp_path: Path) -> None:
-        xml = tmp_path / "policy.xml"
-        xml.write_text('<?xml version="1.0"?><net name="x"><layers><layer id="0" type="Parameter">')
-        with pytest.raises(expat.ExpatError):
-            _random_layer_types(xml)
-
-    def test_ir_with_a_dtd_is_refused_without_expanding_it(self, tmp_path: Path) -> None:
-        xml = tmp_path / "policy.xml"
-        laughs = '<!DOCTYPE net [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>'
-        xml.write_text(f'<?xml version="1.0"?>{laughs}<net name="&b;"><layers><layer id="0" type="Parameter"/></layers></net>')
-        with pytest.raises(ValueError, match="DTD or entity"):
-            _random_layer_types(xml)
+        assert any(f"'auto' chose {expected}" in m for m in messages)

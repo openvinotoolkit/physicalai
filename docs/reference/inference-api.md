@@ -21,24 +21,9 @@ trusted workflow `Config`.
 
 ## Device selection
 
-`device="auto"` (the default) lets the backend choose:
-
-- OpenVINO lists the devices it can use and picks a discrete Intel GPU, then an
-  integrated one, then `CPU`. It never picks `NPU`; pass `device="NPU"` to use
-  it. The choice is logged, for example
-  `OpenVINO device 'auto' chose GPU (available: CPU, GPU)`.
-- If the model fails to compile on the chosen GPU (not enough memory, a driver
-  problem), it is loaded on `CPU` instead and a warning gives the reason.
-- If the model draws random numbers inside its graph (pi05 exported before its
-  start noise became a model input), it loads on the device chosen like any
-  other model and logs a warning: this in-graph noise is skewed and sometimes
-  NaN. Re-export such a model with a current Physical AI Studio.
-- If closing the failed GPU load raises, the CPU retry is not attempted and the
-  error is raised, so two copies of the model are never held at once.
-- ONNX Runtime uses `cpu`.
-
-To keep OpenVINO on the CPU, pass `device="CPU"`. A device you pass explicitly
-is never replaced: if it fails to load, the error is raised.
+- **OpenVINO (`device="auto"`)**: picks a discrete Intel GPU, then an integrated GPU, then `CPU` (never `NPU`), and logs the choice; if compiling on the GPU fails, it warns and falls back to `CPU`.
+- **ONNX Runtime (`device="auto"`)**: uses `cpu`.
+- An explicit `device` (e.g. `"CPU"`, `"GPU"`, `"NPU"`) is never replaced; load failures raise.
 
 ## Constructors
 
