@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 
 class USBCameraPayload(BaseModel):
-    """Configuration for WebcamCaptureNokhwa."""
+    """Configuration for a USB camera stream."""
 
     width: int = Field(..., ge=160, le=4096, description="Frame width in pixels")
     height: int = Field(..., ge=120, le=2160, description="Frame height in pixels")
@@ -47,7 +47,7 @@ class USBCameraPayload(BaseModel):
 
 @cache
 def _query_formats(fingerprint: str) -> list[CameraFormat]:
-    from ._camera import UVCCamera  # ruff: ignore[import-outside-top-level] - load the native backend only on demand.
+    from ._camera import UVCCamera  # noqa: PLC0415 - keep the capture backend lazy.
 
     # Repeated native format queries can block an active camera on macOS.
     return list(starmap(CameraFormat, UVCCamera.query_formats(json.loads(fingerprint))))
@@ -65,7 +65,7 @@ class UVCCameraProbe(CameraProbe[USBCameraPayload]):
         """
 
         def discover() -> list[CameraDeviceInfo]:
-            from ._camera import UVCCamera  # ruff: ignore[import-outside-top-level] - native capture SDK remains lazy.
+            from ._camera import UVCCamera  # noqa: PLC0415 - keep the capture backend lazy.
 
             fix_zero_frame_intervals()
             return [
@@ -106,7 +106,7 @@ def build_camera(camera: CatalogCamera[USBCameraPayload]) -> Camera:
     Returns:
         A configurable Runtime UVC camera, without opening hardware.
     """
-    from ._camera import UVCCamera  # ruff: ignore[import-outside-top-level] - native capture SDK remains lazy.
+    from ._camera import UVCCamera  # noqa: PLC0415 - keep the capture backend lazy.
 
     payload = camera.payload
     return UVCCamera(device=camera.fingerprint, width=payload.width, height=payload.height, fps=payload.fps)

@@ -39,7 +39,7 @@ class _V4L2CaptureParm(ctypes.Structure):
 
 
 class _V4L2StreamParmUnion(ctypes.Union):
-    _fields_ = [("capture", _V4L2CaptureParm), ("raw_data", ctypes.c_uint8 * 200)]
+    _fields_ = (("capture", _V4L2CaptureParm), ("raw_data", ctypes.c_uint8 * 200))
 
 
 class _V4L2StreamParm(ctypes.Structure):
@@ -78,7 +78,7 @@ def fix_device_frame_interval(device: str | Path, fps: int = DEFAULT_FPS) -> boo
 
 
 def _repair_open_device(fd: int, device: str | Path, fps: int) -> bool:
-    import fcntl  # ruff: ignore[import-outside-top-level] - POSIX-only; retain importability on Windows.
+    import fcntl  # noqa: PLC0415 - V4L2 repair is Linux-only.
 
     parm = _V4L2StreamParm(type=_V4L2_BUF_TYPE_VIDEO_CAPTURE)
     try:
