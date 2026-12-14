@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 
     from jsonargparse import Namespace
 
+    from physicalai.inference import InferenceModel
+
 HELP = "Serve a policy over Zenoh or print its deterministic endpoint port."
 _SERVE_HELP = "Load and serve an exported policy over Zenoh."
 _PORT_HELP = "Print the deterministic Zenoh TCP port for a model name."
@@ -52,7 +54,11 @@ def _build_serve_parser() -> ArgumentParser:
         help="Hub revision; use a reviewed commit SHA for reproducible model loading",
     )
     parser.add_argument("--policy-name", default=None, help="Policy name; auto-detected from the export if omitted")
-    parser.add_argument("--backend", choices=("auto", "openvino", "onnx"), default="auto", help="Inference backend")
+    parser.add_argument(
+        "--backend",
+        default="auto",
+        help="Inference backend ('auto' or a registered adapter name)",
+    )
     parser.add_argument("--device", default="auto", help="Inference device")
     parser.add_argument("--host", default="127.0.0.1", help="Bind hostname or IP address (default: loopback)")
     parser.add_argument("--port", type=int, help="TCP port; otherwise derived from --name")
@@ -92,70 +98,121 @@ def print_help(prog: str) -> None:
     )
 
 
-def _serve(cfg: Namespace) -> int:
-    from physicalai.inference import InferenceModel  # noqa: PLC0415
-    from physicalai.inference.remote import InferenceServer  # noqa: PLC0415
+def _validate_backend(backend: str) -> None:
+    from physicalai.inference.adapters import adapter_registry  # noqa: PLC0415
 
-    model_key_prefix(cfg.name)
+    valid_backends = {"auto", *adapter_registry.names()}
+    if backend not in valid_backends:
+        choices = ", ".join(sorted(valid_backends))
+        msg = f"Invalid inference backend {backend!r}; expected one of: {choices}"
+        raise ValueError(msg)
+
+
+def _load_served_model(cfg: Namespace) -> InferenceModel:
+    from physicalai.inference import InferenceModel  # noqa: PLC0415
+
     if cfg.export_dir is not None:
-        model = InferenceModel(
+        return InferenceModel(
             export_dir=cfg.export_dir,
             policy_name=cfg.policy_name,
             backend=cfg.backend,
             device=cfg.device,
         )
-    else:
-        model = InferenceModel.from_pretrained(
-            cfg.hub_id,
-            revision=cfg.revision,
-            policy_name=cfg.policy_name,
-            backend=cfg.backend,
-            device=cfg.device,
-        )
-    server = InferenceServer(
-        model,
-        cfg.name,
-        host=cfg.host,
-        port=cfg.port,
-        allow_all_interfaces=cfg.allow_all_interfaces,
-        zenoh_config=cfg.zenoh_config,
+    return InferenceModel.from_pretrained(
+        cfg.hub_id,
+        revision=cfg.revision,
+        policy_name=cfg.policy_name,
+        backend=cfg.backend,
+        device=cfg.device,
     )
+
+
+def _is_loopback_host(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host.lower() == "localhost"
+
+
+def _is_port_in_use(error: Exception) -> bool:
+    message = str(error).lower()
+    return (
+        (isinstance(error, OSError) and error.errno == errno.EADDRINUSE)
+        or "address already in use" in message
+        or "eaddrinuse" in message
+        or f"errno {errno.EADDRINUSE}" in message
+    )
+
+
+def _close_model(model: object, logger: logging.Logger) -> None:
+    close_model = getattr(model, "close", None)
+    if not callable(close_model):
+        return
+    try:
+        close_model()
+    except Exception:
+        logger.exception("Failed to close inference model")
+
+
+def _cleanup_serve(
+    server: object | None,
+    model: object,
+    previous_handlers: dict[signal.Signals, Callable[[int, FrameType | None], object] | int | None],
+    logger: logging.Logger,
+) -> None:
+    stop = getattr(server, "stop", None)
+    if callable(stop):
+        try:
+            stop()
+        except Exception:
+            logger.exception("Failed to stop inference server")
+    for signum, handler in previous_handlers.items():
+        try:
+            signal.signal(signum, handler)
+        except Exception:
+            logger.exception("Failed to restore signal handler for %s", signum)
+    _close_model(model, logger)
+
+
+def _serve(cfg: Namespace) -> int:
+    from physicalai.inference.remote import InferenceServer  # noqa: PLC0415
+
+    model_key_prefix(cfg.name)
+    model = _load_served_model(cfg)
     logger = logging.getLogger(__name__)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     previous_handlers: dict[signal.Signals, Callable[[int, FrameType | None], object] | int | None] = {}
+    server: InferenceServer | None = None
 
     def stop_server(_signum: int, _frame: object) -> None:
-        server.stop()
+        if server is not None:
+            server.stop()
 
     try:
+        server = InferenceServer(
+            model,
+            cfg.name,
+            host=cfg.host,
+            port=cfg.port,
+            allow_all_interfaces=cfg.allow_all_interfaces,
+            zenoh_config=cfg.zenoh_config,
+        )
         server.start()
-        try:
-            loopback = ipaddress.ip_address(server.host).is_loopback
-        except ValueError:
-            loopback = server.host.lower() == "localhost"
-        if loopback:
+        if _is_loopback_host(server.host):
             port = server.port
             logger.info("SSH tunnel: ssh -N -L %s:127.0.0.1:%s %s", port, port, socket.gethostname())
         for signum in (signal.SIGINT, signal.SIGTERM):
             previous_handlers[signum] = signal.signal(signum, stop_server)
         server.serve_forever()
     except Exception as error:
-        message = str(error).lower()
-        port = server.port
-        if (
-            (isinstance(error, OSError) and error.errno == errno.EADDRINUSE)
-            or "address already in use" in message
-            or "eaddrinuse" in message
-            or f"errno {errno.EADDRINUSE}" in message
-        ):
+        if _is_port_in_use(error):
+            port = server.port if server is not None else cfg.port
             print(f"port {port} in use — choose another --name or --port", file=sys.stderr)  # noqa: T201
         else:
             logger.exception("Inference server failed")
         return 1
     finally:
-        server.stop()
-        for signum, handler in previous_handlers.items():
-            signal.signal(signum, handler)
+        _cleanup_serve(server, model, previous_handlers, logger)
     return 0
 
 
@@ -167,6 +224,10 @@ def _port(cfg: Namespace) -> int:
 
 def _dispatch(parser: ArgumentParser, cfg: Namespace) -> int:
     if cfg.subcommand == "serve":
+        try:
+            _validate_backend(cfg.serve.backend)
+        except ValueError as exc:
+            parser.error(str(exc))
         return _serve(cfg.serve)
     if cfg.subcommand == "port":
         return _port(cfg.port)

@@ -21,12 +21,15 @@ from physicalai.inference.component_factory import instantiate_component, resolv
 from physicalai.inference.constants import ACTION, IMAGES, RTC_INPUTS
 from physicalai.inference.data.features import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
 from physicalai.inference.manifest import ComponentSpec, Manifest, ObservationHistorySpec
+from physicalai.inference.postprocessors.action_chunk_trimmer import ActionChunkTrimmer
 from physicalai.inference.postprocessors.base import Postprocessor
 from physicalai.inference.preprocessors.base import Preprocessor
 from physicalai.inference.runners import get_runner
 from physicalai.inference.utils._hub import download_from_hub  # noqa: PLC2701
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from physicalai.inference.adapters.base import RuntimeAdapter
     from physicalai.inference.runners.base import InferenceRunner
 
@@ -40,6 +43,50 @@ _RTC_EXPORT_HINT = (
     "This model was exported with real-time chunking (RTC). Run it with RTCExecution, which sends the RTC inputs,"
     " or export it without RTC to use SyncExecution or AsyncExecution."
 )
+
+_MIN_CHUNKED_ACTION_RANK = 2
+
+
+def _action_chunk_size_from_features(output_features: Sequence[InferenceFeature]) -> int | None:
+    """Return the temporal chunk length from declared ``ACTION`` output features, if any."""
+    action_features = [feature for feature in output_features if feature.ftype == InferenceFeatureType.ACTION]
+    feature = next(
+        (candidate for candidate in action_features if candidate.name == ACTION),
+        action_features[0] if action_features else None,
+    )
+    if feature is None or len(feature.shape) < _MIN_CHUNKED_ACTION_RANK:
+        return None
+    chunk_len = feature.shape[0]
+    if isinstance(chunk_len, int) and not isinstance(chunk_len, bool) and chunk_len >= 1:
+        return chunk_len
+    return None
+
+
+def _chunk_size_from_runner(runner_spec: ComponentSpec | None) -> int | None:
+    """Return legacy ``chunk_size`` from a runner spec, if present."""
+    if runner_spec is None:
+        return None
+    chunk = runner_spec.init_args.get("chunk_size")
+    if chunk is not None:
+        return int(chunk)
+    flat_chunk = runner_spec.flat_params.get("chunk_size")
+    if flat_chunk is not None:
+        return int(flat_chunk)
+    return None
+
+
+def _apply_chunk_trimmers(chunk_size: int, postprocessors: Sequence[Postprocessor]) -> int:
+    """Cap *chunk_size* by any :class:`ActionChunkTrimmer` in *postprocessors*.
+
+    Returns:
+        Effective chunk size after applying all action chunk trimmers.
+    """
+    for postprocessor in postprocessors:
+        if isinstance(postprocessor, ActionChunkTrimmer):
+            n_steps = postprocessor.n_action_steps
+            if isinstance(n_steps, int) and not isinstance(n_steps, bool) and n_steps >= 1:
+                chunk_size = min(chunk_size, n_steps)
+    return chunk_size
 
 
 def _is_safe_policy_name(name: str) -> bool:
@@ -269,12 +316,12 @@ class InferenceModel:
     @property
     def input_features(self) -> list[InferenceFeature]:
         """Input features declared by the model manifest."""
-        return self._input_features
+        return getattr(self, "_input_features", [])
 
     @property
     def output_features(self) -> list[InferenceFeature]:
         """Output features declared by the model manifest."""
-        return self._output_features
+        return getattr(self, "_output_features", [])
 
     @property
     def observation_history(self) -> ObservationHistorySpec | None:
@@ -283,16 +330,20 @@ class InferenceModel:
 
     @property
     def chunk_size(self) -> int:
-        """Action chunk size from manifest (backward compat)."""
-        runner_spec = self.manifest.model.runner
-        if runner_spec is not None:
-            chunk = runner_spec.init_args.get("chunk_size")
-            if chunk is not None:
-                return int(chunk)
-            flat_chunk = runner_spec.flat_params.get("chunk_size")
-            if flat_chunk is not None:
-                return int(flat_chunk)
-        return 1
+        """Effective action chunk size returned by this model.
+
+        Derived from the declared ``ACTION`` output feature shape
+        ``(chunk_size, *action_dim)`` (falling back to legacy runner
+        ``chunk_size`` config or ``1`` when undeclared) and capped by any
+        configured :class:`ActionChunkTrimmer` postprocessor so the value
+        always matches the truncated chunk emitted at runtime.
+        """
+        chunk_size = _action_chunk_size_from_features(self.output_features)
+        if chunk_size is None:
+            chunk_size = _chunk_size_from_runner(self.manifest.model.runner)
+        if chunk_size is None:
+            return 1
+        return _apply_chunk_trimmers(chunk_size, getattr(self, "postprocessors", ()))
 
     @classmethod
     def from_pretrained(
