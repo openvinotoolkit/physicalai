@@ -16,6 +16,8 @@ from physicalai.capture.frame import Frame
 from physicalai.capture.mixins.depth import DepthMixin
 from physicalai.config import export_config
 
+from ._discover import discover_realsense
+
 if TYPE_CHECKING:
     from physicalai.capture.discovery import DeviceInfo
 
@@ -124,7 +126,7 @@ class RealSenseCamera(DepthMixin, Camera):
         if self._pipeline is not None:
             try:
                 self._pipeline.stop()
-            except Exception:  # ruff: ignore[blind-except]
+            except RuntimeError:
                 logger.debug(f"Error stopping RealSense pipeline {self._serial_number}")
         self._pipeline = None
         self._config = None
@@ -330,8 +332,6 @@ class RealSenseCamera(DepthMixin, Camera):
         Returns:
             List of discovered RealSense devices.
         """
-        from ._discover import discover_realsense  # ruff: ignore[import-outside-top-level]
-
         return discover_realsense()
 
     @classmethod
