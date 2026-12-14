@@ -56,22 +56,24 @@ class TestSyncExecution:
         assert queue.remaining == 4
         model.predict_action_chunk.assert_called_once()
 
-    def test_maybe_request_does_not_refill_when_nonempty(self) -> None:
+    def test_maybe_request_does_not_refill_with_one_action_left_by_default(self) -> None:
         chunk = np.random.randn(4, 2).astype(np.float32)
         model = _make_mock_model(chunk)
-        queue=ChunkedActionQueue()
+        queue = ChunkedActionQueue()
         ex = SyncExecution()
         obs = {"state": np.zeros(2)}
 
         ex.start(model, queue)
         ex.warmup(obs)
-        queue.pop()
+        for _ in range(3):
+            queue.pop()
+        assert queue.remaining == 1
 
         model.predict_action_chunk.reset_mock()
         ex.maybe_request(obs)
         model.predict_action_chunk.assert_not_called()
 
-    def test_maybe_request_skips_inference_when_queue_full(self) -> None:
+    def test_maybe_request_refills_before_empty_with_explicit_threshold(self) -> None:
         chunk = np.random.randn(8, 2).astype(np.float32)
         model = _make_mock_model(chunk)
         queue = ChunkedActionQueue()
@@ -85,6 +87,15 @@ class TestSyncExecution:
         ex.maybe_request(obs)
 
         model.predict_action_chunk.assert_not_called()
+
+        for _ in range(5):
+            queue.pop()
+        assert queue.remaining == 3
+
+        ex.maybe_request(obs)
+
+        model.predict_action_chunk.assert_called_once_with(obs)
+        assert queue.remaining == 8
 
     def test_stop_is_noop(self) -> None:
         ex = SyncExecution()
