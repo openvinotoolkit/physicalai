@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import sys
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -37,9 +37,32 @@ class TestUVCCameraConfig:
         assert wire["init_args"]["backend"] == "v4l2"
         assert wire["init_args"]["width"] == 640
 
-    def test_v4l2_backend_accepts_hardware_payload(self) -> None:
-        camera = UVCCamera(device={"index": 3, "bus": "usb-1"}, backend="v4l2")
-        assert camera._inner.device_id == "/dev/video3"
+    @pytest.mark.parametrize(
+        ("resolved", "expected"),
+        [
+            (MagicMock(index=5), "/dev/video5"),  # replugged: the stored index 3 is stale
+            (None, "/dev/video3"),  # no match: fall back to the stored index
+        ],
+    )
+    def test_v4l2_backend_accepts_hardware_payload(self, resolved: MagicMock | None, expected: str) -> None:
+        from physicalai.capture.errors import CaptureError
+        from physicalai_uvc_plugin._omnicamera import OmniCamera, omni_camera
+
+        resolve = patch.object(
+            OmniCamera,
+            "_resolve_open_target",
+            return_value=resolved,
+            side_effect=None if resolved else CaptureError("no match"),
+        )
+        with (
+            patch.object(sys, "platform", "linux"),
+            patch.object(omni_camera, "query", return_value=[]),
+            resolve,
+        ):
+            camera = UVCCamera(device={"index": 3, "bus": "usb-1"}, backend="v4l2")
+
+        assert camera._device_path == expected
+        assert camera._inner.device_id == expected
 
     def test_color_mode_enum_round_trips_as_string(self) -> None:
         camera = UVCCamera(device=1, color_mode=ColorMode.BGR, backend="v4l2")
