@@ -59,7 +59,7 @@ class _UiSchemaValidator(ABC):
                 continue
             field_path = f"{path}.properties.{name}"
             resolved = self._resolve(field)
-            self._validate_field_metadata(field, resolved, f"{field_path}.x-physicalai-ui")
+            self._validate_field_metadata(field, f"{field_path}.x-physicalai-ui")
             if isinstance(resolved.get("properties"), dict):
                 self._validate_model(resolved, field_path)
 
@@ -122,7 +122,7 @@ class _UiSchemaValidator(ABC):
     ) -> None: ...
 
     @abstractmethod
-    def _validate_field_metadata(self, field: dict[str, Any], resolved: dict[str, Any], path: str) -> None: ...
+    def _validate_field_metadata(self, field: dict[str, Any], path: str) -> None: ...
 
 
 class RobotUiSchemaValidator(_UiSchemaValidator):
@@ -179,10 +179,10 @@ class RobotUiSchemaValidator(_UiSchemaValidator):
             isinstance(variant, dict) and self._resolve(variant).get("type") == "object" for variant in variants
         )
 
-    def _validate_field_metadata(self, field: dict[str, Any], resolved: dict[str, Any], path: str) -> None:
+    def _validate_field_metadata(self, field: dict[str, Any], path: str) -> None:
         if isinstance(field_ui := field.get("x-physicalai-ui"), dict):
             self._validate_info(field_ui, path)
-        resolved_ui = resolved.get("x-physicalai-ui")
+        resolved_ui = self._resolve(field).get("x-physicalai-ui")
         if resolved_ui is not None and not isinstance(resolved_ui, (dict, list)):
             self._error(path, "must be an object or item list")
         if isinstance(resolved_ui, dict):
@@ -237,8 +237,9 @@ class CameraUiSchemaValidator(_UiSchemaValidator):
                 self._error(path, f"stream_profile bind.{binding} must reference an existing payload field")
             self._claim_field(name, owned_fields, path)
 
-    def _validate_field_metadata(self, field: dict[str, Any], resolved: dict[str, Any], path: str) -> None:
-        field_ui = field.get("x-physicalai-ui", resolved.get("x-physicalai-ui"))
+    def _validate_field_metadata(self, field: dict[str, Any], path: str) -> None:
+        # A referenced model's layout is validated by _validate_model, not as field options.
+        field_ui = field.get("x-physicalai-ui")
         if field_ui is None:
             return
         if not isinstance(field_ui, dict):

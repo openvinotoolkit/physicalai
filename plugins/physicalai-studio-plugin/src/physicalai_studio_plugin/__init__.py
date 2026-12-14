@@ -33,7 +33,6 @@ from .catalog import (
     RobotAdapterOptions,
     RobotCatalogDefinition,
     RobotCatalogRegistry,
-    StudioCatalogRegistry,
 )
 from .factory import CatalogRobotFactory
 from .probe import PortScanner, RobotProbe
@@ -125,7 +124,6 @@ __all__ = [
     "SimulationLaunch",
     "SimulationPayloadArgvBuilder",
     "SimulationScene",
-    "StudioCatalogRegistry",
     "camera_field_ui",
     "camera_payload_ui",
     "robot_field_ui",

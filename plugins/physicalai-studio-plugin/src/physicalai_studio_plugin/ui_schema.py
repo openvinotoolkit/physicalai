@@ -163,7 +163,6 @@ class CameraFieldUiOptions(TypedDict, total=False):
     required: bool
     advanced_configuration: bool
     info: CameraUiContextualHelpInfo
-    stream_profile_field: Literal["width", "height", "fps"]
 
 
 class CameraUiFieldItem(TypedDict):

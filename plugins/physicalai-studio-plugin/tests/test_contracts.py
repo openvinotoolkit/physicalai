@@ -9,6 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from physicalai_studio_plugin import (
     CameraCatalogDefinition,
+    CameraDeviceInfo,
+    CameraFormat,
+    CameraProbe,
     CatalogRegistry,
     camera_field_ui,
     camera_payload_ui,
@@ -58,6 +61,23 @@ class TestProbe:
 def test_probe_is_runtime_checkable() -> None:
     probe = TestProbe()
     assert isinstance(probe, RobotProbe)
+
+
+def test_camera_probe_is_runtime_checkable() -> None:
+    class Probe:
+        async def discover(self, *, only_usable: bool = True) -> list[CameraDeviceInfo]:
+            return []
+
+        async def query_formats(
+            self, fingerprint: dict[str, object], payload: BaseModel | None = None
+        ) -> list[CameraFormat]:
+            return []
+
+        async def is_online(self, fingerprint: dict[str, object], payload: BaseModel) -> bool:
+            return True
+
+    probe: CameraProbe[TestPayload] = Probe()
+    assert isinstance(probe, CameraProbe)
 
 
 def test_serial_port_info_allows_either_identifier() -> None:
@@ -597,6 +617,25 @@ def test_camera_form_defaults_are_separate_from_payload_defaults() -> None:
     validate_camera_payload_ui(CameraPayload)
     assert CameraPayload(url="http://example.test/stream").fps == 25
     assert CameraPayload.model_json_schema()["x-physicalai-form-defaults"] == {"fps": 30}
+
+
+@pytest.mark.parametrize("field_name", ["url", "missing"])
+def test_camera_payload_validates_nested_model_layout(field_name: str) -> None:
+    class Stream(BaseModel):
+        url: str
+
+        model_config = ConfigDict(  # pyrefly: ignore[bad-argument-type]
+            json_schema_extra=camera_payload_ui([{"kind": "field", "name": field_name}])
+        )
+
+    class CameraPayload(BaseModel):
+        stream: Stream
+
+    if field_name == "url":
+        validate_camera_payload_ui(CameraPayload)
+    else:
+        with pytest.raises(ValueError, match=r"\$\.properties\.stream\.x-physicalai-ui.*existing payload field"):
+            validate_camera_payload_ui(CameraPayload)
 
 
 @pytest.mark.parametrize(

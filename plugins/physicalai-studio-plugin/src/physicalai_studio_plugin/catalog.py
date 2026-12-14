@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeVar, runtime_checkable
 
 from pydantic import BaseModel
 
@@ -38,6 +38,7 @@ class RobotAdapterOptions:
 
 
 _PayloadT = TypeVar("_PayloadT", bound=BaseModel)
+_PayloadT_contra = TypeVar("_PayloadT_contra", bound=BaseModel, contravariant=True)
 _PayloadModelT = type[_PayloadT]
 
 
@@ -87,7 +88,8 @@ class CatalogCamera(PayloadContainer[_PayloadT], Protocol[_PayloadT]):
     fingerprint: dict[str, object]
 
 
-class CameraProbe(Protocol[_PayloadT]):
+@runtime_checkable
+class CameraProbe(Protocol[_PayloadT_contra]):
     """Discovery and format operations supplied by a camera plugin."""
 
     async def discover(self, *, only_usable: bool = True) -> list[CameraDeviceInfo]:
@@ -97,12 +99,12 @@ class CameraProbe(Protocol[_PayloadT]):
     async def query_formats(
         self,
         fingerprint: dict[str, object],
-        payload: _PayloadT | None = None,
+        payload: _PayloadT_contra | None = None,
     ) -> list[CameraFormat]:
         """Return available stream profiles for one selected device."""
         ...
 
-    async def is_online(self, fingerprint: dict[str, object], payload: _PayloadT) -> bool:
+    async def is_online(self, fingerprint: dict[str, object], payload: _PayloadT_contra) -> bool:
         """Report whether the selected device remains online."""
         ...
 
@@ -189,6 +191,3 @@ class CameraCatalogRegistry(Protocol):
 
 class CatalogRegistry(RobotCatalogRegistry, CameraCatalogRegistry, Protocol):
     """Full Studio catalog registry exposed to plugins registering both kinds."""
-
-
-StudioCatalogRegistry = CatalogRegistry
