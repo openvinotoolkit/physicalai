@@ -93,6 +93,20 @@ def _as_declared(name: str, value: Any, features: list[InferenceFeature]) -> Any
     return cast
 
 
+def _trained_state_width(features: list[InferenceFeature]) -> tuple[str, int] | None:
+    """Return the name and width of the state the policy was trained on.
+
+    Exports declare one ``STATE`` input feature whose last axis is the robot
+    state width. Returns ``None`` when there is no single state feature with a
+    known width to check against, including a dynamic (non-positive) width.
+    """
+    states = [feature for feature in features if feature.ftype == InferenceFeatureType.STATE]
+    if len(states) != 1 or not states[0].shape:
+        return None
+    width = int(states[0].shape[-1])
+    return (states[0].name, width) if width > 0 else None
+
+
 def _with_keys_in_order(mapping: dict[str, Any], keys: list[str]) -> dict[str, Any]:
     """Return a copy of *mapping* whose *keys* appear in the given order.
 
@@ -227,6 +241,7 @@ class InferenceModel:
         self._output_features = self._load_features(self.manifest.model.output_features)
         self._camera_order = _training_camera_order(self.input_features)
         self._warned_camera_mismatch = False
+        self._trained_state = _trained_state_width(self.input_features)
 
         self.callbacks: list[Callback] = (
             callbacks if callbacks is not None else self._load_callbacks(self.manifest.model.callbacks)
@@ -359,6 +374,7 @@ class InferenceModel:
             if modified is not None:
                 inputs = modified
 
+        self._check_state_width(inputs)
         inputs = self._order_cameras(inputs)
         for preprocessor in self.preprocessors:
             inputs = preprocessor(inputs)
@@ -489,6 +505,34 @@ class InferenceModel:
     def __exit__(self, *args: object) -> None:
         """Close the model when the context manager exits."""
         self.close()
+
+    def _check_state_width(self, inputs: dict[str, Any]) -> None:
+        """Reject a state whose width differs from the one the policy was trained on.
+
+        A robot set up differently from the one that recorded the dataset (for
+        example positions plus velocities instead of positions only) would
+        otherwise fail inside the backend with a shape error that names neither
+        the state nor the cause.
+
+        Args:
+            inputs: Observation passed to :meth:`__call__`.
+
+        Raises:
+            ValueError: If the observation's state has a different number of values.
+        """
+        if self._trained_state is None:
+            return
+        name, width = self._trained_state
+        value = inputs.get(name)
+        if value is None or np.ndim(value) == 0:
+            return
+        got = np.shape(value)[-1]
+        if got != width:
+            msg = (
+                f"Observation {name!r} has {got} values but the policy was trained on {width}. "
+                "Set up the robot the same way as when the training data was recorded."
+            )
+            raise ValueError(msg)
 
     def _order_cameras(self, inputs: dict[str, Any]) -> dict[str, Any]:
         """Put the observation's cameras in the order the policy was trained on.

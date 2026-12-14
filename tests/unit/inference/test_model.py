@@ -545,6 +545,113 @@ class TestCameraOrder:
         assert stacked[1].min() == 1  # overview (1.0)
 
 
+def _state_feature(shape: list[int], name: str = "state") -> dict:
+    return {
+        "class_path": "physicalai.inference.data.features.InferenceFeature",
+        "init_args": {"ftype": "STATE", "shape": shape, "name": name, "dtype": "float32"},
+    }
+
+
+def _make_feature_export_dir(tmp_path: Path, features: list[dict]) -> Path:
+    export_dir = _make_export_dir(tmp_path)
+    manifest_path = export_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["model"]["input_features"] = features
+    manifest_path.write_text(json.dumps(manifest))
+    return export_dir
+
+
+@pytest.mark.usefixtures("_patch_adapter")
+class TestStateWidth:
+    """A state with a different width than the policy was trained on fails with a clear error."""
+
+    @pytest.fixture(autouse=True)
+    def _passthrough_adapter(self, mock_adapter: MagicMock) -> None:
+        mock_adapter.input_names = []
+
+    def test_matching_width_runs(self, tmp_path: Path, mock_adapter: MagicMock) -> None:
+        record = _RecordInputs()
+        model = InferenceModel(_make_feature_export_dir(tmp_path, [_state_feature([7])]), preprocessors=[record])
+
+        model({"state": np.zeros((1, 7), dtype=np.float32)})
+
+        assert record.seen["state"].shape == (1, 7)
+        mock_adapter.predict.assert_called_once()
+
+    def test_different_width_raises_before_the_pipeline(self, tmp_path: Path, mock_adapter: MagicMock) -> None:
+        record = _RecordInputs()
+        model = InferenceModel(_make_feature_export_dir(tmp_path, [_state_feature([7])]), preprocessors=[record])
+
+        with pytest.raises(ValueError, match=r"Observation 'state' has 14 values but the policy was trained on 7"):
+            model({"state": np.zeros((1, 14), dtype=np.float32)})
+
+        assert record.seen == {}
+        mock_adapter.predict.assert_not_called()
+
+    def test_select_action_raises_too(self, tmp_path: Path) -> None:
+        model = InferenceModel(_make_feature_export_dir(tmp_path, [_state_feature([7])]))
+
+        with pytest.raises(ValueError, match="trained on 7"):
+            model.select_action({"state": np.zeros((1, 14), dtype=np.float32)})
+
+    def test_runtime_stops_before_sending_a_command(self, tmp_path: Path) -> None:
+        from physicalai.runtime import PolicySource, RobotRuntime, SyncExecution
+
+        robot = MagicMock()
+        robot.joint_names = [f"joint_{i}" for i in range(14)]
+        robot.get_observation.return_value = types.SimpleNamespace(
+            state=np.zeros(14, dtype=np.float32),
+            joint_positions=np.zeros(14, dtype=np.float32),
+            images=None,
+        )
+        model = InferenceModel(_make_feature_export_dir(tmp_path, [_state_feature([7])]))
+        runtime = RobotRuntime(robot=robot, action_source=PolicySource(model=model, execution=SyncExecution()), fps=10)
+
+        with runtime, pytest.raises(ValueError, match="trained on 7"):
+            runtime.run(duration_s=1.0)
+
+        robot.send_action.assert_not_called()
+        assert runtime.last_run_reason == "error"
+
+    @pytest.mark.parametrize(("width", "raises"), [(7, False), (14, True)])
+    def test_compares_the_last_axis_of_a_history(self, tmp_path: Path, width: int, *, raises: bool) -> None:
+        model = InferenceModel(_make_feature_export_dir(tmp_path, [_state_feature([7])]))
+        history = np.zeros((1, 2, width), dtype=np.float32)
+
+        if raises:
+            with pytest.raises(ValueError, match=f"has {width} values"):
+                model({"state": history})
+        else:
+            model({"state": history})
+
+    @pytest.mark.parametrize(
+        ("features", "inputs"),
+        [
+            pytest.param([], {"state": np.zeros((1, 14))}, id="no-state-feature"),
+            pytest.param(
+                [_state_feature([7]), _state_feature([3], name="state.extra")],
+                {"state": np.zeros((1, 14))},
+                id="two-state-features",
+            ),
+            pytest.param([_state_feature([])], {"state": np.zeros((1, 14))}, id="no-declared-width"),
+            pytest.param([_state_feature([-1])], {"state": np.zeros((1, 14))}, id="dynamic-width"),
+            pytest.param([_state_feature([7])], {"images": np.zeros((1, 3, 4, 4))}, id="no-state-input"),
+        ],
+    )
+    def test_skips_the_check_without_one_known_width(
+        self,
+        tmp_path: Path,
+        mock_adapter: MagicMock,
+        features: list[dict],
+        inputs: dict[str, np.ndarray],
+    ) -> None:
+        model = InferenceModel(_make_feature_export_dir(tmp_path, features))
+
+        model(inputs)
+
+        mock_adapter.predict.assert_called_once()
+
+
 @pytest.mark.usefixtures("_patch_adapter")
 class TestModelPathResolution:
     @pytest.mark.parametrize(
