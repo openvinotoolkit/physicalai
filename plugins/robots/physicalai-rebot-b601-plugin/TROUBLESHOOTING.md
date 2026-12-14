@@ -95,8 +95,13 @@ Load both once, then unplug and replug the adapter:
 
 ```bash
 sudo udevadm control --reload
-ip -details link show canrebot   # expect: state UP, restart-ms 0, bitrate 1000000
+ip -details link show canrebot
 ```
+
+Check three things in its output: the `UP` flag in `<NOARP,UP,LOWER_UP,ECHO>`
+(the operational `state` may read `UNKNOWN` on a working link), the controller's
+`can state` (`ERROR-ACTIVE` with the arm powered; `STOPPED` means the
+interface is down), and `restart-ms 0` with `bitrate 1000000`.
 
 No network manager is involved. If NetworkManager or `systemd-networkd`
 already configures this CAN interface on your host, remove that configuration
