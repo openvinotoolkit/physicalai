@@ -10,12 +10,12 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 dependencies = [
-    "physicalai>=0.4.0,<1.0",
+    "physicalai>=0.5.0,<1.0",
     "pyrealsense2>=2.58.4.10922; sys_platform != 'darwin'",
     "pyrealsense2-macosx; sys_platform == 'darwin'",
     "loguru>=0.7",
     "numpy>=1.24",
-    "physicalai-studio-plugin>=0.6.1.dev0,<1.0",
+    "physicalai-studio-plugin>=0.7.0,<1.0",
     "pydantic>=2.0",
 ]
 

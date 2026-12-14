@@ -7,30 +7,22 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Literal, Protocol, override
+from typing import TYPE_CHECKING, Literal, override
 
 from physicalai_studio_plugin import (
     CameraCatalogDefinition,
     CameraDeviceInfo,
     CameraFormat,
     CameraProbe,
-    camera_field_ui,
     camera_payload_ui,
 )
 from pydantic import BaseModel, ConfigDict, Field
 
 if TYPE_CHECKING:
-    from physicalai_studio_plugin import CatalogCamera
+    from physicalai_studio_plugin import CameraCatalogRegistry, CatalogCamera
 
     from physicalai.capture import Camera
     from physicalai.capture.discovery import DeviceInfo
-
-
-class _CameraCatalogRegistry(Protocol):
-    """Subset of the combined Studio registry used by this plugin."""
-
-    def register_camera(self, definition: CameraCatalogDefinition[Any]) -> None:
-        """Register a camera definition."""
 
 
 class RealSenseCameraPayload(BaseModel):
@@ -45,21 +37,18 @@ class RealSenseCameraPayload(BaseModel):
         ge=424,
         le=1920,
         description="RGB frame width in pixels.",
-        json_schema_extra=camera_field_ui({"stream_profile_field": "width"}),
     )
     height: int = Field(
         default=480,
         ge=240,
         le=1080,
         description="RGB frame height in pixels.",
-        json_schema_extra=camera_field_ui({"stream_profile_field": "height"}),
     )
     fps: int = Field(
         default=30,
         ge=6,
         le=90,
         description="RGB frames per second.",
-        json_schema_extra=camera_field_ui({"stream_profile_field": "fps"}),
     )
 
     # Retain the legacy Studio payload fields when persisted cameras are migrated.
@@ -121,9 +110,7 @@ class RealSenseCameraProbe(CameraProbe[RealSenseCameraPayload]):
     @override
     async def discover(self, *, only_usable: bool = True) -> list[CameraDeviceInfo]:
         """Return currently attached RealSense cameras, keyed by serial number."""
-        from ._camera import (
-            RealSenseCamera,  # ruff: ignore[import-outside-top-level] - native SDK is not needed for registration.
-        )
+        from ._camera import RealSenseCamera  # noqa: PLC0415 - keep the vendor SDK lazy.
 
         _ = only_usable  # Runtime's RealSense enumeration does not distinguish cameras in use.
         devices = await asyncio.to_thread(RealSenseCamera.discover)
@@ -142,9 +129,7 @@ class RealSenseCameraProbe(CameraProbe[RealSenseCameraPayload]):
         payload: RealSenseCameraPayload | None = None,
     ) -> list[CameraFormat]:
         """Return RGB width, height, and FPS combinations for the selected camera."""
-        from ._camera import (
-            RealSenseCamera,  # ruff: ignore[import-outside-top-level] - native SDK is not needed for registration.
-        )
+        from ._camera import RealSenseCamera  # noqa: PLC0415 - keep the vendor SDK lazy.
 
         _ = payload
         serial = _serial_from_fingerprint(fingerprint)
@@ -165,7 +150,7 @@ def build_realsense_camera(camera: CatalogCamera[RealSenseCameraPayload]) -> Cam
     Returns:
         An unconnected Runtime camera for Studio to wrap in ``SharedCamera``.
     """
-    from ._camera import RealSenseCamera  # ruff: ignore[import-outside-top-level] - keep the capture backend lazy.
+    from ._camera import RealSenseCamera  # noqa: PLC0415 - keep the capture backend lazy.
 
     payload = camera.payload
     if not isinstance(payload, RealSenseCameraPayload):
@@ -189,6 +174,6 @@ _REALSENSE_DEFINITION = CameraCatalogDefinition(
 )
 
 
-def register_physicalai_studio_plugin(registry: _CameraCatalogRegistry) -> None:
+def register_physicalai_studio_plugin(registry: CameraCatalogRegistry) -> None:
     """Register the RealSense camera type with Physical AI Studio."""
     registry.register_camera(_REALSENSE_DEFINITION)
