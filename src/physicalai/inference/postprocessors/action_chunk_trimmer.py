@@ -45,6 +45,11 @@ class ActionChunkTrimmer(Postprocessor):
         """
         self._n_action_steps = n_action_steps
 
+    @property
+    def n_action_steps(self) -> int:
+        """Maximum number of action steps retained from each chunk."""
+        return self._n_action_steps
+
     @override
     def __call__(self, outputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         actions = outputs[ACTION]

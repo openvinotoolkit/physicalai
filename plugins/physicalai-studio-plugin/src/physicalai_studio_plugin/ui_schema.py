@@ -1,11 +1,13 @@
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Typed JSON Schema extensions understood by the Studio robot form."""
+"""Typed JSON Schema extensions understood by Studio catalog forms."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Required, TypedDict
+
+from ._ui_schema_validation import CameraUiSchemaValidator, RobotUiSchemaValidator
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -132,189 +134,119 @@ def robot_payload_ui(items: RobotPayloadUiOptions) -> ModelSchemaExtra:
     return {"x-physicalai-ui": items}
 
 
-def validate_robot_payload_ui(payload_model: type[BaseModel]) -> None:  # noqa: C901, PLR0915
+def validate_robot_payload_ui(payload_model: type[BaseModel]) -> None:
     """Validate Studio UI metadata emitted by a robot payload model."""
-    schema = payload_model.model_json_schema()
-    definitions = schema.get("$defs", {})
+    RobotUiSchemaValidator(payload_model).validate()
 
-    def error(path: str, message: str) -> None:
-        error_message = f"{payload_model.__name__} UI schema at {path}: {message}"
-        raise ValueError(error_message)
 
-    def resolve(field_schema: dict[str, Any]) -> dict[str, Any]:
-        reference = field_schema.get("$ref")
-        if not isinstance(reference, str) or not reference.startswith("#/$defs/"):
-            return field_schema
-        name = reference.removeprefix("#/$defs/")
-        resolved = definitions.get(name)
-        return resolved if isinstance(resolved, dict) else field_schema
+class CameraUiInfoItem(TypedDict, total=False):
+    """Read-only informational text shown in the Studio camera form."""
 
-    def is_object_field(field_schema: dict[str, Any]) -> bool:
-        resolved = resolve(field_schema)
-        if resolved.get("type") == "object":
-            return True
-        variants = resolved.get("anyOf")
-        if not isinstance(variants, list):
-            return False
-        return any(isinstance(variant, dict) and resolve(variant).get("type") == "object" for variant in variants)
+    kind: Required[Literal["info"]]
+    title: NotRequired[str]
+    text: Required[str]
+    variant: NotRequired[Literal["info", "warning"]]
 
-    def validate_info(info: object, path: str) -> None:
-        if not isinstance(info, dict):
-            error(path, "info must be an object")
-            return
 
-        description = info.get("description")
-        if not isinstance(description, str) or not description:
-            error(path, "info.description must be a non-empty string")
+class CameraUiContextualHelpInfo(TypedDict, total=False):
+    """Contextual help content rendered next to a camera field control."""
 
-        title = info.get("title")
-        if title is not None and not isinstance(title, str):
-            error(path, "info.title must be a string")
+    title: NotRequired[str]
+    description: Required[str]
+    link_url: NotRequired[str]
+    variant: NotRequired[Literal["info", "help"]]
 
-        link_url = info.get("link_url")
-        if link_url is not None and not isinstance(link_url, str):
-            error(path, "info.link_url must be a string")
 
-        variant = info.get("variant")
-        if variant is not None and variant not in {"info", "help"}:
-            error(path, "info.variant must be one of: info, help")
+class CameraFieldUiOptions(TypedDict, total=False):
+    """Per-field UI overrides understood by the Studio camera form."""
 
-    def validate_items(  # noqa: C901, PLR0912, PLR0915
-        items: list[object],
-        properties: dict[str, Any],
-        path: str,
-        owned_fields: set[str] | None = None,
-    ) -> None:
-        owned_fields = set() if owned_fields is None else owned_fields
-        for index, item in enumerate(items):
-            item_path = f"{path}[{index}]"
-            if not isinstance(item, dict):
-                error(item_path, "must be an object")
-                continue
-            kind = item.get("kind")
+    required: bool
+    advanced_configuration: bool
+    info: CameraUiContextualHelpInfo
 
-            if kind == "info":
-                if not isinstance(item.get("text"), str):
-                    error(item_path, "info items require a text string")
-                if "variant" in item and item["variant"] not in {"info", "warning"}:
-                    error(item_path, "info item variant must be 'info' or 'warning'")
-                continue
 
-            if kind == "section":
-                if not isinstance(item.get("id"), str):
-                    error(item_path, "section items require an id string")
-                section_items = item.get("items")
-                if not isinstance(section_items, list):
-                    error(item_path, "section items require a list of items")
-                    continue
-                validate_items(section_items, properties, f"{item_path}.items", owned_fields)
-                continue
+class CameraUiFieldItem(TypedDict):
+    """A standard camera payload field rendered in the form."""
 
-            if kind == "field":
-                name = item.get("name")
-                if not isinstance(name, str) or name not in properties:
-                    error(item_path, "field items must reference an existing payload field")
-                    continue
-                info = item.get("info")
-                if info is not None:
-                    validate_info(info, f"{item_path}.info")
-                if name in owned_fields:
-                    error(item_path, f"field '{name}' is owned more than once")
-                owned_fields.add(name)
-                continue
+    kind: Required[Literal["field"]]
+    name: Required[str]
+    info: NotRequired[CameraUiContextualHelpInfo]
+    fingerprint_key: NotRequired[str]
 
-            if kind == "connection":
-                bindings = item.get("bind")
-                if not isinstance(bindings, dict) or not isinstance(bindings.get("connection"), str):
-                    error(item_path, "connection items require bind.connection")
-                    continue
-                info = item.get("info")
-                if info is not None:
-                    validate_info(info, f"{item_path}.info")
-                for binding_name in ("connection", "serial_number"):
-                    field_name = bindings.get(binding_name)
-                    if field_name is None:
-                        continue
-                    if not isinstance(field_name, str) or field_name not in properties:
-                        error(item_path, f"bind.{binding_name} must reference an existing payload field")
-                    if resolve(properties[field_name]).get("type") != "string":
-                        error(item_path, f"bind.{binding_name} must reference a string payload field")
-                    if field_name in owned_fields:
-                        error(item_path, f"field '{field_name}' is owned more than once")
-                    owned_fields.add(field_name)
-                for option_name in ("device_discovery", "identify", "manual_entry", "required"):
-                    if option_name in item and not isinstance(item[option_name], bool):
-                        error(item_path, f"connection item {option_name} must be a boolean")
-                continue
 
-            if kind == "ip_address":
-                name = item.get("name")
-                if not isinstance(name, str) or name not in properties:
-                    error(item_path, "ip_address items must reference an existing payload field")
-                    continue
-                info = item.get("info")
-                if info is not None:
-                    validate_info(info, f"{item_path}.info")
-                if resolve(properties[name]).get("type") != "string":
-                    error(item_path, "ip_address items must reference a string payload field")
-                if name in owned_fields:
-                    error(item_path, f"field '{name}' is owned more than once")
-                owned_fields.add(name)
-                continue
+class CameraUiDeviceItem(TypedDict, total=False):
+    """A plugin-provided physical camera selector."""
 
-            if kind == "calibration":
-                name = item.get("name")
-                if not isinstance(name, str) or name not in properties:
-                    error(item_path, "calibration items must reference an existing payload field")
-                    continue
-                info = item.get("info")
-                if info is not None:
-                    validate_info(info, f"{item_path}.info")
-                if not is_object_field(properties[name]):
-                    error(item_path, "calibration items must reference an object payload field")
-                if name in owned_fields:
-                    error(item_path, f"field '{name}' is owned more than once")
-                owned_fields.add(name)
-                continue
+    kind: Required[Literal["camera_device"]]
+    label: NotRequired[str]
+    device_discovery: NotRequired[bool]
 
-            error(item_path, "has an unsupported or missing kind")
 
-    visited: set[int] = set()
+class CameraUiStreamProfileBinding(TypedDict):
+    """Payload fields populated by the stream-profile selector."""
 
-    def validate_model_schema(model_schema: object, path: str) -> None:  # noqa: PLR0912
-        if not isinstance(model_schema, dict) or id(model_schema) in visited:
-            return
-        visited.add(id(model_schema))
-        properties = model_schema.get("properties")
-        ui = model_schema.get("x-physicalai-ui")
-        if ui is not None:
-            if not isinstance(ui, list):
-                error(f"{path}.x-physicalai-ui", "must be a list of items")
-            else:
-                validate_items(ui, properties if isinstance(properties, dict) else {}, f"{path}.x-physicalai-ui")
-        if isinstance(properties, dict):  # noqa: PLR1702
-            for field_name, field_schema in properties.items():
-                if isinstance(field_schema, dict):
-                    field_ui = field_schema.get("x-physicalai-ui")
-                    if isinstance(field_ui, dict):
-                        field_info = field_ui.get("info")
-                        if field_info is not None:
-                            validate_info(field_info, f"{path}.properties.{field_name}.x-physicalai-ui.info")
-                resolved = resolve(field_schema) if isinstance(field_schema, dict) else field_schema
-                if isinstance(resolved, dict):
-                    field_ui = resolved.get("x-physicalai-ui")
-                    if field_ui is not None and not isinstance(field_ui, (dict, list)):
-                        error(f"{path}.properties.{field_name}.x-physicalai-ui", "must be an object or item list")
-                    if isinstance(field_ui, dict):
-                        for option_name in ("required", "advanced_configuration"):
-                            if option_name in field_ui and not isinstance(field_ui[option_name], bool):
-                                error(
-                                    f"{path}.properties.{field_name}.x-physicalai-ui",
-                                    f"{option_name} must be a boolean",
-                                )
-                if isinstance(resolved, dict) and isinstance(resolved.get("properties"), dict):
-                    validate_model_schema(resolved, f"{path}.properties.{field_name}")
+    width: Required[str]
+    height: Required[str]
+    fps: Required[str]
 
-    validate_model_schema(schema, "$")
-    for name, definition in definitions.items():
-        validate_model_schema(definition, f"$.$defs.{name}")
+
+class CameraUiStreamProfileItem(TypedDict, total=False):
+    """A plugin-provided width, height, and FPS selector."""
+
+    kind: Required[Literal["stream_profile"]]
+    label: NotRequired[str]
+    bind: Required[CameraUiStreamProfileBinding]
+    fps_fallback: NotRequired[Literal["first", "last"]]
+    resolution_optional: NotRequired[bool]
+
+
+class CameraUiSectionOptions(TypedDict, total=False):
+    """A recursively rendered section of camera form items."""
+
+    kind: Required[Literal["section"]]
+    id: Required[str]
+    title: NotRequired[str]
+    description: NotRequired[str]
+    items: Required[list[CameraUiItem]]
+
+
+CameraUiItem = (
+    CameraUiInfoItem | CameraUiFieldItem | CameraUiDeviceItem | CameraUiStreamProfileItem | CameraUiSectionOptions
+)
+CameraPayloadUiOptions = list[CameraUiItem]
+
+CameraFieldSchemaExtra = TypedDict("CameraFieldSchemaExtra", {"x-physicalai-ui": CameraFieldUiOptions})
+CameraModelSchemaExtra = TypedDict(
+    "CameraModelSchemaExtra",
+    {"x-physicalai-ui": CameraPayloadUiOptions, "x-physicalai-form-defaults": NotRequired[dict[str, Any]]},
+)
+
+
+def camera_field_ui(options: CameraFieldUiOptions) -> CameraFieldSchemaExtra:
+    """Create typed ``Field(json_schema_extra=...)`` camera metadata.
+
+    Returns:
+        JSON Schema metadata for a camera payload field.
+    """
+    return {"x-physicalai-ui": options}
+
+
+def camera_payload_ui(
+    items: CameraPayloadUiOptions, *, form_defaults: dict[str, Any] | None = None
+) -> CameraModelSchemaExtra:
+    """Create typed ``ConfigDict(json_schema_extra=...)`` camera metadata.
+
+    ``form_defaults`` seeds new form values without changing driver defaults.
+
+    Returns:
+        JSON Schema metadata for a camera payload model.
+    """
+    metadata: CameraModelSchemaExtra = {"x-physicalai-ui": items}
+    if form_defaults is not None:
+        metadata["x-physicalai-form-defaults"] = form_defaults
+    return metadata
+
+
+def validate_camera_payload_ui(payload_model: type[BaseModel]) -> None:
+    """Validate Studio UI metadata emitted by a camera payload model."""
+    CameraUiSchemaValidator(payload_model).validate()

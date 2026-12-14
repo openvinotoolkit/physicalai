@@ -452,7 +452,7 @@ def test_sync_and_async_run_a_plain_export_without_a_warning(
         execution.start(model, queue)
     try:
         execution.warmup(_state(0.5))
-        _refill(execution, queue, CHUNK // 2)
+        _refill(execution, queue, threshold=1)
     finally:
         execution.stop()
 
