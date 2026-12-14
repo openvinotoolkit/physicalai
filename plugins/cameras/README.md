@@ -20,20 +20,17 @@ unchanged.
 
 ## Packages in This Directory
 
-| Package | Integration | Studio catalog type |
-| --- | --- | --- |
-| [physicalai-uvc-plugin](physicalai-uvc-plugin/README.md) | USB cameras through OmniCamera or Linux V4L2 | `usb_camera` |
-| [physicalai-ip-camera-plugin](physicalai-ip-camera-plugin/README.md) | RTSP and HTTP network streams | `ipcam` |
-| [physicalai-realsense-plugin](physicalai-realsense-plugin/README.md) | Intel RealSense RGB-D cameras | `realsense` |
-| [physicalai-orbbec-plugin](physicalai-orbbec-plugin/README.md) | Orbbec RGB-D cameras | `orbbec` |
-| [physicalai-basler-plugin](physicalai-basler-plugin/README.md) | Basler industrial cameras through pypylon | `basler` |
-| [physicalai-zed-plugin](physicalai-zed-plugin/README.md) | Stereolabs ZED cameras through the ZED SDK | `zed` |
-| [physicalai-zed-uvc-plugin](physicalai-zed-uvc-plugin/README.md) | One eye of a packed ZED UVC stereo stream, without the ZED SDK | `zed_uvc` |
+| Package                                                              | Integration                                  | Studio catalog type |
+| -------------------------------------------------------------------- | -------------------------------------------- | ------------------- |
+| [physicalai-uvc-plugin](physicalai-uvc-plugin/README.md)             | USB cameras through OmniCamera or Linux V4L2 | `usb_camera`        |
+| [physicalai-ip-camera-plugin](physicalai-ip-camera-plugin/README.md) | RTSP and HTTP network streams                | `ipcam`             |
+| [physicalai-realsense-plugin](physicalai-realsense-plugin/README.md) | Intel RealSense RGB-D cameras                | `realsense`         |
+| [physicalai-basler-plugin](physicalai-basler-plugin/README.md)       | Basler industrial cameras through pypylon    | `basler`            |
 
 Each package has its own `pyproject.toml`, `src/`, and `tests/`. Camera plugins require
-Python 3.12+. See each package's README for installation and device requirements.
-The ZED SDK backend also needs the system-installed ZED SDK and matching native
-libraries; ZED UVC instead depends on the UVC plugin.
+Python 3.12+, like the Studio plugin SDK. Runtime itself still supports Python
+3.11, but its camera extras do not install these packages on 3.11. See each
+package's README for installation and device requirements.
 
 Studio catalog types are persisted identifiers, not necessarily Runtime factory
 tokens. For example, Studio uses `usb_camera` and `ipcam`, while
@@ -52,7 +49,7 @@ Start with these references rather than copying Studio internals:
 - [Studio camera catalog SDK](../physicalai-studio-plugin/README.md#camera-catalog):
   catalog definitions, builders, and payload UI helpers.
 - [Studio catalog contracts](../physicalai-studio-plugin/src/physicalai_studio_plugin/catalog.py):
-  `CatalogCamera`, `CameraProbe`, device fingerprints, stream formats, and claim policies.
+  `CatalogCamera`, `CameraProbe`, device fingerprints, and stream formats.
 - [Studio camera catalog API](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/backend/src/api/camera_catalog.py):
   live catalog, schema, discovery, and format endpoints.
 
@@ -71,13 +68,12 @@ The main implementation steps are:
 4. Define a Pydantic configuration payload and a `CameraCatalogDefinition` with a
    globally unique, stable `type`. Use `camera_payload_ui(...)` and
    `camera_field_ui(...)` for configuration fields, device selection, and stream profiles.
-5. Return a plain, unconnected camera from the async builder, not a `SharedCamera`.
+5. Return a plain, unconnected camera from the synchronous builder, not a `SharedCamera`.
    Read the validated `CatalogCamera.payload` and selected device `fingerprint`;
    Studio owns the shared wrapper, publisher, and connection lifetime.
 6. Add a `CameraProbe` when the backend supports discovery, format queries, and
-   online checks. Keep blocking SDK calls off Studio's event loop. Choose a claim
-   policy that reflects physical-source ownership; selecting a different stereo eye
-   does not automatically make the same device independently shareable.
+   online checks. Keep blocking SDK calls off Studio's event loop. Studio manages
+   matching-settings claims; the SDK does not expose a per-plugin claim policy.
 7. Test the driver with fake devices or mocked SDKs. Test catalog registration,
    payload validation, builders, discovery, formats, and configuration round-trips
    without requiring physical cameras.
@@ -120,8 +116,10 @@ uv sync
 
 Restart the backend after installation or changes to entry points, catalog definitions,
 or payload schemas. Installing into another Python environment does not make a plugin
-available to Studio. After restarting, select the plugin's camera type in Studio's
-camera setup and configure its device and stream profile.
+available to Studio. After restarting, Studio shows a discoverable camera type in
+the new-camera form only when it detects a usable device of that type. A manual
+camera type needs no detected device. For example, an installed IP Camera plugin
+appears when the Studio IP camera feature flag is enabled and prompts for a stream URL.
 
 Check `/api/cameras/catalog` and `/api/cameras/catalog/{camera_type}/schema` if a type
 is missing or its form is incorrect. For discoverable types, use

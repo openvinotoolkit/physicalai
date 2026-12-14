@@ -7,12 +7,12 @@ Camera implementations are expected to inherit from `Camera`.
 Camera drivers and their SDK dependencies live in optional camera plugins under
 `plugins/cameras/`. Install the backend you need (camera plugins require Python 3.12+):
 
-| Backend | Runtime extra | Plugin package |
-| --- | --- | --- |
-| UVC | `physicalai[uvc]` | `physicalai-uvc-plugin` |
-| IP | `physicalai[ip]` | `physicalai-ip-camera-plugin` |
+| Backend   | Runtime extra           | Plugin package                |
+| --------- | ----------------------- | ----------------------------- |
+| UVC       | `physicalai[uvc]`       | `physicalai-uvc-plugin`       |
+| IP        | `physicalai[ip]`        | `physicalai-ip-camera-plugin` |
 | RealSense | `physicalai[realsense]` | `physicalai-realsense-plugin` |
-| Basler | `physicalai[basler]` | `physicalai-basler-plugin` |
+| Basler    | `physicalai[basler]`    | `physicalai-basler-plugin`    |
 
 `physicalai[capture]` installs UVC, IP,
 RealSense, Basler, and shared-memory transport, as a convenience bundle.

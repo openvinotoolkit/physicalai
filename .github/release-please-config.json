@@ -37,6 +37,26 @@
       "package-name": "physicalai-studio-plugin",
       "changelog-path": "CHANGELOG.md"
     },
+    "plugins/cameras/physicalai-basler-plugin": {
+      "release-type": "python",
+      "package-name": "physicalai-basler-plugin",
+      "changelog-path": "CHANGELOG.md"
+    },
+    "plugins/cameras/physicalai-ip-camera-plugin": {
+      "release-type": "python",
+      "package-name": "physicalai-ip-camera-plugin",
+      "changelog-path": "CHANGELOG.md"
+    },
+    "plugins/cameras/physicalai-realsense-plugin": {
+      "release-type": "python",
+      "package-name": "physicalai-realsense-plugin",
+      "changelog-path": "CHANGELOG.md"
+    },
+    "plugins/cameras/physicalai-uvc-plugin": {
+      "release-type": "python",
+      "package-name": "physicalai-uvc-plugin",
+      "changelog-path": "CHANGELOG.md"
+    },
     "plugins/robots/physicalai-rebot-b601-plugin": {
       "release-type": "python",
       "package-name": "physicalai-rebot-b601-plugin",
