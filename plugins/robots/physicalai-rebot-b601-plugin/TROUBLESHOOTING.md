@@ -53,28 +53,15 @@ The SocketCAN interface has not been brought up.
 sudo ip link set can0 up type can bitrate 1000000
 ```
 
-To keep its name and bring it up by itself, see the next section.
+To keep its name and bring it up after a replug, see the next section.
 
 ---
 
 ### Keep the CAN name and bring it up after a replug
 
-When the USB-CAN adapter is unplugged, or drops off the USB bus when its cable
-is pulled, the kernel removes its interface. The driver then fails with
-`socketcan write failed: No such device or address`. When the adapter comes
-back, it gets the next free name (`can0`, `can1`, ...) and stays down
-(`STOPPED`). Name it by its USB serial, and have udev bring it up whenever it
-appears.
-
-Find the adapter's serial (here a candleLight on `can0`):
-
-```bash
-udevadm info /sys/class/net/can0 | grep ID_SERIAL=
-# E: ID_SERIAL=bytewerk_candleLight_USB_to_CAN_adapter_001900354B46570220393239
-```
-
-Create `/etc/systemd/network/70-rebot-can.link` with your serial, and use
-`canrebot` as the robot's `port`:
+Find the adapter's serial (`udevadm info /sys/class/net/can0 | grep ID_SERIAL=`),
+use `canrebot` as the robot's `port`, and create
+`/etc/systemd/network/70-rebot-can.link`:
 
 ```ini
 [Match]
@@ -84,37 +71,24 @@ Property=ID_SERIAL=bytewerk_candleLight_USB_to_CAN_adapter_001900354B46570220393
 Name=canrebot
 ```
 
-Create `/etc/udev/rules.d/90-rebot-can.rules` (one line, same serial; numbered
-after `75-net-description.rules`, which imports `ID_SERIAL`):
+Create `/etc/udev/rules.d/90-rebot-can.rules` (one line, after
+`75-net-description.rules` which imports `ID_SERIAL`):
 
 ```text
 ACTION=="add", SUBSYSTEM=="net", ENV{ID_SERIAL}=="bytewerk_candleLight_USB_to_CAN_adapter_001900354B46570220393239", RUN+="/bin/sh -c '/sbin/ip link set canrebot type can bitrate 1000000 restart-ms 0 && /sbin/ip link set canrebot up'"
 ```
 
-Load both once, then unplug and replug the adapter:
+Reload udev, replug the adapter, and check for the `UP` flag (operational
+`state` may read `UNKNOWN`), `can state ERROR-ACTIVE` (arm powered),
+`bitrate 1000000`, and `restart-ms 0`:
 
 ```bash
 sudo udevadm control --reload
 ip -details link show canrebot
 ```
 
-Check three things in its output: the `UP` flag in `<NOARP,UP,LOWER_UP,ECHO>`
-(the operational `state` may read `UNKNOWN` on a working link), the controller's
-`can state` (`ERROR-ACTIVE` with the arm powered; `STOPPED` means the
-interface is down), and `restart-ms 0` with `bitrate 1000000`.
-
-No network manager is involved. If NetworkManager or `systemd-networkd`
-already configures this CAN interface on your host, remove that configuration
-so that only the udev rule sets it up.
-
-`restart-ms 0` keeps the kernel's automatic restart after bus-off off. A real
-fault (a loose cable, missing termination, a wrong bit rate) would otherwise
-restart in a loop and hide it, and frames queued before the error could go out
-late. The driver reports the error instead.
-
-Bringing the interface up does not move the arm: the application has to
-connect to the robot again (in Studio: reload the environment), and then holds
-the pose it measures. Check the arm before you reconnect.
+`restart-ms 0` keeps automatic bus-off restart off so wiring or bit-rate faults
+surface in the driver instead of looping and sending stale queued frames.
 
 ---
 
