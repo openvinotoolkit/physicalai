@@ -32,10 +32,10 @@ SO-101 robot catalog definitions, hardware drivers, and URDF assets for single-a
 
 ## Supported Hardware
 
-| Driver class | Role / Hardware | Studio catalog type | Interface |
-| --- | --- | --- | --- |
-| `SO101` | Single-arm SO-101 follower or leader | `SO101_Follower`, `SO101_Leader` | USB serial (Feetech servo bus) |
-| `BimanualSO101` | Left and right SO-101 arm pair (follower or leader) | `BimanualSO101_Follower`, `BimanualSO101_Leader` | USB serial (two ports) |
+| Driver class    | Role / Hardware                                     | Studio catalog type                              | Interface                      |
+| --------------- | --------------------------------------------------- | ------------------------------------------------ | ------------------------------ |
+| `SO101`         | Single-arm SO-101 follower or leader                | `SO101_Follower`, `SO101_Leader`                 | USB serial (Feetech servo bus) |
+| `BimanualSO101` | Left and right SO-101 arm pair (follower or leader) | `BimanualSO101_Follower`, `BimanualSO101_Leader` | USB serial (two ports)         |
 
 ### Features
 

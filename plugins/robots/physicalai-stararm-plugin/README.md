@@ -26,11 +26,11 @@ Fashion Star Arm 102 plugin for [PhysicalAI](https://github.com/openvinotoolkit/
 
 ## Supported Hardware
 
-| Driver class | Role / Hardware | Studio catalog type | Interface |
-| --- | --- | --- | --- |
-| `StarArm102LDLeader` | Star Arm 102-LD leader for read-only teleoperation input | `StarArm_102_LD_Leader` | USB serial (`/dev/ttyUSB*`) |
-| `StarArm102HDLeader` | Star Arm 102-HD leader with passive mode (default) and optional assist mode | `StarArm_102_HD_Leader` | USB serial (`/dev/ttyUSB*`) |
-| `StarArm102FLFollower` | Star Arm 102-FL follower for position control | `StarArm_102_FL_Follower` | USB serial (`/dev/ttyUSB*`) |
+| Driver class           | Role / Hardware                                                             | Studio catalog type       | Interface                   |
+| ---------------------- | --------------------------------------------------------------------------- | ------------------------- | --------------------------- |
+| `StarArm102LDLeader`   | Star Arm 102-LD leader for read-only teleoperation input                    | `StarArm_102_LD_Leader`   | USB serial (`/dev/ttyUSB*`) |
+| `StarArm102HDLeader`   | Star Arm 102-HD leader with passive mode (default) and optional assist mode | `StarArm_102_HD_Leader`   | USB serial (`/dev/ttyUSB*`) |
+| `StarArm102FLFollower` | Star Arm 102-FL follower for position control                               | `StarArm_102_FL_Follower` | USB serial (`/dev/ttyUSB*`) |
 
 ### Features
 

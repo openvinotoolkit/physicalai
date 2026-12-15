@@ -26,10 +26,10 @@ Seeed reBot B601 robot arm plugin for [PhysicalAI](https://github.com/openvinoto
 
 ## Supported Hardware
 
-| Driver class | Role / Hardware | Studio catalog type | Interface |
-| --- | --- | --- | --- |
+| Driver class  | Role / Hardware                                                                           | Studio catalog type      | Interface                                               |
+| ------------- | ----------------------------------------------------------------------------------------- | ------------------------ | ------------------------------------------------------- |
 | `ReBotB601DM` | B601-DM follower, Damiao motors (via `motorbridge`), POS_VEL / FORCE_POS (default) or MIT | `ReBot_B601_DM_Follower` | Damiao USB serial (`can_adapter="damiao"`) or SocketCAN |
-| `ReBotB601RS` | B601-RS follower, RobStride motors (via `motorbridge`), MIT mode + force-limited gripper | `ReBot_B601_RS_Follower` | SocketCAN (`can_adapter="socketcan"`) |
+| `ReBotB601RS` | B601-RS follower, RobStride motors (via `motorbridge`), MIT mode + force-limited gripper  | `ReBot_B601_RS_Follower` | SocketCAN (`can_adapter="socketcan"`)                   |
 
 ### Features
 
@@ -109,9 +109,9 @@ uv run physicalai run --config plugins/robots/physicalai-rebot-b601-plugin/examp
 
 Installing the plugin next to Studio's backend registers two follower robot types:
 
-| Studio catalog type | Driver class | Settings |
-| --- | --- | --- |
-| `ReBot_B601_DM_Follower` | `ReBotB601DM` | `connection_string` / `serial_number`, `can_adapter`, `dm_serial_baud`, `control_mode`, `gripper_control_mode`, `max_relative_target`, `disable_torque_on_disconnect`, `force_pos_torque_ratio`, `gravity_compensation`, `velocity_feedforward`, `approach_speed`, `park_on_disconnect` |
+| Studio catalog type      | Driver class  | Settings                                                                                                                                                                                                                                                                                     |
+| ------------------------ | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ReBot_B601_DM_Follower` | `ReBotB601DM` | `connection_string` / `serial_number`, `can_adapter`, `dm_serial_baud`, `control_mode`, `gripper_control_mode`, `max_relative_target`, `disable_torque_on_disconnect`, `force_pos_torque_ratio`, `gravity_compensation`, `velocity_feedforward`, `approach_speed`, `park_on_disconnect`      |
 | `ReBot_B601_RS_Follower` | `ReBotB601RS` | `connection_string` (CAN interface), `max_relative_target`, `mit_kp`, `mit_kd`, `gripper_mit_kp`, `gripper_mit_kd`, `gripper_mit_torque_limit`, `gripper_mit_hold_torque_limit`, `gripper_max_speed`, `gravity_compensation`, `velocity_feedforward`, `approach_speed`, `park_on_disconnect` |
 
 Both types support the Studio zero-pose calibration step (`set_zero_position()`), which disables

@@ -32,9 +32,9 @@ Trossen WidowX AI robot drivers and Physical AI Studio catalog definitions for [
 
 ## Supported Hardware
 
-| Driver class | Role / Hardware | Studio catalog type | Interface |
-| --- | --- | --- | --- |
-| `WidowXAI` | Single-arm WidowX AI follower or leader | `Trossen_WidowXAI_Follower`, `Trossen_WidowXAI_Leader` | Ethernet (robot IP address) |
+| Driver class       | Role / Hardware                                        | Studio catalog type                                                      | Interface                         |
+| ------------------ | ------------------------------------------------------ | ------------------------------------------------------------------------ | --------------------------------- |
+| `WidowXAI`         | Single-arm WidowX AI follower or leader                | `Trossen_WidowXAI_Follower`, `Trossen_WidowXAI_Leader`                   | Ethernet (robot IP address)       |
 | `BimanualWidowXAI` | Left and right WidowX AI arm pair (follower or leader) | `Trossen_Bimanual_WidowXAI_Follower`, `Trossen_Bimanual_WidowXAI_Leader` | Ethernet (two robot IP addresses) |
 
 ### Features

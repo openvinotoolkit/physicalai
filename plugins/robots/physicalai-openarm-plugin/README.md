@@ -29,12 +29,12 @@ CAN, with single-arm and bimanual followers and leaders registered in
 
 ## Supported Hardware
 
-| Driver class | Role / Hardware | Studio catalog type | Interface |
-| --- | --- | --- | --- |
-| `OpenArmFollower` | One follower arm, position-controlled with safety limits | `OpenArm_Follower` | SocketCAN (`can0`, …); experimental Damiao USB-CAN serial |
-| `OpenArmLeader` | One hand-guided leader arm, read-only | `OpenArm_Leader` | SocketCAN (`can0`, …); experimental Damiao USB-CAN serial |
-| `BimanualOpenArmFollower` | Left and right `OpenArmFollower` as one 16-joint robot | `BimanualOpenArm_Follower` | Two SocketCAN interfaces (`left_port`, `right_port`) |
-| `BimanualOpenArmLeader` | KER exoskeleton leader, retargeted to the bimanual follower | `BimanualOpenArm_Leader` | KER USB (default) or serial |
+| Driver class              | Role / Hardware                                             | Studio catalog type        | Interface                                                 |
+| ------------------------- | ----------------------------------------------------------- | -------------------------- | --------------------------------------------------------- |
+| `OpenArmFollower`         | One follower arm, position-controlled with safety limits    | `OpenArm_Follower`         | SocketCAN (`can0`, …); experimental Damiao USB-CAN serial |
+| `OpenArmLeader`           | One hand-guided leader arm, read-only                       | `OpenArm_Leader`           | SocketCAN (`can0`, …); experimental Damiao USB-CAN serial |
+| `BimanualOpenArmFollower` | Left and right `OpenArmFollower` as one 16-joint robot      | `BimanualOpenArm_Follower` | Two SocketCAN interfaces (`left_port`, `right_port`)      |
+| `BimanualOpenArmLeader`   | KER exoskeleton leader, retargeted to the bimanual follower | `BimanualOpenArm_Leader`   | KER USB (default) or serial                               |
 
 ### Features
 
