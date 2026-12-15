@@ -344,7 +344,7 @@ Look for increasing `bus-error` counters. Common fixes:
 
 If the above does not resolve your issue:
 
-- Open a [GitHub issue](https://github.com/MarkRedeman/physicalai-plugins/issues).
+- Open a [GitHub issue](https://github.com/openvinotoolkit/physicalai/issues).
 - Include the full error traceback, your command line, and the output of:
 
   ```bash

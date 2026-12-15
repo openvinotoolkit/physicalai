@@ -1,17 +1,48 @@
+---
+sidebar_position: 5
+sidebar_label: OpenArm
+---
+
 # PhysicalAI OpenArm Plugin
+
+[![GitHub](https://img.shields.io/badge/GitHub-Source-181717?logo=github)](https://github.com/openvinotoolkit/physicalai/tree/main/plugins/robots/physicalai-openarm-plugin)
+[![PyPI version](https://img.shields.io/pypi/v/physicalai-openarm-plugin.svg)](https://pypi.org/project/physicalai-openarm-plugin/)
+[![Python versions](https://img.shields.io/pypi/pyversions/physicalai-openarm-plugin.svg)](https://pypi.org/project/physicalai-openarm-plugin/)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/openvinotoolkit/physicalai/blob/main/LICENSE)
+
+```bash
+uv add physicalai-openarm-plugin
+```
 
 Direct control of [OpenArm](https://github.com/enactic/openarm) arms in
 [PhysicalAI](https://github.com/openvinotoolkit/physicalai) over Damiao motors on
-CAN. It provides:
+CAN, with single-arm and bimanual followers and leaders registered in
+[Physical AI Studio](https://github.com/open-edge-platform/physical-ai-studio).
 
-| Class                     | Role                                                        |
-| ------------------------- | ----------------------------------------------------------- |
-| `OpenArmFollower`         | One follower arm, position-controlled with safety limits    |
-| `OpenArmLeader`           | One hand-guided leader arm, read-only                       |
-| `BimanualOpenArmFollower` | Left and right `OpenArmFollower` as one 16-joint robot      |
-| `BimanualOpenArmLeader`   | KER exoskeleton leader, retargeted to the bimanual follower |
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/openarm-hardware.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/openarm-hardware-light.png" />
+    <img alt="OpenArm bimanual robot hardware" src="docs/openarm-hardware.png" width="640" />
+  </picture>
+</div>
 
-It also registers single-arm and bimanual OpenArm entries in PhysicalAI Studio.
+## Supported Hardware
+
+| Driver class | Role / Hardware | Studio catalog type | Interface |
+| --- | --- | --- | --- |
+| `OpenArmFollower` | One follower arm, position-controlled with safety limits | `OpenArm_Follower` | SocketCAN (`can0`, …); experimental Damiao USB-CAN serial |
+| `OpenArmLeader` | One hand-guided leader arm, read-only | `OpenArm_Leader` | SocketCAN (`can0`, …); experimental Damiao USB-CAN serial |
+| `BimanualOpenArmFollower` | Left and right `OpenArmFollower` as one 16-joint robot | `BimanualOpenArm_Follower` | Two SocketCAN interfaces (`left_port`, `right_port`) |
+| `BimanualOpenArmLeader` | KER exoskeleton leader, retargeted to the bimanual follower | `BimanualOpenArm_Leader` | KER USB (default) or serial |
+
+### Features
+
+- Single-arm `OpenArmFollower` and read-only `OpenArmLeader` drivers over SocketCAN
+- Bimanual `BimanualOpenArmFollower` and `BimanualOpenArmLeader` for 16-joint control and KER teleoperation
+- Side-specific joint limits, `max_relative_target` caps, and manual release for posing by hand
+- Bundled OpenArm v2 URDFs and COLLADA meshes, plus RealSense D405 wrist-camera variants
+- Studio catalog entries for single-arm and bimanual OpenArm types
 
 ## Safety
 
@@ -32,15 +63,61 @@ emergency stop within reach, and follow OpenArm's official safety guide.
 ## Installation
 
 ```bash
-pip install "physicalai[plugin-openarm]"
+uv add physicalai-openarm-plugin
 ```
 
-or `pip install physicalai-openarm-plugin`. Python 3.12 or newer. The CAN
+Alternatively, `pip install "physicalai[plugin-openarm]"` or
+`pip install physicalai-openarm-plugin`. Python 3.12 or newer. The CAN
 drivers need Linux SocketCAN; the package installs anywhere, so Studio can show
 the robot types and their 3D model on any machine. The plugin defaults to
 OpenArm's CAN-FD configuration: 1 Mbps arbitration and 5 Mbps data rate.
 
-## CAN setup
+## Quick Start
+
+```python
+from physicalai.robot import connect
+from physicalai_openarm_plugin import OpenArmFollower
+
+robot = OpenArmFollower(port="can0", side="right", max_relative_target=5.0)
+
+with connect(robot) as arm:
+    obs = arm.get_observation()
+    arm.send_action(obs.joint_positions)
+```
+
+### Run with the PhysicalAI CLI
+
+The example configs in `examples/runtime/` use `CHANGE_ME` placeholders for
+ports. Edit them, then run from the repo root:
+
+```bash
+# One leader arm driving one follower arm
+uv run physicalai run --config plugins/robots/physicalai-openarm-plugin/examples/runtime/teleop.yaml
+
+# Two follower arms driven by a KER exoskeleton
+uv run physicalai run --config plugins/robots/physicalai-openarm-plugin/examples/runtime/bimanual-teleop.yaml
+```
+
+Add `--print_config` to check a config without hardware.
+
+## Physical AI Studio
+
+Installing the plugin next to Studio's backend registers four robot types:
+
+| Type                       | Settings                                        |
+| -------------------------- | ----------------------------------------------- |
+| `OpenArm_Follower`         | `port` (e.g. `can0`), `side` (`left`/`right`)   |
+| `OpenArm_Leader`           | `port`                                          |
+| `BimanualOpenArm_Follower` | `left_port`, `right_port`                       |
+| `BimanualOpenArm_Leader`   | KER: `transport`, `port` (serial), `use_hampel` |
+
+The CAN settings (`can_adapter`, bitrates, `max_relative_target`,
+`disable_torque_on_disconnect`) and `gripper_position_kp` have defaults and are
+under the advanced settings. Studio cannot discover CAN interfaces, so enter
+the interface names yourself. The plugin never probes the motors to report a
+robot online: it validates all eight motors when Studio connects.
+
+## CAN Setup
 
 Bring up the interfaces (`can0` to `can3`) in CAN-FD mode with OpenArm's script:
 
@@ -81,7 +158,7 @@ CAN-FD timing, and it checks no replies to position commands, so it cannot
 confirm a release for posing by hand (`set_released` raises "release
 unconfirmed"). Keep to SocketCAN for real work.
 
-## KER leader
+## KER Leader
 
 `BimanualOpenArmLeader` reads Enactic's KER exoskeleton through `openarm-ker`
 and retargets its 16 encoder angles onto the bimanual follower's joints, in
@@ -131,39 +208,7 @@ damped, unless you hold it. `send_action` raises while an arm is released.
 joint still moves faster than 15 deg/s, then brings the stiffness back over
 0.5 s.
 
-## Run
-
-The example configs in `examples/runtime/` use `CHANGE_ME` placeholders for
-ports. Edit them, then run from the repo root:
-
-```bash
-# One leader arm driving one follower arm
-uv run physicalai run --config plugins/robots/physicalai-openarm-plugin/examples/runtime/teleop.yaml
-
-# Two follower arms driven by a KER exoskeleton
-uv run physicalai run --config plugins/robots/physicalai-openarm-plugin/examples/runtime/bimanual-teleop.yaml
-```
-
-Add `--print_config` to check a config without hardware.
-
-## Physical AI Studio
-
-Installing the plugin next to Studio's backend registers four robot types:
-
-| Type                       | Settings                                        |
-| -------------------------- | ----------------------------------------------- |
-| `OpenArm_Follower`         | `port` (e.g. `can0`), `side` (`left`/`right`)   |
-| `OpenArm_Leader`           | `port`                                          |
-| `BimanualOpenArm_Follower` | `left_port`, `right_port`                       |
-| `BimanualOpenArm_Leader`   | KER: `transport`, `port` (serial), `use_hampel` |
-
-The CAN settings (`can_adapter`, bitrates, `max_relative_target`,
-`disable_torque_on_disconnect`) and `gripper_position_kp` have defaults and are
-under the advanced settings. Studio cannot discover CAN interfaces, so enter
-the interface names yourself. The plugin never probes the motors to report a
-robot online: it validates all eight motors when Studio connects.
-
-### 3D model
+## URDF Assets
 
 Studio draws OpenArm v2 from the bundled URDFs in `urdf/openarm/`:
 `openarm_bimanual.urdf` for the bimanual types, and `openarm_right.urdf`
@@ -201,6 +246,17 @@ publishes that model and its meshes under Apache-2.0; `NOTICE` lists the
 source and what was changed (converted to URDF and COLLADA, decimated, the left
 arm's meshes mirrored). OpenArm's CAD in `openarm_hardware` is under
 CERN-OHL-S-2.0 and is not used here.
+
+## Troubleshooting
+
+- If the motors appear dead, check that the CAN interfaces were brought up in
+  CAN-FD mode with `openarm-can-configure-socketcan-4-arms -fd` and that the
+  setting is still active after reboot or adapter reconnection (see [CAN Setup](#can-setup)).
+- If disconnects keep triggering, the bus keeps going bus-off; check
+  `ip -details -statistics link show can0` for a loose cable or missing
+  termination.
+- With the experimental Damiao USB-CAN serial adapter, `set_released` raises
+  "release unconfirmed"; keep to SocketCAN for real work.
 
 ## Development
 
