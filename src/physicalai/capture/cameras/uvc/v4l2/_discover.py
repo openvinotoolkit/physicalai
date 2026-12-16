@@ -151,7 +151,9 @@ def discover_v4l2() -> list[DeviceInfo]:
                     name=card_name,
                     driver="v4l2",
                     hardware_payload={
-                        k: v for k, v in {"serial": serial, "bus": bus_info, "index": video_index}.items() if v
+                        k: v
+                        for k, v in {"serial": serial, "bus": bus_info, "index": video_index}.items()
+                        if v not in {None, ""}
                     }
                     or None,
                     manufacturer=manufacturer,
@@ -212,6 +214,8 @@ def find_v4l2_device(identity: str | dict[str, str | int]) -> str:
     bus, by-id or by-path link, name, ...), like the OmniCamera backend does.
     A dict matches a camera that reports every given key with that value,
     for example the ``hardware_payload`` returned by :func:`discover_v4l2`.
+    A dict's ``index`` only counts when it is the only key, because it changes
+    when the camera is replugged while ``serial`` and ``bus`` do not.
     By-id and by-path links match by name or by their full ``/dev/v4l/...`` path.
 
     Returns:
@@ -224,7 +228,8 @@ def find_v4l2_device(identity: str | dict[str, str | int]) -> str:
     for device in discover_v4l2():
         fields = _identity_fields(device)
         if isinstance(identity, dict):
-            found = bool(identity) and all(fields.get(key) == _link_name(str(value)) for key, value in identity.items())
+            durable = {key: value for key, value in identity.items() if key != "index"} or identity
+            found = bool(durable) and all(fields.get(key) == _link_name(str(value)) for key, value in durable.items())
         else:
             found = _link_name(identity) in fields.values()
         if found:

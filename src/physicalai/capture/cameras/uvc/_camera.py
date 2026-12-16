@@ -32,15 +32,18 @@ def _static_v4l2_path(device: int | str | dict[str, str | int]) -> str | None:
     """Return the device path a selector names without looking cameras up.
 
     Returns:
-        ``/dev/videoN`` for a video index (``2``, ``"2"``, ``"index:2"`` or an
-        identity dict with an ``index``), the string itself for a path, or
+        ``/dev/videoN`` for a video index (``2``, ``"2"``, ``"index:2"`` or a
+        dict whose only key is ``index``), the string itself for a path, or
         ``None`` when only discovery can tell which device the selector means.
+        A dict with other identity keys such as a discovered
+        ``hardware_payload`` is looked up, since its ``index`` goes stale
+        when the camera is replugged.
     """
     if isinstance(device, int):
         return f"/dev/video{device}"
     if isinstance(device, dict):
         index = device.get("index")
-        return None if index is None else f"/dev/video{index}"
+        return f"/dev/video{index}" if index is not None and set(device) == {"index"} else None
     index_str = device.removeprefix("index:")
     if index_str.isdecimal():
         return f"/dev/video{index_str}"
@@ -108,7 +111,9 @@ class UVCCamera(Camera):
                 if device_path is None and not isinstance(device, int):
                     # Looked up on connect, so it follows the camera across replugs.
                     self._v4l2_identity = device
-                    device_path = str(device)
+                    # Until then show the last known node when the identity carries one.
+                    index = device.get("index") if isinstance(device, dict) else None
+                    device_path = str(device) if index is None else f"/dev/video{index}"
                 opts["device_path"] = device_path
             self._inner = V4L2Camera(
                 width=width,
@@ -215,12 +220,7 @@ class UVCCamera(Camera):
 
             return find_v4l2_device(self._v4l2_identity)
 
-        inner_omni = cast("OmniCamera", self._inner)
-        # OmniCamera opens a video index verbatim, so no lookup is needed for one.
-        index_path = _static_v4l2_path(inner_omni.device_id)
-        if index_path is not None and index_path.removeprefix("/dev/video").isdecimal():
-            return index_path
-        return f"/dev/video{inner_omni.video_index()}"
+        return f"/dev/video{cast('OmniCamera', self._inner).video_index()}"
 
     def _get_v4l2_controls(self) -> V4L2CameraControls | None:
         """Return standalone V4L2 controls for the capture device on Linux, None otherwise.

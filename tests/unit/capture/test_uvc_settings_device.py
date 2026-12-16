@@ -162,6 +162,20 @@ def test_unknown_identity_raises_instead_of_using_video0(
     assert touched == []
 
 
+@pytest.mark.parametrize("device", [7, "index:7", "/dev/video7"], ids=["index", "synthetic-index", "device-path"])
+def test_index_the_backend_cannot_see_raises_like_connect(
+    omni: mock.MagicMock, touched: list[str], device: Selector
+) -> None:
+    camera = UVCCamera(device=device)
+
+    with pytest.raises(CaptureError, match="No camera found at index 7"):
+        camera.apply_settings(EXPOSURE)
+    with pytest.raises(CaptureError, match="No camera found at index 7"):
+        camera.connect()
+
+    assert touched == []
+
+
 @pytest.mark.parametrize("device", [SERIAL_B, {"serial": SERIAL_B}], ids=["string", "dict"])
 def test_identity_shared_by_two_cameras_raises(omni: mock.MagicMock, touched: list[str], device: Selector) -> None:
     omni.query.return_value = [_camera_info(0, SERIAL_B), _camera_info(2, SERIAL_B)]
@@ -250,8 +264,8 @@ def test_v4l2_settings_before_connect_go_to_the_identified_camera(
 
 @pytest.mark.parametrize(
     "device",
-    [2, "2", "index:2", "/dev/video2", {"index": 2, "bus": "usb-2"}],
-    ids=["index", "index-string", "synthetic-index", "device-path", "dict-with-index"],
+    [2, "2", "index:2", "/dev/video2", {"index": 2}],
+    ids=["index", "index-string", "synthetic-index", "device-path", "index-only-dict"],
 )
 @pytest.mark.usefixtures("no_v4l2_discovery")
 def test_v4l2_index_selectors_need_no_lookup(touched: list[str], device: Selector) -> None:
@@ -273,6 +287,25 @@ def test_v4l2_connect_opens_the_identified_camera_again_after_a_replug(
     camera.connect()
 
     assert fake_v4l2_stream == ["/dev/video2", "/dev/video5"]
+
+
+@pytest.mark.parametrize("move", [(2, 4), (0, 4), (2, 0)], ids=["video2-to-video4", "video0-to-video4", "video2-to-video0"])
+def test_v4l2_discovered_payload_follows_the_camera_after_a_replug(
+    v4l2_devices: list[DeviceInfo], touched: list[str], fake_v4l2_stream: list[str], move: tuple[int, int]
+) -> None:
+    before, after = move
+    v4l2_devices[:] = [_v4l2_device(before, SERIAL_B, "usb-2")]
+    payload = v4l2_devices[0].hardware_payload
+    assert payload is not None
+    assert payload == {"serial": SERIAL_B, "bus": "usb-2", "index": before}
+
+    camera = UVCCamera(device=payload, backend="v4l2")
+    v4l2_devices[:] = [_v4l2_device(after, SERIAL_B, "usb-2"), _v4l2_device(before, SERIAL_A, "usb-1")]
+    camera.apply_settings(EXPOSURE)
+    camera.connect()
+
+    assert touched == [f"/dev/video{after}"]
+    assert fake_v4l2_stream == [f"/dev/video{after}"]
 
 
 def test_v4l2_connected_settings_reuse_the_capture_controls(
@@ -338,8 +371,20 @@ def test_v4l2_identity_shared_by_two_cameras_raises(v4l2_devices: list[DeviceInf
         "/dev/v4l/by-path/usb-2-video-index0",
         {"serial": SERIAL_B, "bus": "usb-2"},
         {"by_id": f"/dev/v4l/by-id/usb-{SERIAL_B}-video-index0"},
+        {"serial": SERIAL_B, "bus": "usb-2", "index": 7},
+        {"index": 2},
     ],
-    ids=["serial", "bus", "by-id-name", "by-id-path", "by-path-path", "dict", "dict-by-id-path"],
+    ids=[
+        "serial",
+        "bus",
+        "by-id-name",
+        "by-id-path",
+        "by-path-path",
+        "dict",
+        "dict-by-id-path",
+        "dict-with-stale-index",
+        "index-only-dict",
+    ],
 )
 def test_find_v4l2_device_matches_any_reported_identity(
     v4l2_devices: list[DeviceInfo], identity: str | dict[str, str | int]
