@@ -533,18 +533,17 @@ class TestSharedCameraConstruction:
         assert derive_service_name(main) == derive_service_name(main)
         assert derive_service_name(main) != derive_service_name(sub)
 
-    def test_identity_service_name_keys_on_port_not_stale_index(self) -> None:
-        """A replug leaves a stale index; both identities still open the camera on that port."""
-        stale, fresh = (
-            derive_service_name(
-                {
-                    "class_path": "physicalai.capture.UVCCamera",
-                    "init_args": {"device": {"index": index, "serial": "SN0001", "bus": "usb-0000:0a:00.3-4.2"}},
-                },
-            )
-            for index in (0, 2)
-        )
-        assert stale == fresh == "physicalai/camera/UVCCamera/usb-0000:0a:00.3-4.2/frame"
+    def test_identity_service_name_keys_on_whole_fingerprint(self) -> None:
+        """No single field decides the name: a shared stale index or empty bus must not collide."""
+
+        def name(device: dict[str, object]) -> str:
+            return derive_service_name({"class_path": "physicalai.capture.UVCCamera", "init_args": {"device": device}})
+
+        cam = {"index": 2, "serial": "SN0001", "bus": "usb-0000:0a:00.3-4.2"}
+        assert name(cam) == name(dict(reversed(cam.items())))
+        assert name(cam) != name({**cam, "serial": "SN0002"})
+        assert name({"bus": "", "index": 2}) != name({"bus": "", "index": 4})
+        assert "/" not in name(cam).removeprefix("physicalai/camera/UVCCamera/").removesuffix("/frame")
 
     def test_third_party_derives_service_name(self) -> None:
         """Derivation covers any class_path, not just shareable built-ins."""
