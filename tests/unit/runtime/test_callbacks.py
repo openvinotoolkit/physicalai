@@ -183,6 +183,94 @@ class TestConsoleCallback:
         lines = [l for l in captured.out.strip().split("\n") if l]
         assert len(lines) == 2
 
+    def test_next_run_starts_timing_afresh(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        clock = _Clock()
+        monkeypatch.setattr("physicalai.runtime.callbacks.console.time", clock)
+        cb = ConsoleCallback(throttle_steps=10)
+
+        cb.on_lifecycle(_lifecycle("start"))
+        for step in range(31):
+            clock.now = step * 0.1
+            cb.on_tick(_tick(step))
+        capsys.readouterr()
+
+        cb.on_lifecycle(_lifecycle("start"))
+        for step in range(11):
+            clock.now = 100.0 + step * 0.1
+            cb.on_tick(_tick(step))
+
+        assert _report_lines(capsys.readouterr().out) == [
+            "[   0.0s] step=0 hz=0 loop=30.0ms",
+            "[   1.0s] step=10 hz=10 loop=30.0ms",
+        ]
+
+    @pytest.mark.parametrize(
+        ("event", "reset"),
+        [
+            ("start", True),
+            ("stop_requested", False),
+            ("connection_lost", False),
+            ("obs_error", False),
+            ("send_error", False),
+            ("shutdown", False),
+        ],
+    )
+    def test_resets_only_on_start(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        event: str,
+        *,
+        reset: bool,
+    ) -> None:
+        clock = _Clock()
+        monkeypatch.setattr("physicalai.runtime.callbacks.console.time", clock)
+        cb = ConsoleCallback(throttle_steps=10)
+        cb.on_tick(_tick(0))
+        capsys.readouterr()
+
+        clock.now = 5.0
+        cb.on_lifecycle(_lifecycle(event))
+        cb.on_tick(_tick(0))
+
+        assert _report_lines(capsys.readouterr().out)[0].startswith("[   0.0s]" if reset else "[   5.0s]")
+
+
+class _Clock:
+    """Stand-in for the ``time`` module with a settable ``monotonic()``."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+def _tick(step: int) -> TickEvent:
+    return TickEvent(
+        session_id="t",
+        step=step,
+        timestamp=0.0,
+        robot_state=FakeRobotObservation(joint_positions=np.zeros(3)),
+        camera_frames={},
+        action_sent=np.zeros(3),
+        loop_duration_s=0.03,
+        sleep_time_s=0.003,
+        stale_obs=False,
+    )
+
+
+def _lifecycle(event: str) -> LifecycleEvent:
+    return LifecycleEvent(session_id="t", timestamp=0.0, event=event, metadata={})
+
+
+def _report_lines(out: str) -> list[str]:
+    return [line for line in out.splitlines() if " step=" in line]
+
 
 class TestJsonlCallback:
     def test_writes_events(self, tmp_path: Path) -> None:

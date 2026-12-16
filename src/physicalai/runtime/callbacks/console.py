@@ -21,6 +21,9 @@ class ConsoleCallback:
     Prints every ``throttle_steps`` steps (default 30), i.e. roughly once
     per second at a 30 fps control loop; scale ``throttle_steps`` with the
     runtime's ``fps`` for a different cadence.
+
+    The elapsed time and rate are reset at the start of every ``run()`` so a
+    new session is not measured from the previous one.
     """
 
     def __init__(self, throttle_steps: int = 30) -> None:  # noqa: D107
@@ -50,5 +53,8 @@ class ConsoleCallback:
             f"{' STALE' if event.stale_obs else ''}",
         )
 
-    def on_lifecycle(self, event: LifecycleEvent) -> None:  # noqa: D102, PLR6301
+    def on_lifecycle(self, event: LifecycleEvent) -> None:
+        """Print the event, and start timing afresh when a new session starts."""
         print(f"[lifecycle] {event.event}: {event.metadata}")  # noqa: T201
+        if event.event == "start":
+            self._start_time = None
