@@ -81,9 +81,12 @@ class Rldx1Preprocessor(Preprocessor):
             on the trailing feature axis after coercion to ``(B, 1, D)``.
         embodiment_id: Per-embodiment projector slot in the MSAT action head.
         image_max_area: Optional Stage-3 area budget from Studio export.
-            When set, runtime applies area-budget resizing before cropping.
+            When set, runtime reproduces Studio's ``AspectAreaResizeAndCrop``:
+            aspect-preserving resize to the area budget, then a center crop to
+            ``image_resolution``.
         image_min_area: Optional Stage-3 minimum area floor from Studio export.
-        image_resize_m: Optional Stage-3 alignment multiple from Studio export.
+        image_resize_m: Stage-3 alignment multiple from Studio export. Accepted
+            for manifest compatibility; the crop size is ``image_resolution``.
         patch_size: Qwen3-VL vision tower patch size.
         temporal_patch_size: Qwen3-VL temporal patch size.
         merge_size: Qwen3-VL spatial merge size.
@@ -137,7 +140,7 @@ class Rldx1Preprocessor(Preprocessor):
         # directly to the frozen export resolution.
         self._image_max_area = image_max_area
         self._image_min_area = image_min_area
-        self._image_resize_m = int(image_resize_m or align)
+        del image_resize_m
         self._patch_size = patch_size
         self._temporal_patch_size = temporal_patch_size
         self._merge_size = merge_size
@@ -243,7 +246,8 @@ class Rldx1Preprocessor(Preprocessor):
     def _resize_frame(self, frame: np.ndarray) -> np.ndarray:
         """Resize/crop one ``(H, W, C)`` frame to frozen export resolution.
 
-        Uses Stage-3-style area-budget resizing when ``image_max_area`` or
+        Reproduces Studio's training geometry (``AspectAreaResizeAndCrop``:
+        area-budget resize, then center crop) when ``image_max_area`` or
         ``image_min_area`` is provided by the manifest; otherwise uses an
         aspect-preserving fit+center-crop fallback for compatibility with
         older exports that only carry ``image_resolution``.
@@ -258,7 +262,10 @@ class Rldx1Preprocessor(Preprocessor):
 
         resized_h, resized_w = self._compute_resize_shape(current_h, current_w)
         if (resized_h, resized_w) != (current_h, current_w):
-            frame = cv2.resize(frame, (resized_w, resized_h), interpolation=cv2.INTER_LINEAR)
+            # INTER_AREA is the closest cv2 match to Studio's antialiased torchvision downscale.
+            shrink = resized_h * resized_w < current_h * current_w
+            interpolation = cv2.INTER_AREA if shrink else cv2.INTER_LINEAR
+            frame = cv2.resize(frame, (resized_w, resized_h), interpolation=interpolation)
 
         frame = self._center_crop_or_pad(frame, target_h=target_h, target_w=target_w)
         if frame.shape[0] != target_h or frame.shape[1] != target_w:
@@ -278,15 +285,8 @@ class Rldx1Preprocessor(Preprocessor):
                 scale = math.sqrt(self._image_min_area / area)
             elif self._image_max_area is not None and area > self._image_max_area:
                 scale = math.sqrt(self._image_max_area / area)
-
-            resized_h = max(1, round(height * scale))
-            resized_w = max(1, round(width * scale))
-            m = self._image_resize_m
-            if m > 1:
-                round_fn = math.ceil if self._image_min_area is not None and area < self._image_min_area else math.floor
-                resized_h = max(1, round_fn(resized_h / m) * m)
-                resized_w = max(1, round_fn(resized_w / m) * m)
-            return resized_h, resized_w
+            # Studio resizes without snapping to the alignment multiple; the center crop aligns.
+            return max(1, round(height * scale)), max(1, round(width * scale))
 
         target_h, target_w = self._image_resolution
         # Backward-compatible fallback for older manifests: preserve aspect
@@ -316,8 +316,9 @@ class Rldx1Preprocessor(Preprocessor):
             frame = np.pad(frame, ((0, 0), (pad_left, pad_right), (0, 0)), mode="constant")
             width = frame.shape[1]
 
-        start_h = max(0, (height - target_h) // 2)
-        start_w = max(0, (width - target_w) // 2)
+        # Same anchor rounding as torchvision's center_crop (Studio training).
+        start_h = max(0, round((height - target_h) / 2))
+        start_w = max(0, round((width - target_w) / 2))
         return frame[start_h : start_h + target_h, start_w : start_w + target_w]
 
     @staticmethod

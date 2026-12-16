@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import cv2
 import numpy as np
 import pytest
 
@@ -102,6 +103,22 @@ def test_runtime_stage3_params_resize_shape_matches_export_geometry() -> None:
 
     assert outputs[PIXEL_VALUES].shape == (8 * 12 * 18, 1536)
     np.testing.assert_array_equal(outputs[IMAGE_GRID_THW], np.array([[[1, 12, 18]] * 8], dtype=np.int64))
+
+
+def test_runtime_stage3_resize_then_center_crops_like_studio() -> None:
+    """640x480 resizes to 296x222 (area 65536) and center-crops to 288x192, without squashing."""
+    preprocessor = Rldx1Preprocessor(
+        image_resolution=(192, 288),
+        num_views=1,
+        num_frames=1,
+        image_max_area=65536,
+        image_resize_m=32,
+    )
+    frame = np.random.default_rng(0).integers(0, 256, size=(480, 640, 3), dtype=np.uint8)
+
+    expected = cv2.resize(frame, (296, 222), interpolation=cv2.INTER_AREA)[15:207, 4:292]
+
+    np.testing.assert_array_equal(preprocessor._resize_frame(frame), expected)  # noqa: SLF001
 
 def test_noise_is_drawn_fresh_per_call_when_configured() -> None:
     """With ``noise_shape`` set, every call gets new ``N(0, 1)`` noise; caller-provided noise is kept."""
