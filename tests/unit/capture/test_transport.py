@@ -536,7 +536,7 @@ class TestSharedCameraConstruction:
     def test_identity_service_name_keys_on_whole_fingerprint(self) -> None:
         """No single field decides the name: a shared stale index or empty bus must not collide."""
 
-        def name(device: dict[str, object]) -> str:
+        def name(device: dict[str, str | int]) -> str:
             return derive_service_name({"class_path": "physicalai.capture.UVCCamera", "init_args": {"device": device}})
 
         cam = {"index": 2, "serial": "SN0001", "bus": "usb-0000:0a:00.3-4.2"}
