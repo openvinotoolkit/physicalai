@@ -28,13 +28,13 @@ How the mapping is derived:
   0.05 m when fully open. The gripper channel drives both fingers and reports
   ``-5400 * finger`` metres in the driver's degrees (0.05 m -> -270), velocities likewise.
 
-The wrist camera is an Intel RealSense D405 on Seeed's printed D405 / 305 mount. Its clamp sits on
-the neck of the gripper housing, after the wrist-roll joint, so the camera rolls with the gripper.
-The model carries both, placed as Seeed's ``Rebot_Arm_description/Camera/urdf/d405.urdf`` assembles
-them on ``gripper_end`` (:func:`add_wrist_d405`): the mount and camera meshes, and the camera's
-collision box. :data:`REBOT_B601_WRIST_CAMERA` is that URDF's colour optical frame in ``link6``,
-108 mm off the roll axis on ``link6`` +x and tilted 31 degrees toward it, so the view centre crosses
-the axis just past the finger tips.
+The wrist camera is an Intel RealSense D405 on Seeed's printed mount (reBot-DevArm
+``hardware/reBot_B601_DM/3D_Printed_Parts/D405_305_Mount.step``). Its clamp (57.3 mm bore) sits on
+the 57-60 mm neck of the gripper housing, after the wrist-roll joint, so the camera rolls with the
+gripper. The mount holds the 42 mm camera 104 mm off the roll axis, tilted 30 degrees toward it, so
+the view centre crosses the axis just past the finger tips. :data:`REBOT_B601_WRIST_CAMERA` is
+that pose in ``link6``, taken from the STEP geometry. Which side of the gripper the mount faces is
+symmetric in the model and assumed (``link6`` +x); check it on the arm with the joint signs.
 """
 
 from __future__ import annotations
@@ -98,72 +98,19 @@ def customize_rebot_b601(spec: mujoco.MjSpec) -> None:
             joint.damping = 0.05
         except TypeError:  # MuJoCo >= 3.4: [linear, polynomial terms]
             joint.damping = [0.05, 0.0, 0.0]
-    add_wrist_d405(spec)
-
-
-REBOT_B601_D405_MOUNT = ((-0.1201, 0.0003, 0.0507), (0.502385, 0.507205, 0.498693, 0.491587))
-"""The D405 / 305 mount's mesh frame in ``gripper_end``: ``gripper_to_mount`` of Seeed's ``Camera/urdf/d405.urdf``."""
-REBOT_B601_D405_BODY = ((-0.105536, 0.000055, 0.10564), (0.349674, 0.617867, 0.611836, 0.348746))
-"""The D405 mesh frame in ``gripper_end``, through the URDF's ``camera_joint`` and ``camera_link`` visual."""
-REBOT_B601_D405_BOX = ((-0.115499, 0.000117, 0.111582), (0.964062, 0.002551, 0.265642, -0.00348))
-"""The URDF's D405 collision box (23 x 42 x 42 mm) in ``gripper_end``."""
-
-
-def add_wrist_d405(spec: mujoco.MjSpec) -> None:
-    """Put the D405 and its printed mount on the gripper, as Seeed's ``d405.urdf`` assembles them.
-
-    The meshes are the plugin's own (``urdf/rebot_b601/assets``, from ``build_rebot_wrist_camera_meshes.py``).
-    They have no mass, so the fitted joint response stays as it is; the camera body collides as the
-    URDF's box, the mount only shows.
-    """
-    import mujoco  # noqa: PLC0415
-
-    from physicalai_mujoco_plugin._urdf import get_urdf_path  # noqa: PLC0415
-
-    assets = get_urdf_path() / "rebot_b601" / "assets"
-    body = spec.body("gripper_end")
-    for name, (pos, quat), rgba in (
-        ("d405_mount", REBOT_B601_D405_MOUNT, (0.9, 0.9, 0.88, 1.0)),
-        ("d405", REBOT_B601_D405_BODY, (0.25, 0.25, 0.27, 1.0)),
-    ):
-        mesh = spec.add_mesh(name=name, file=str(assets / f"{name}.msh"))
-        mesh.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL
-        body.add_geom(
-            name=name,
-            type=mujoco.mjtGeom.mjGEOM_MESH,
-            meshname=name,
-            pos=list(pos),
-            quat=list(quat),
-            rgba=list(rgba),
-            contype=0,
-            conaffinity=0,
-            group=2,
-            density=0.0,
-        )
-    pos, quat = REBOT_B601_D405_BOX
-    body.add_geom(
-        name="d405_collision",
-        type=mujoco.mjtGeom.mjGEOM_BOX,
-        size=[0.0115, 0.021, 0.021],
-        pos=list(pos),
-        quat=list(quat),
-        group=3,
-        density=0.0,
-        rgba=[0.5, 0.5, 0.5, 0.0],
-    )
 
 
 REBOT_B601_WRIST_CAMERA = CameraSpec(
     name="wrist",
     body="link6",
-    # The colour optical frame of Seeed's d405.urdf (the left imager, 9 mm off the body's centre), turned
-    # to MuJoCo's convention: 108 mm off the roll axis (link6 +z), 57 mm along it, looking along
-    # (-0.51, 0.01, 0.86) in link6, toward the axis and the fingers, image up away from the gripper.
-    pos=(0.107614, -0.009075, 0.057483),
-    quat=(0.190297, 0.679891, 0.683499, 0.185377),
+    # The D405's front face centre: 104 mm off the roll axis (link6 +z), 39 mm along it. The camera
+    # looks along (-0.5, 0, 0.866) in link6, toward the axis and the fingers, with image up along
+    # (0.866, 0, 0.5), away from the gripper; its x axis is link6 +y.
+    pos=(0.10414, 0.0, 0.03915),
+    quat=(0.18301270189221933, 0.6830127018922193, 0.6830127018922193, 0.18301270189221933),
     fovy=58.0,  # the D405's vertical field of view
 )
-"""The wrist D405 on Seeed's ``D405_305_Mount``, where ``Camera/urdf/d405.urdf`` puts it."""
+"""The wrist D405 on Seeed's ``D405_305_Mount``, from the mount's STEP geometry; the side is assumed."""
 
 REBOT_B601_PROFILE = RobotProfile(
     name="rebot_b601",
@@ -201,9 +148,6 @@ REBOT_B601_PROFILE = RobotProfile(
 )
 
 __all__ = [
-    "REBOT_B601_D405_BODY",
-    "REBOT_B601_D405_BOX",
-    "REBOT_B601_D405_MOUNT",
     "REBOT_B601_GRIPPER_SCALE",
     "REBOT_B601_JOINT_FRICTION_NM",
     "REBOT_B601_JOINT_RANGES_DEG",
@@ -211,6 +155,5 @@ __all__ = [
     "REBOT_B601_MIT_KP",
     "REBOT_B601_PROFILE",
     "REBOT_B601_WRIST_CAMERA",
-    "add_wrist_d405",
     "customize_rebot_b601",
 ]
