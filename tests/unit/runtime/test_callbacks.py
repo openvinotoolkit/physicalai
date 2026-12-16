@@ -208,6 +208,30 @@ class TestConsoleCallback:
             "[   1.0s] step=10 hz=10 loop=30.0ms",
         ]
 
+    def test_tick_from_a_new_session_starts_timing_afresh_without_a_start_event(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        clock = _Clock()
+        monkeypatch.setattr("physicalai.runtime.callbacks.console.time", clock)
+        cb = ConsoleCallback(throttle_steps=10)
+
+        for step in range(31):
+            clock.now = step * 0.1
+            cb.on_tick(_tick(step, session_id="run1"))
+        capsys.readouterr()
+
+        # The second run's start event and first ticks never arrive, e.g. dropped by a full AsyncCallback queue.
+        for step in range(5, 21):
+            clock.now = 100.0 + step * 0.1
+            cb.on_tick(_tick(step, session_id="run2"))
+
+        assert _report_lines(capsys.readouterr().out) == [
+            "[   0.5s] step=10 hz=10 loop=30.0ms",
+            "[   1.5s] step=20 hz=10 loop=30.0ms",
+        ]
+
     @pytest.mark.parametrize(
         ("event", "reset"),
         [
@@ -250,9 +274,9 @@ class _Clock:
         return self.now
 
 
-def _tick(step: int) -> TickEvent:
+def _tick(step: int, session_id: str = "t") -> TickEvent:
     return TickEvent(
-        session_id="t",
+        session_id=session_id,
         step=step,
         timestamp=0.0,
         robot_state=FakeRobotObservation(joint_positions=np.zeros(3)),
