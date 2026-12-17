@@ -44,6 +44,8 @@ from physicalai.config import export_config
 from physicalai_franka_plugin.constants import (
     FR3_GRIPPER_DEFAULT_FORCE_N,
     FR3_GRIPPER_DEFAULT_SPEED_M_S,
+    FR3_GRIPPER_GRASP_BELOW_M,
+    FR3_GRIPPER_RELEASE_ABOVE_M,
     FR3_GRIPPER_WIDTH_RANGE_M,
     FR3_IMPEDANCE_DAMPING_NM_S_RAD,
     FR3_IMPEDANCE_STIFFNESS_NM_RAD,
@@ -403,6 +405,54 @@ def _save_history(host: str, kind: str, history: np.ndarray, ticks: int) -> Path
     return path
 
 
+def _gripper_command_changed(previous: float, target: float) -> bool:
+    """Return whether the target crossed a command boundary or exceeded the deadband."""
+    low, high = (previous, target) if previous <= target else (target, previous)
+    return (
+        high - low > _GRIPPER_COMMAND_EPSILON_M
+        or low <= FR3_GRIPPER_GRASP_BELOW_M < high
+        or low <= FR3_GRIPPER_RELEASE_ABOVE_M < high
+    )
+
+
+def _initial_hand_state(gripper: Any, width: Any) -> bool:
+    """Return the initial grasp state and publish the measured width.
+
+    Raises:
+        ValueError: If the first sample has no usable width.
+    """
+    initial = gripper.read_once()
+    if not np.isfinite(initial.width) or initial.width < 0:
+        msg = "Invalid initial Franka Hand width"
+        raise ValueError(msg)
+    width.value = float(initial.width)
+    return bool(initial.is_grasped)
+
+
+def _hand_confirmed(gripper: Any, width: Any, host: str, target: float, speed: float, force: float) -> bool:
+    """Return whether the hand accepted the command and confirmed the requested grasp state."""
+    want_grasp = target <= FR3_GRIPPER_GRASP_BELOW_M
+    operation = "grasp" if want_grasp else "move"
+    open_m = FR3_GRIPPER_WIDTH_RANGE_M[1]
+    try:
+        accepted = gripper.grasp(0.0, speed, force, open_m, open_m) if want_grasp else gripper.move(target, speed)
+        if not accepted:
+            logger.warning("Franka Hand {} rejected {} (target {} m)", host, operation, target)
+            return False
+        state = gripper.read_once()
+        if not np.isfinite(state.width):
+            logger.warning("Franka Hand {} returned invalid width after {}", host, operation)
+            return False
+        width.value = float(state.width)
+        if bool(state.is_grasped) != want_grasp:
+            logger.warning("Franka Hand {} did not confirm {} (target {} m)", host, operation, target)
+            return False
+    except Exception as exc:  # noqa: BLE001 - a gripper fault must not stop the arm
+        logger.warning("Franka Hand {} {} failed (target {} m): {}", host, operation, target, exc)
+        return False
+    return True
+
+
 def _gripper_process(
     host: str,
     commands: Any,
@@ -410,22 +460,30 @@ def _gripper_process(
     speed_m_s: float,
     force_n: float,
     *,
+    startup: Any = None,
     factory: Any = None,
 ) -> None:
     """Drive one Franka Hand in its own process (``pylibfranka`` blocks with the GIL held).
 
-    Commands are target widths in meters; ``None`` ends the process. Closing
-    grasps with ``force_n`` (anything between fully closed and open counts as
-    grasped, so an object is held), opening moves to the width.
+    Commands are target widths in meters; ``None`` ends the process. A width
+    above ``FR3_GRIPPER_GRASP_BELOW_M`` moves the fingers there. One at or
+    below it grasps with ``force_n``, closing until the fingers meet an object
+    (anything between fully closed and open counts as grasped, so it is held);
+    the hand then holds until a command opens past
+    ``FR3_GRIPPER_RELEASE_ABOVE_M``. A command for the width the hand already
+    reports is skipped: a move would end the force hold of a grasp.
     """
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # the parent sends ``None`` to stop
     try:
         gripper = factory() if factory is not None else importlib.import_module("pylibfranka").Gripper(host)
-        width.value = float(gripper.read_once().width)
-    except Exception as exc:  # ruff: ignore[BLE001] - without a hand the arm keeps working
-        logger.warning("Franka Hand at {} unavailable ({}); continuing arm-only", host, exc)
+        grasping = _initial_hand_state(gripper, width)
+    except Exception as exc:
+        if startup is None:
+            raise
+        startup.put(f"{type(exc).__name__}: {exc}")
         return
-    open_m = FR3_GRIPPER_WIDTH_RANGE_M[1]
+    if startup is not None:
+        startup.put(None)
     while True:
         target = commands.get()
         with contextlib.suppress(queue.Empty):
@@ -435,14 +493,16 @@ def _gripper_process(
             with contextlib.suppress(Exception):
                 gripper.stop()
             return
-        try:
-            if target < float(width.value) - _GRIPPER_COMMAND_EPSILON_M:
-                gripper.grasp(target, speed_m_s, force_n, open_m, open_m)
-            else:
-                gripper.move(target, speed_m_s)
-            width.value = float(gripper.read_once().width)
-        except Exception as exc:  # ruff: ignore[BLE001] - a gripper fault must not stop the arm
-            logger.warning("Franka Hand {} command failed: {}", host, exc)
+        if grasping and target <= FR3_GRIPPER_RELEASE_ABOVE_M:
+            continue  # keep the grasp until the command clearly opens
+        measured = float(width.value)
+        if target in {float(np.float32(measured)), measured}:
+            continue  # Studio echoes the measured width as float32 when teleoperation stops.
+        want_grasp = target <= FR3_GRIPPER_GRASP_BELOW_M
+        if not grasping and not want_grasp and abs(target - measured) <= _GRIPPER_COMMAND_EPSILON_M:
+            continue
+        if _hand_confirmed(gripper, width, host, target, speed_m_s, force_n):
+            grasping = want_grasp
 
 
 @export_config(class_path="physicalai_franka_plugin.robot.FrankaFR3")  # noqa: PLR0904 - robot and Studio APIs
@@ -453,12 +513,14 @@ class FrankaFR3:
     loop in a separate process (and the Franka Hand in another), following the
     latest target through a jerk-limited tracker. Positions are exposed in
     degrees at the driver boundary; the Franka Hand gripper, when enabled, is
-    commanded by width in meters as an extra action element.
+    commanded by width in meters as an extra action element: the fingers move
+    to a width above 0.04 m, and grasp with force at or below it.
 
     Args:
         host: IP address or hostname of the robot controller.
         gripper_enabled: Whether a Franka Hand gripper is attached and the
-            action/observation vectors include a gripper element.
+            action/observation vectors include a gripper element. When enabled,
+            connection requires an initial hand measurement.
         realtime_config: ``"kEnforce"`` for real-time scheduling requirements
             (production) or ``"kIgnore"`` for testing/development.
         goal_time: Accepted for configuration compatibility. The timing now
@@ -471,7 +533,7 @@ class FrankaFR3:
             joint positions.
         dynamics_factor: Fraction of the FR3 velocity, acceleration and jerk
             limits the tracker may use, in ``(0, 1]``.
-        gripper_force_n: Grasp force in newtons when the gripper closes.
+        gripper_force_n: Grasp force in newtons when the gripper grasps.
         joint_limits: ``"hardware"`` (FR3 specification minus
             ``limit_margin_deg``), ``"suggested"`` or ``"urdf"``.
         limit_margin_deg: Margin inside the hardware limits, in degrees.
@@ -686,6 +748,7 @@ class FrankaFR3:
             self._gripper_queue = ctx.Queue()
             self._gripper_width = ctx.Value("d", float("nan"), lock=False)
             self._last_gripper_command = None
+            startup = ctx.Queue()
             self._gripper = ctx.Process(
                 target=_gripper_process,
                 args=(
@@ -695,11 +758,22 @@ class FrankaFR3:
                     self._gripper_speed_m_s,
                     self._gripper_force_n,
                 ),
-                kwargs={"factory": self._gripper_factory},
+                kwargs={"factory": self._gripper_factory, "startup": startup},
                 name=f"franka-gripper-{self._host}",
                 daemon=True,
             )
             self._gripper.start()
+            # Studio seeds its first hold command from the first observation.
+            try:
+                failure = startup.get(timeout=_ARM_READY_TIMEOUT_S)
+            except queue.Empty:
+                failure = "timed out waiting for initial hand feedback"
+            finally:
+                startup.close()
+            if failure is not None or not self._gripper.is_alive():
+                self._last_error = f"Franka Hand at {self._host}: {failure or 'worker exited during startup'}"
+                self.disconnect()
+                raise ConnectionError(self._last_error)
         self._arm = ctx.Process(
             target=_arm_process,
             args=(
@@ -815,7 +889,10 @@ class FrankaFR3:
         positions = np.degrees(values[_STATE_Q])
         if self._gripper_enabled:
             width = float(self._gripper_width.value) if self._gripper_width is not None else float("nan")
-            positions = np.append(positions, width if np.isfinite(width) else FR3_GRIPPER_WIDTH_RANGE_M[0])
+            if not np.isfinite(width):
+                msg = "Franka Hand width unavailable; cannot report an initial hold position."
+                raise ConnectionError(msg)
+            positions = np.append(positions, width)
         return FrankaFRObservation(
             joint_positions=positions.astype(np.float32),
             timestamp=time.monotonic(),
@@ -832,7 +909,8 @@ class FrankaFR3:
         The arm joints are interpreted in degrees and clipped to the joint
         limits; the jerk-limited tracker moves there. When the gripper is
         enabled, an extra width element in meters commands the Franka Hand
-        whenever it changes materially (closing grasps with ``gripper_force_n``).
+        whenever it changes materially: the fingers move to a width above
+        0.04 m, and grasp with ``gripper_force_n`` at or below it.
 
         Args:
             action: Array of arm joint targets in degrees, plus the gripper
@@ -841,7 +919,7 @@ class FrankaFR3:
 
         Raises:
             ConnectionError: If the control loop is not running.
-            ValueError: If the action shape does not match the joint layout.
+            ValueError: If the action shape does not match the joint layout or the gripper width is not finite.
         """
         if goal_time <= 0.0:
             msg = "goal_time must be positive."
@@ -854,11 +932,17 @@ class FrankaFR3:
         if action.shape != expected_shape:
             msg = f"Expected action shape {expected_shape}, got {action.shape}"
             raise ValueError(msg)
+        if self._gripper_enabled and not np.isfinite(action[self.NUM_JOINTS]):
+            msg = "Gripper width must be finite."
+            raise ValueError(msg)
         arm_deg = np.clip(action[: self.NUM_JOINTS], self._limits_deg[:, 0], self._limits_deg[:, 1])
         self._target.write(np.radians(arm_deg))
         if self._gripper_enabled and self._gripper_queue is not None:
             width = float(np.clip(action[self.NUM_JOINTS], *FR3_GRIPPER_WIDTH_RANGE_M))
+            # The float32 representation of 48 mm is just above the release threshold.
+            if width == float(np.float32(FR3_GRIPPER_RELEASE_ABOVE_M)):  # noqa: RUF069 - exact float32 sentinel
+                width = FR3_GRIPPER_RELEASE_ABOVE_M
             last = self._last_gripper_command
-            if last is None or abs(width - last) > _GRIPPER_COMMAND_EPSILON_M:
-                self._last_gripper_command = width
+            if last is None or _gripper_command_changed(last, width):
                 self._gripper_queue.put(width)
+                self._last_gripper_command = width

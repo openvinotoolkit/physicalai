@@ -189,8 +189,7 @@ class FrankaFR3Payload(BaseModel):
         default=True,
         description=(
             "Include the Franka Hand gripper in the action/observation layout. Requires a "
-            "Franka Hand to be attached; arm-only control continues with a warning when it "
-            "cannot be reached."
+            "Franka Hand to report its width before connection. Disable for arm-only operation."
         ),
     )
     realtime_config: Literal["kEnforce", "kIgnore"] = Field(  # pyrefly: ignore[no-matching-overload]
@@ -264,7 +263,10 @@ class BimanualFrankaFR3Payload(BaseModel):
 
     left_host: str = Field(..., title="Left robot host")
     right_host: str = Field(..., title="Right robot host")
-    gripper_enabled: bool = Field(default=True)
+    gripper_enabled: bool = Field(
+        default=True,
+        description="Require initial width feedback from both Franka Hands. Disable for arm-only operation.",
+    )
     realtime_config: Literal["kEnforce", "kIgnore"] = Field(  # pyrefly: ignore[no-matching-overload]
         default="kEnforce", json_schema_extra=robot_field_ui({"advanced_configuration": True})
     )

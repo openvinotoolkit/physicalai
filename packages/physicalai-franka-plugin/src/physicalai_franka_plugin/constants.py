@@ -80,6 +80,11 @@ FR3_IMPEDANCE_VELOCITY_FILTER_ALPHA: Final = 0.99
 
 FR3_GRIPPER_WIDTH_RANGE_M: Final = (0.0, 0.08)
 
+# A commanded width at or below the first grasps with force; the hand then holds until the command
+# opens past the second. Half and 60 % of the range, as in Franka's GELLO gripper client.
+FR3_GRIPPER_GRASP_BELOW_M: Final = 0.04
+FR3_GRIPPER_RELEASE_ABOVE_M: Final = 0.048
+
 FR3_GRIPPER_DEFAULT_SPEED_M_S: Final = 0.05
 
 FR3_GRIPPER_DEFAULT_FORCE_N: Final = 30.0

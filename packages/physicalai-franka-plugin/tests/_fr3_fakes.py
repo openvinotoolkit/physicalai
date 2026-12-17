@@ -51,19 +51,22 @@ class _SlowGripper:
 
     def __init__(self) -> None:
         self.width = 0.08
+        self.is_grasped = False
 
     def grasp(self, *args) -> bool:
         _hold_gil(0.3)
         self.width = 0.03
+        self.is_grasped = True
         return True
 
     def move(self, width: float, speed: float) -> bool:
         _hold_gil(0.3)
         self.width = width
+        self.is_grasped = False
         return True
 
     def read_once(self):
-        return SimpleNamespace(width=self.width)
+        return SimpleNamespace(width=self.width, is_grasped=self.is_grasped)
 
     def stop(self) -> None:
         pass

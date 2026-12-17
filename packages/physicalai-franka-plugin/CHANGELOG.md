@@ -16,6 +16,13 @@ All notable changes to this package are documented in this file.
   `BimanualGelloLeader` gain `gripper_open_width_m`, which Studio's GELLO builders set
   to 0.08: the last value of each arm is then a width command, the trigger fraction
   times that width. Without it the value is still the fraction.
+- The Franka Hand follows a commanded width above 0.04 m and grasps with force at or
+  below it, holding until the command opens past 0.048 m (the thresholds of Franka's
+  GELLO gripper client). Before, every closing command was a grasp, so the hand had no
+  positions between open and closed.
+- The Franka Hand skips a command for the width it already reports, so holding the
+  measured state (as Studio does when teleoperation stops or the arm goes home) no
+  longer replaces a grasp with a move.
 - `FrankaFR3` runs its 1 kHz FCI loop in a separate process and the Franka Hand in
   another: `pylibfranka` holds the GIL while waiting for robot packets, so a loop in
   a thread starved, and was starved by, the rest of the interpreter.

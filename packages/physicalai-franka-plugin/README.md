@@ -108,6 +108,18 @@ meters, the unit `FrankaFR3` takes: the fraction times the given width.
 Studio's GELLO builders set it to 0.08 m, because Studio sends the leader's
 values to the follower unchanged.
 
+`FrankaFR3` moves the fingers to a commanded width above 0.04 m, so the hand
+follows the first half of the trigger. At or below 0.04 m it grasps with
+`gripper_force_n`, closing until the fingers meet an object, and holds until
+the command opens strictly past 0.048 m. Exactly 0.048 m retains the grasp.
+Crossing either threshold takes precedence over the 0.5 mm positioning
+deadband. Commands matching the measured width preserve the current hold.
+
+On connection, the driver reads the hand's grasp status. A rejected command,
+communication failure or unconfirmed change is logged and leaves the last
+confirmed grasp state in effect. Repeating the same target does not retry it;
+send a changed command to request another operation. Gripper widths must be finite.
+
 ### Teleoperating with the example script
 
 `examples/gello_teleop.py` wraps the drivers in a teleoperation workflow:
@@ -157,6 +169,11 @@ mounting and link geometry before using them for collision-sensitive setup.
 
 The `hold_command_mask` tells Studio to retain the last hand command when
 control stops, even with no home pose. This requires the Web gripper-hold change.
+
+With the gripper enabled, connection waits up to 15 seconds for the first
+hand measurement before starting arm control. Missing or invalid feedback
+fails the connection instead of treating an unknown width as closed.
+For arm-only operation, explicitly disable the gripper (`gripper_enabled=False`).
 
 The plugin supplies the home pose and session default. The **Send To Home Pose**
 button and **Auto-home** switch require the companion Physical AI Studio Web
