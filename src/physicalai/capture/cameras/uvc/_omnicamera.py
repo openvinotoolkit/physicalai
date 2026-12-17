@@ -199,7 +199,12 @@ def _resolve_moved_camera(identity: dict, refusal: str, *, resolve_strict: bool)
         raise CaptureError(refusal)
     first, reason = _snapshot_target(identity)
     second, again = _snapshot_target(identity) if first is not None else (None, "")
-    if first is not None and second is not None and first.index == second.index:
+    if (
+        first is not None
+        and second is not None
+        and first.index == second.index
+        and first.device_meta_json == second.device_meta_json
+    ):
         logger.info(f"Camera identity {identity!r} moved off its saved port: opening /dev/video{second.index}")
         return second
     if not reason:
@@ -207,6 +212,18 @@ def _resolve_moved_camera(identity: dict, refusal: str, *, resolve_strict: bool)
         reason = f"the cameras changed while it was being opened ({detail})"
     msg = f"{refusal.removesuffix('.')}. Not opened as a camera moved to another port: {reason}."
     raise CaptureError(msg)
+
+
+def _matches_saved_stream(info: omni_camera.CameraInfo, identity: dict) -> bool:
+    """Return False when *identity* names a USB interface/stream that *info* does not match."""
+    if not sys.platform.startswith("linux") or not ({"interface", "stream"} & identity.keys()):
+        return True
+    usb = _classify(info.index, dict(info.device_meta_json or {}))
+    return (
+        isinstance(usb, _Usb)
+        and ("interface" not in identity or usb.interface == identity["interface"])
+        and ("stream" not in identity or usb.stream == identity["stream"])
+    )
 
 
 def _with_stream_identity(info: omni_camera.CameraInfo) -> dict:
@@ -334,7 +351,12 @@ class OmniCamera(Camera):
                     "Open the camera by video index (e.g. device=0 or device='/dev/video0') instead."
                 )
                 return _resolve_moved_camera(device_id, msg, resolve_strict=resolve_strict)
-            if len(matches) == 1 and (not resolve_strict or matches[0].device_meta_json == device_id):
+            strict_meta = {k: v for k, v in device_id.items() if k not in {"interface", "stream"}}
+            if (
+                len(matches) == 1
+                and _matches_saved_stream(matches[0], device_id)
+                and (not resolve_strict or matches[0].device_meta_json == strict_meta)
+            ):
                 return matches[0]
             return _resolve_moved_camera(
                 device_id, f"No camera found matching {device_id!r}", resolve_strict=resolve_strict

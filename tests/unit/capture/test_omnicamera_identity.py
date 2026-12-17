@@ -94,7 +94,16 @@ def _install(
     return camera_cls, omni, v4l2, meta_by_idx
 
 
-@pytest.mark.parametrize(("identity", "expected"), [(_SAVED_G, 38), (_SAVED_O, 48), (None, 38)], ids=["g", "o", "same"])
+@pytest.mark.parametrize(
+    ("identity", "expected"),
+    [
+        (_SAVED_G, 38),
+        ({**_SAVED_G, "index": 32}, 38),
+        (_SAVED_O, 48),
+        (None, 38),
+    ],
+    ids=["g", "g-index-reused-by-other-stream", "o", "same"],
+)
 def test_moved_camera_opens_its_saved_stream(
     omnicamera_cls: tuple[Any, mock.MagicMock],
     monkeypatch: pytest.MonkeyPatch,
@@ -153,6 +162,22 @@ def test_moved_camera_refusals(
     identity = {k: v for k, v in _SAVED_G.items() if not opts.get("drop_stream") or k not in {"interface", "stream"}}
     cam = camera_cls(device_id=identity)
     with pytest.raises(CaptureError, match=match):
+        cam.connect()
+    assert not cam.is_connected
+    omni.Camera.assert_not_called()
+
+
+def test_moved_camera_refuses_same_index_different_bus_between_snapshots(
+    omnicamera_cls: tuple[Any, mock.MagicMock], monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    camera_cls, omni, _, _ = _install(omnicamera_cls, monkeypatch, tmp_path / "sys")
+    module = sys.modules[camera_cls.__module__]
+    first = mock.MagicMock(index=38, device_meta_json={"serial": "CV2T66100093", "bus": "usb-0000:00:0d.0-1.1"})
+    second = mock.MagicMock(index=38, device_meta_json={"serial": "CV2T66100093", "bus": "usb-0000:00:0d.0-1.9"})
+    monkeypatch.setattr(module, "_snapshot_target", mock.Mock(side_effect=[(first, ""), (second, "")]))
+
+    cam = camera_cls(device_id=_SAVED_G)
+    with pytest.raises(CaptureError, match="the cameras changed while it was being opened"):
         cam.connect()
     assert not cam.is_connected
     omni.Camera.assert_not_called()
