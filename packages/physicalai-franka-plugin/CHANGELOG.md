@@ -10,6 +10,15 @@ All notable changes to this package are documented in this file.
   limits for saved configurations without the field. Set `0.3` explicitly to
   retain the previous limits. The standalone GELLO example still uses `0.3`.
 
+- The FR3's control loop can be pinned to a CPU core from Studio: the single-arm form
+  gains an advanced **Control CPU** setting and the bimanual form one per arm. It takes
+  one core, a list such as `5,6,7,8` or a range such as `5-8`, and `FrankaFR3(cpu=...)`
+  takes a list of cores as well as one. A core Studio may not run on is refused when the
+  driver is built. `FrankaFR3.set_cpu` moves a running control loop to other cores, and
+  `apply_settings` lets an application apply newly saved settings to a connected driver:
+  non-overlapping CPU changes at once, cyclic core swaps and other settings
+  after a reconnect. The driver verifies effective affinity and attempts to
+  roll back failed updates. Explicit pinning requires Linux affinity support.
 - Fix the Franka Hand not following the GELLO trigger in Studio: the leader sent the
   trigger as a fraction where `FrankaFR3` takes a width in meters, so the hand stayed
   open until the trigger was pressed past 92 %. `GelloLeader` and

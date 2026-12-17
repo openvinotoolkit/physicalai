@@ -195,6 +195,34 @@ The advanced **Auto-home by default** setting starts each session with the
 switch on. It is off by default and can be changed in the session. In Python,
 `auto_home` must be a boolean, and `auto_home=True` requires `home_pose_deg`.
 
+## Control CPU
+
+`FrankaFR3(cpu=24)` pins the process that runs the 1 kHz control loop to one
+CPU core, such as a core isolated from the scheduler with `isolcpus`.
+`cpu=[5, 6, 7, 8]` lets it run on any of several cores instead; the scheduler
+may then move it between them, and each move can make a cycle late. Without
+`cpu` the loop inherits the parent's allowed cores. Explicit pinning requires
+Linux affinity support. Python accepts integer core IDs from 0 through 8191,
+not strings, booleans or floats. `set_cpu` moves a running loop; that can
+make one cycle late, so do it while the arm is at rest. The Franka Hand's
+process is not pinned.
+
+In Studio, the FR3's advanced **Control CPU** setting holds one core, a list
+such as `5,6,7,8`, a range such as `5-8`, or a mix such as `2,5-8`. The
+bimanual FR3 has one setting per arm, and the arms must not share a core.
+Studio checks all requested cores when building the driver. The driver verifies
+the effective affinity at startup and after live changes. If an update fails,
+it attempts to restore each affected thread's previous mask on both arms and
+reports any rollback failure. A successful change is included in exported
+driver configurations. Swapping cores between arms requires a reconnect so
+neither arm has to share a pinned core during the change.
+
+Applying a saved change to an idle, connected follower via `apply_settings`
+requires the Studio Web companion `feat/apply-saved-robot-settings`. Without
+it, reconnect the driver to use the saved settings. The separate Web branch
+`feat/avoid-isolated-cpus` keeps Studio background work off isolated cores;
+it is not required for driver pinning.
+
 ## URDF Model
 
 Bundled FR3 description for the PhysicalAI Studio 3D viewer:

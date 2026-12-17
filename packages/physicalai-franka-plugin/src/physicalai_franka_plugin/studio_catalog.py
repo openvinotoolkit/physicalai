@@ -46,6 +46,7 @@ from physicalai_franka_plugin.constants import (
     validate_auto_home,
 )
 from physicalai_franka_plugin.gello import validate_gello_ports
+from physicalai_franka_plugin.robot import MAX_CPU, unavailable_cpus
 
 if TYPE_CHECKING:
     from typing import Protocol
@@ -69,6 +70,76 @@ _AUTO_HOME_DESCRIPTION = (
     "Whether Auto-home starts switched on in a session with this robot. It can still be switched "
     "in the session, next to Teleoperate. Needs a home pose."
 )
+_CONTROL_CPU_DESCRIPTION = (
+    "CPU affinity for the arm's 1 kHz control loop. Specify a single core (5), "
+    "a comma-separated list (5,6,7,8), or a range (5-8). Leave empty for unrestricted scheduling."
+)
+
+
+def _control_cpu_text(value: object) -> object:
+    """Read a control CPU saved as a number, or as nothing, as the form's text.
+
+    Returns:
+        The number as text, an empty string for ``None``, otherwise the value as it is.
+    """
+    if value is None:
+        return ""
+    return str(value) if isinstance(value, int) else value
+
+
+def _cpu_range(part: str) -> range:
+    """Read one entry of the form's control CPUs: a core number, or a range of them like ``5-8``.
+
+    Returns:
+        The cores it names.
+
+    Raises:
+        ValueError: If it is neither, or names a core beyond ``MAX_CPU``.
+    """
+    bounds = [bound.strip() for bound in part.split("-")]
+    if not all(bound.isascii() and bound.isdecimal() for bound in bounds):
+        raise ValueError(part)
+    first, *rest = map(int, bounds)
+    last = rest[0] if rest else first
+    if len(rest) > 1 or first > last or last > MAX_CPU:
+        raise ValueError(part)
+    return range(first, last + 1)
+
+
+def _parse_control_cpus(value: str) -> list[int] | None:
+    """Read the form's control CPUs; an empty value means the control loop is not pinned.
+
+    Returns:
+        The core numbers in ascending order, or ``None``.
+
+    Raises:
+        ValueError: If the value is not core numbers and ranges separated by commas.
+    """
+    if not value.strip():
+        return None
+    try:
+        return sorted({core for part in value.split(",") for core in _cpu_range(part)})
+    except ValueError as exc:
+        msg = "Control CPU must be core numbers or ranges separated by commas, like '24', '5,6,7,8' or '5-8'"
+        raise ValueError(msg) from exc
+
+
+async def _check_pinnable_cpus(*groups: list[int] | None) -> None:
+    """Check all requested cores in one background operation.
+
+    Raises:
+        ValueError: If this process may not run on one of them.
+    """
+    cpus = {cpu for group in groups if group for cpu in group}
+    if not cpus:
+        return
+    unusable = await asyncio.to_thread(unavailable_cpus, cpus)
+    if unusable:
+        msg = (
+            f"The control loop cannot be pinned to CPU {', '.join(map(str, unusable))}: Studio may not run there. "
+            "Choose other cores, or leave Control CPU empty."
+        )
+        raise ValueError(msg)
 
 
 def _parse_home_pose(value: str) -> list[float] | None:
@@ -227,6 +298,12 @@ class FrankaFR3Payload(BaseModel):
         description=_AUTO_HOME_DESCRIPTION,
         json_schema_extra=robot_field_ui({"advanced_configuration": True}),  # pyrefly: ignore[bad-typed-dict-key]
     )
+    control_cpu: str = Field(  # pyrefly: ignore[no-matching-overload]
+        default="",
+        title="Control CPU",
+        description=_CONTROL_CPU_DESCRIPTION,
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),  # pyrefly: ignore[bad-typed-dict-key]
+    )
 
     model_config = ConfigDict(
         json_schema_extra=robot_payload_ui(  # pyrefly: ignore[bad-argument-type]
@@ -247,6 +324,17 @@ class FrankaFR3Payload(BaseModel):
     @classmethod
     def _check_home_pose(cls, value: str) -> str:
         _parse_home_pose(value)
+        return value
+
+    @field_validator("control_cpu", mode="before")
+    @classmethod
+    def _read_control_cpu(cls, value: object) -> object:
+        return _control_cpu_text(value)
+
+    @field_validator("control_cpu")
+    @classmethod
+    def _check_control_cpu(cls, value: str) -> str:
+        _parse_control_cpus(value)
         return value
 
     @model_validator(mode="after")
@@ -298,6 +386,18 @@ class BimanualFrankaFR3Payload(BaseModel):
         description=_AUTO_HOME_DESCRIPTION,
         json_schema_extra=robot_field_ui({"advanced_configuration": True}),
     )
+    left_control_cpu: str = Field(  # pyrefly: ignore[no-matching-overload]
+        default="",
+        title="Left control CPU",
+        description=f"{_CONTROL_CPU_DESCRIPTION} The two arms must not share a core.",
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
+    right_control_cpu: str = Field(  # pyrefly: ignore[no-matching-overload]
+        default="",
+        title="Right control CPU",
+        description=f"{_CONTROL_CPU_DESCRIPTION} The two arms must not share a core.",
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
 
     model_config = ConfigDict(
         json_schema_extra=robot_payload_ui(  # pyrefly: ignore[bad-argument-type]
@@ -326,6 +426,17 @@ class BimanualFrankaFR3Payload(BaseModel):
         _parse_home_pose(value)
         return value
 
+    @field_validator("left_control_cpu", "right_control_cpu", mode="before")
+    @classmethod
+    def _read_control_cpu(cls, value: object) -> object:
+        return _control_cpu_text(value)
+
+    @field_validator("left_control_cpu", "right_control_cpu")
+    @classmethod
+    def _check_control_cpu(cls, value: str) -> str:
+        _parse_control_cpus(value)
+        return value
+
     @model_validator(mode="after")
     def _validate_configuration(self) -> Self:
         validate_auto_home(self.auto_home, has_pose=bool(self.home_pose.strip()))
@@ -334,6 +445,10 @@ class BimanualFrankaFR3Payload(BaseModel):
             raise ValueError(msg)
         if self.left_host == self.right_host:
             msg = "left_host and right_host must be different"
+            raise ValueError(msg)
+        left, right = _parse_control_cpus(self.left_control_cpu), _parse_control_cpus(self.right_control_cpu)
+        if left and right and set(left) & set(right):
+            msg = "left_control_cpu and right_control_cpu must not share a core"
             raise ValueError(msg)
         return self
 
@@ -531,6 +646,8 @@ async def _build_franka_fr3_driver(
     if isinstance(raw, BaseModel) and type(raw) is not FrankaFR3Payload:
         raw = raw.model_dump()
     validated = raw if isinstance(raw, FrankaFR3Payload) else FrankaFR3Payload.model_validate(raw)
+    cpus = _parse_control_cpus(validated.control_cpu)
+    await _check_pinnable_cpus(cpus)
     host = validated.connection_string
     resolved = await factory.find_port(SerialPortInfo(connection_string=host, serial_number=None))
     if resolved:
@@ -545,6 +662,7 @@ async def _build_franka_fr3_driver(
         gripper_speed_m_s=validated.gripper_speed_m_s,
         home_pose_deg=_parse_home_pose(validated.home_pose),
         auto_home=validated.auto_home,
+        cpu=cpus,
     )
 
 
@@ -556,6 +674,9 @@ async def _build_bimanual_franka_fr3_driver(
     if isinstance(raw, BaseModel) and type(raw) is not BimanualFrankaFR3Payload:
         raw = raw.model_dump()
     validated = raw if isinstance(raw, BimanualFrankaFR3Payload) else BimanualFrankaFR3Payload.model_validate(raw)
+    left_cpus = _parse_control_cpus(validated.left_control_cpu)
+    right_cpus = _parse_control_cpus(validated.right_control_cpu)
+    await _check_pinnable_cpus(left_cpus, right_cpus)
     left_host = await factory.find_port(SerialPortInfo(connection_string=validated.left_host, serial_number=None))
     right_host = await factory.find_port(SerialPortInfo(connection_string=validated.right_host, serial_number=None))
     common_args = {
@@ -569,8 +690,16 @@ async def _build_bimanual_franka_fr3_driver(
         "auto_home": validated.auto_home,
     }
     return BimanualFrankaFR3(
-        left=FrankaFR3(host=left_host or validated.left_host, **common_args),
-        right=FrankaFR3(host=right_host or validated.right_host, **common_args),
+        left=FrankaFR3(
+            host=left_host or validated.left_host,
+            cpu=left_cpus,
+            **common_args,
+        ),
+        right=FrankaFR3(
+            host=right_host or validated.right_host,
+            cpu=right_cpus,
+            **common_args,
+        ),
     )
 
 

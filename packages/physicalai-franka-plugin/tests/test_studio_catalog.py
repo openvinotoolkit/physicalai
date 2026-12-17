@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -464,6 +465,65 @@ async def test_auto_home_default_reaches_the_driver_studio_rebuilds() -> None:
 
     duo = BimanualFrankaFR3Payload(left_host="172.16.0.2", right_host="172.16.0.3", auto_home=True)
     assert (await _build_bimanual_franka_fr3_driver(_StubRobot(duo), _StubFactory())).auto_home is True
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(not hasattr(os, "sched_setaffinity"), reason="CPU affinity is Linux only")
+async def test_control_cpu_reaches_the_driver_studio_rebuilds(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    from physicalai_franka_plugin import studio_catalog
+    from physicalai_franka_plugin.studio_catalog import (
+        BimanualFrankaFR3Payload,
+        FrankaFR3Payload,
+        _build_bimanual_franka_fr3_driver,
+        _build_franka_fr3_driver,
+    )
+    from pydantic import ValidationError
+
+    from physicalai.config import Config
+
+    loop_thread = threading.get_ident()
+    probes = []
+
+    def probe(cores: set[int]) -> list[int]:
+        assert threading.get_ident() != loop_thread
+        probes.append(cores)
+        return sorted(cpu for cpu in cores if cpu >= 8)
+
+    monkeypatch.setattr(studio_catalog, "unavailable_cpus", probe)
+
+    async def cpus(control_cpu: object) -> tuple[int, ...] | None:
+        payload = {"connection_string": "172.16.0.2", "control_cpu": control_cpu}
+        driver = await _build_franka_fr3_driver(_StubRobot(payload), _StubFactory())
+        # Studio's robot worker rebuilds the driver from its exported config.
+        return Config.from_instance(driver).instantiate().cpus
+
+    assert await cpus("3") == (3,)
+    assert await cpus("5,6,7") == (5, 6, 7)
+    assert await cpus("4-7") == (4, 5, 6, 7)
+    assert await cpus(" 6 - 7, 1 ,6") == (1, 6, 7)
+    # An emptied field, a robot saved before the setting existed, and one saved when it was a number.
+    assert await cpus(" ") is None
+    assert await cpus(None) is None
+    assert await cpus(3) == (3,)
+    saved = await _build_franka_fr3_driver(_StubRobot({"connection_string": "172.16.0.2"}), _StubFactory())
+    assert saved.cpus is None
+
+    with pytest.raises(ValueError, match="cannot be pinned to CPU 8, 9"):
+        await cpus("7-9")
+    for invalid in ("five", "5-", "8-5", "1-2-3", "5,,6", "-1", "0-99999", "+3", "1_2"):
+        with pytest.raises(ValidationError, match="core numbers or ranges"):
+            FrankaFR3Payload(connection_string="172.16.0.2", control_cpu=invalid)
+
+    hosts = {"left_host": "172.16.0.2", "right_host": "172.16.0.3"}
+    duo = BimanualFrankaFR3Payload(**hosts, left_control_cpu="2", right_control_cpu="3-4")
+    probes.clear()
+    arms = await _build_bimanual_franka_fr3_driver(_StubRobot(duo), _StubFactory())
+    assert probes == [{2, 3, 4}]
+    assert (arms.left.cpus, arms.right.cpus) == ((2,), (3, 4))
+    with pytest.raises(ValidationError, match="must not share a core"):
+        BimanualFrankaFR3Payload(**hosts, left_control_cpu="2-4", right_control_cpu="4,5")
 
 
 @pytest.mark.anyio

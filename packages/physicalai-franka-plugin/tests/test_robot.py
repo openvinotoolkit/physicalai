@@ -8,6 +8,7 @@ from __future__ import annotations
 import gc
 import importlib.util
 import multiprocessing
+import os
 import queue
 import re
 import sys
@@ -81,6 +82,13 @@ class TestFrankaFR3Construction:
             ({"control_mode": "velocity"}, "Invalid control_mode"),
             ({"dynamics_factor": 0.0}, "dynamics_factor"),
             ({"dynamics_factor": True}, "dynamics_factor"),
+            ({"cpu": []}, "cpu must be"),
+            ({"cpu": [2, -1]}, "cpu must be"),
+            ({"cpu": True}, "cpu must be"),
+            ({"cpu": "12"}, "cpu must be"),
+            ({"cpu": [3.9]}, "cpu must be"),
+            ({"cpu": [False]}, "cpu must be"),
+            ({"cpu": ["4"]}, "cpu must be"),
             ({"gripper_force_n": 0.0}, "gripper_force_n"),
             ({"joint_limits": "nope"}, "joint limits"),
             ({"home_pose_deg": [0.0] * 6}, "7 joint angles"),
@@ -463,6 +471,95 @@ def test_commanding_the_measured_width_does_not_release_a_grasp() -> None:
         follower.disconnect()
     assert held[7] == pytest.approx(0.03)
     assert moves.value == 0
+
+
+@pytest.mark.skipif(not hasattr(os, "sched_setaffinity"), reason="CPU affinity is Linux only")
+def test_a_running_control_loop_moves_to_a_new_cpu_and_other_settings_need_a_reconnect() -> None:
+    allowed = frozenset(os.sched_getaffinity(0))
+    cpu = min(allowed)
+
+    def affinities(pid: int) -> set[frozenset[int]]:
+        return {frozenset(os.sched_getaffinity(int(task))) for task in os.listdir(f"/proc/{pid}/task")}
+
+    def settings(**changed) -> dict:
+        """The config of a driver built like the follower, with some settings changed."""
+        return Config.from_instance(_process_follower(_FakeControl(START), **changed)).to_dict()
+
+    follower = _process_follower(_FakeControl(START))
+    follower.connect()
+    try:
+        pid = follower._arm.pid  # noqa: SLF001
+        assert affinities(pid) == {allowed}
+        assert follower.apply_settings(settings(cpu=cpu))
+        assert affinities(pid) == {frozenset({cpu})}  # every thread of the control process
+        assert not follower.apply_settings(settings(dynamics_factor=0.5))  # needs a reconnect
+        assert follower.cpus == (cpu,)
+        assert affinities(pid) == {frozenset({cpu})}
+        several = sorted(allowed)[:2]  # the same core again where only one is allowed
+        assert follower.apply_settings(settings(cpu=several))
+        assert affinities(pid) == {frozenset(several)}
+        assert Config.from_instance(follower).instantiate().cpus == tuple(several)
+        follower.set_cpu(None)
+        assert affinities(pid) == {allowed}
+        assert Config.from_instance(follower).instantiate().cpus is None
+    finally:
+        follower.disconnect()
+
+
+@pytest.mark.skipif(not hasattr(os, "sched_setaffinity"), reason="CPU affinity is Linux only")
+def test_control_cpu_startup_rejects_a_partial_mask(monkeypatch: pytest.MonkeyPatch) -> None:
+    cpu = min(os.sched_getaffinity(0))
+    follower = _process_follower(_FakeControl(START), cpu=[cpu, cpu + 1])
+    monkeypatch.setattr(os, "sched_setaffinity", lambda tid, mask: None)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda tid: {cpu})
+    try:
+        with pytest.raises(ConnectionError, match="requested CPUs"):
+            follower.connect()
+    finally:
+        follower.disconnect()
+
+
+@pytest.mark.skipif(not hasattr(os, "sched_setaffinity"), reason="CPU affinity is Linux only")
+def test_cpu_probe_reports_partial_masks_and_restores_the_caller() -> None:
+    allowed = os.sched_getaffinity(0)
+    unavailable = (os.cpu_count() or 1) + 64
+    assert franka.unavailable_cpus({min(allowed), unavailable}) == [unavailable]
+    assert franka.unavailable_cpus({unavailable}) == [unavailable]
+    assert os.sched_getaffinity(0) == allowed
+
+
+def test_control_cpu_requires_affinity_support_only_for_explicit_masks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(os, "sched_setaffinity", raising=False)
+    arm = FrankaFR3("left")
+    arm.set_cpu(None)
+    with pytest.raises(ValueError, match="affinity support"):
+        arm.set_cpu(1)
+    with pytest.raises(ValueError, match="affinity support"):
+        FrankaFR3("left", cpu=1)
+    assert arm.cpus is None
+
+
+@pytest.mark.parametrize("rollback_failure", [False, True])
+def test_partial_cpu_mask_restores_each_thread_or_reports_rollback_failure(
+    monkeypatch: pytest.MonkeyPatch, rollback_failure: bool
+) -> None:
+    masks = {11: {1}, 12: {2}}
+
+    def pin(tid: int, cores: set[int]) -> None:
+        if rollback_failure and cores == {2}:
+            raise OSError("restore denied")
+        masks[tid] = cores - {4} if tid == 12 else cores
+
+    monkeypatch.setattr(os, "sched_setaffinity", pin, raising=False)
+    monkeypatch.setattr(os, "sched_getaffinity", masks.__getitem__, raising=False)
+    monkeypatch.setattr(Path, "iterdir", lambda self: iter([self / "11", self / "12"]))
+    arm = FrankaFR3("left", cpu=[1, 2])
+    monkeypatch.setattr(arm, "_arm", Mock(pid=11))
+    with pytest.raises(OSError, match="rollback failed.*restore denied" if rollback_failure else "requested CPUs"):
+        arm.set_cpu([3, 4])
+    assert masks == {11: {1}, 12: {3} if rollback_failure else {2}}
+    assert arm.cpus == (1, 2)
+    assert Config.from_instance(arm).instantiate().cpus == (1, 2)
 
 
 def test_process_follower_reports_a_reflex_from_the_arm_process() -> None:

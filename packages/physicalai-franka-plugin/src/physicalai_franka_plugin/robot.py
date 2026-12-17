@@ -25,6 +25,7 @@ the robot simply keeps the last torque for that cycle.
 from __future__ import annotations
 
 import contextlib
+import errno
 import gc
 import importlib
 import multiprocessing
@@ -33,6 +34,7 @@ import queue
 import signal
 import tempfile
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -40,7 +42,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 import numpy as np
 from loguru import logger
 
-from physicalai.config import export_config
+from physicalai.config import Config, export_config
 from physicalai_franka_plugin.constants import (
     FR3_GRIPPER_DEFAULT_FORCE_N,
     FR3_GRIPPER_DEFAULT_SPEED_M_S,
@@ -64,6 +66,8 @@ from physicalai_franka_plugin.constants import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from physicalai.capture.frame import Frame
     from physicalai.robot.interface import RobotObservation
 
@@ -216,13 +220,112 @@ class SeqBuffer:
         return None
 
 
-def _isolate_process(cpu: int | None) -> None:
-    """Pin this process to one CPU and lock its memory (best effort, Linux)."""
-    if cpu is not None and hasattr(os, "sched_setaffinity"):
-        try:
-            os.sched_setaffinity(0, {cpu})
-        except (OSError, ValueError) as exc:
-            logger.warning("Could not pin to CPU {}: {}", cpu, exc)
+MAX_CPU = 8191
+
+
+def _require_affinity() -> None:
+    if not hasattr(os, "sched_setaffinity") or not hasattr(os, "sched_getaffinity"):
+        msg = "Explicit Control CPU settings require Linux CPU affinity support."
+        raise ValueError(msg)
+
+
+def unavailable_cpus(cpus: set[int]) -> list[int]:
+    """Probe a combined mask on a worker thread, restoring its original affinity.
+
+    Returns:
+        Requested CPUs excluded from the effective mask.
+
+    Raises:
+        OSError: If the probe or restoration fails unexpectedly.
+    """
+    _require_affinity()
+    original = os.sched_getaffinity(0)
+    try:
+        os.sched_setaffinity(0, cpus)
+    except OSError as exc:
+        if exc.errno != errno.EINVAL:
+            raise
+        return sorted(cpus)
+    try:
+        return sorted(cpus - os.sched_getaffinity(0))
+    finally:
+        _set_affinity(0, original)
+
+
+def _cpu_cores(cpu: int | Iterable[int] | None) -> tuple[int, ...] | None:
+    """Return the cores a ``cpu`` argument names, in ascending order, or ``None`` for no pinning.
+
+    Raises:
+        ValueError: If the IDs are invalid or affinity is unavailable.
+    """
+    if cpu is None:
+        return None
+    values = (cpu,) if isinstance(cpu, int) else cpu
+    if not isinstance(values, Iterable) or isinstance(values, (str, bytes, bytearray)):
+        msg = "cpu must be an integer or a collection of integers."
+        raise ValueError(msg)  # noqa: TRY004 - match invalid core IDs and ranges.
+    cores = tuple(values)
+    if not cores or any(
+        not isinstance(core, int) or isinstance(core, bool) or not 0 <= core <= MAX_CPU for core in cores
+    ):
+        msg = f"cpu must be an integer or a list of integers between 0 and {MAX_CPU}, got {cpu!r}."
+        raise ValueError(msg)
+    _require_affinity()
+    return tuple(sorted(set(cores)))
+
+
+def _set_affinity(tid: int, cpus: set[int]) -> None:
+    os.sched_setaffinity(tid, cpus)
+    _verify_affinity(tid, cpus)
+
+
+def _verify_affinity(tid: int, cpus: set[int]) -> None:
+    effective = os.sched_getaffinity(tid)
+    if effective != cpus:
+        msg = f"Thread {tid}: requested CPUs {sorted(cpus)}, got {sorted(effective)}."
+        raise OSError(msg)
+
+
+def _pin_threads(changes: list[tuple[int, set[int]]]) -> None:
+    """Apply one or both arms' masks, rolling back in reverse order on failure.
+
+    Raises:
+        ProcessLookupError: If the control process exits during the update.
+        OSError: If setting, verifying or restoring a mask fails.
+    """
+    previous: dict[int, set[int]] = {}
+    try:
+        for pid, cpus in changes:
+            for task in Path(f"/proc/{pid}/task").iterdir():
+                tid = int(task.name)
+                try:
+                    original = os.sched_getaffinity(tid)
+                    if original != cpus:
+                        os.sched_setaffinity(tid, cpus)
+                        previous[tid] = original
+                        _verify_affinity(tid, cpus)
+                except ProcessLookupError:
+                    if tid == pid:
+                        raise
+    except (OSError, ValueError, OverflowError) as exc:
+        failures = []
+        for tid, original in reversed(previous.items()):
+            try:
+                _set_affinity(tid, original)
+            except ProcessLookupError:
+                continue  # The thread exited during the update.
+            except (OSError, ValueError, OverflowError) as rollback:
+                failures.append(f"thread {tid}: {rollback}")
+        if failures:
+            msg = f"CPU affinity update failed ({exc}); rollback failed for {'; '.join(failures)}"
+            raise OSError(msg) from exc
+        raise
+
+
+def _isolate_process(cpus: Iterable[int] | None) -> None:
+    """Require the requested affinity; memory locking remains best effort."""
+    if cpus is not None:
+        _pin_threads([(os.getpid(), set(cpus))])
     with contextlib.suppress(OSError, AttributeError):
         import ctypes  # ruff: ignore[PLC0415]
 
@@ -255,7 +358,7 @@ def _arm_process(  # ruff: ignore[C901, PLR0912, PLR0914, PLR0915] - one inline 
     *,
     prepared: Any = None,
     go: Any = None,
-    cpu: int | None = None,
+    cpus: tuple[int, ...] | None = None,
     pylibfranka: Any = None,
     control_mode: str = "impedance",
 ) -> None:
@@ -274,7 +377,6 @@ def _arm_process(  # ruff: ignore[C901, PLR0912, PLR0914, PLR0915] - one inline 
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # the parent stops us via ``stop``
     if pylibfranka is None:
         pylibfranka = importlib.import_module("pylibfranka")
-    _isolate_process(cpu)
     target = SeqBuffer(target_raw)
     state = SeqBuffer(state_raw)
     published = np.zeros(_STATE_SIZE)
@@ -288,6 +390,7 @@ def _arm_process(  # ruff: ignore[C901, PLR0912, PLR0914, PLR0915] - one inline 
     # wall-clock time since the previous read, torque sent (7; zeros in position mode)
     history = np.full((_HISTORY, 23), np.nan)
     try:  # any FCI error ends the loop and is reported
+        _isolate_process(cpus)
         # Warm up the tracker's code paths before the 1 kHz deadline starts.
         JerkLimitedTracker(np.zeros(7), np.ones(7), np.ones(7), np.ones(7)).step(np.ones(7), _PERIOD_S)
         robot = pylibfranka.Robot(host, getattr(pylibfranka.RealtimeConfig, realtime_config))
@@ -542,7 +645,9 @@ class FrankaFR3:
         auto_home: Whether an application that can send the arm home on its
             own, such as Studio's Auto-home, should start with that switched
             on. Requires a configured home pose when enabled. The driver only reports it.
-        cpu: CPU core to pin the control process to (Linux), or ``None``.
+        cpu: CPU core to pin the control process to (Linux), a list of cores
+            it may run on, or ``None``. See :meth:`set_cpu` to change it while
+            connected.
         rt_priority: SCHED_FIFO priority of the control loop (Linux).
 
     Raises:
@@ -568,7 +673,7 @@ class FrankaFR3:
         limit_margin_deg: float = 5.0,
         home_pose_deg: list[float] | np.ndarray | None = None,
         auto_home: bool = False,
-        cpu: int | None = None,
+        cpu: int | list[int] | None = None,
         rt_priority: int = 80,
     ) -> None:
         """Initialize the Franka Research 3 driver.
@@ -611,7 +716,7 @@ class FrankaFR3:
         self._home_pose_deg = None if home_pose_deg is None else fr3_home_pose_deg(home_pose_deg, self._limits_deg)
         validate_auto_home(auto_home, has_pose=self._home_pose_deg is not None)
         self._auto_home = auto_home
-        self._cpu = cpu
+        self._cpus = _cpu_cores(cpu)
         self._rt_priority = rt_priority
 
         # Overridable for tests (a "fork" context lets the children use injected fakes).
@@ -658,7 +763,8 @@ class FrankaFR3:
         return self._control_mode
 
     def _physicalai_normalize_captured_init_args(self, init_args: dict[str, object]) -> None:
-        """Export the validated snapshot, not a caller-owned NumPy array."""
+        """Keep the captured recipe in sync with verified CPU changes and snapshot the pose."""
+        self._export_args = init_args
         if self._home_pose_deg is not None:
             init_args["home_pose_deg"] = self._home_pose_deg.tolist()
 
@@ -688,6 +794,78 @@ class FrankaFR3:
     def auto_home(self) -> bool:
         """Whether going home automatically should start switched on; it needs ``home_positions``."""
         return self._auto_home
+
+    @property
+    def cpus(self) -> tuple[int, ...] | None:
+        """CPU cores the control process is pinned to, in ascending order, or ``None`` when it is not pinned."""
+        return self._cpus
+
+    def set_cpu(self, cpu: int | Iterable[int] | None) -> None:
+        """Pin the control process to ``cpu``, or with ``None`` let it run on any CPU this process may use.
+
+        ``cpu`` is one core or several, as for the constructor. A running
+        control loop moves at once, which can make one of its cycles late, so
+        do it while the arm is at rest. Otherwise the next :meth:`connect`
+        starts the loop there. If the running control process cannot run on
+        ``cpu``, the update raises ``OSError`` and reports any rollback failure.
+        """
+        self._update_cpus([(self, _cpu_cores(cpu))])
+
+    @staticmethod
+    def _update_cpus(updates: list[tuple[FrankaFR3, tuple[int, ...] | None]]) -> None:
+        changes = []
+        for driver, cores in updates:
+            arm = driver._arm  # noqa: SLF001 - atomic update across instances of this class
+            if arm is not None and arm.is_alive() and (cores or driver.cpus):
+                changes.append((arm.pid, set(cores) if cores else os.sched_getaffinity(0)))
+        _pin_threads(changes)
+        for driver, cores in updates:
+            driver._cpus = cores  # noqa: SLF001
+            driver._export_args["cpu"] = list(cores) if cores else None  # noqa: SLF001
+
+    def apply_paired_cpus(self, other: FrankaFR3, left: int | list[int] | None, right: int | list[int] | None) -> bool:
+        """Apply disjoint masks together.
+
+        Returns:
+            False for a cyclic handoff requiring reconnect, otherwise True.
+
+        Raises:
+            ValueError: If the requested masks overlap or contain invalid IDs.
+        """
+        first, second = _cpu_cores(left), _cpu_cores(right)
+        if set(first or ()).intersection(second or ()):
+            msg = "left and right FR3 arms must pin their control loops to different CPUs."
+            raise ValueError(msg)
+        updates = [(self, first), (other, second)]
+        if set(first or ()).intersection(other.cpus or ()):
+            if set(second or ()).intersection(self.cpus or ()):
+                return False
+            updates.reverse()
+        self._update_cpus(updates)
+        return True
+
+    def can_apply_settings(self, config: Mapping[str, Any]) -> bool:
+        """Return whether :meth:`apply_settings` can take ``config`` without a reconnect."""
+        own = Config.from_instance(self)
+        ours = {name: value for name, value in own.init_args.items() if name != "cpu"}
+        theirs = {name: value for name, value in (config.get("init_args") or {}).items() if name != "cpu"}
+        return config.get("class_path") == own.class_path and ours == theirs
+
+    def apply_settings(self, config: Mapping[str, Any]) -> bool:
+        """Take the settings of a ``FrankaFR3`` configured as ``config``, if that needs no reconnect.
+
+        ``config`` is that driver's ``physicalai.config`` dict. Only ``cpu``
+        can change while connected (see :meth:`set_cpu`); an application calls
+        this when a robot's settings were saved while it is running.
+
+        Returns:
+            ``True`` if this driver now runs with those settings; ``False``,
+            with nothing changed, if it has to be reconnected to get them.
+        """
+        if not self.can_apply_settings(config):
+            return False
+        self.set_cpu((config.get("init_args") or {}).get("cpu"))
+        return True
 
     @property
     def joint_names(self) -> list[str]:
@@ -791,7 +969,7 @@ class FrankaFR3:
             kwargs={
                 "prepared": self._prepared,
                 "go": self._go,
-                "cpu": self._cpu,
+                "cpus": self._cpus,
                 "pylibfranka": self._pylibfranka,
                 "control_mode": self._control_mode,
             },

@@ -7,13 +7,15 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from physicalai.config import export_config
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from physicalai.capture.frame import Frame
     from physicalai.robot.interface import RobotObservation
     from physicalai_franka_plugin.robot import FrankaFR3
@@ -47,13 +49,16 @@ class BimanualFrankaFR3:
         """Initialize the bimanual driver.
 
         Raises:
-            ValueError: If the arms do not use the same gripper layout or host.
+            ValueError: If the arms do not use the same gripper layout, or share a host or a control CPU core.
         """
         if left.gripper_enabled != right.gripper_enabled:
             msg = "Both FR3 arms must use the same gripper_enabled layout."
             raise ValueError(msg)
         if left.host == right.host:
             msg = "left and right FR3 arms must use different FCI hosts."
+            raise ValueError(msg)
+        if left.cpus is not None and right.cpus is not None and set(left.cpus) & set(right.cpus):
+            msg = "left and right FR3 arms must pin their control loops to different CPUs."
             raise ValueError(msg)
         self._left = left
         self._right = right
@@ -97,6 +102,23 @@ class BimanualFrankaFR3:
     def auto_home(self) -> bool:
         """Whether going home automatically should start switched on: only when both arms ask for it."""
         return self._left.auto_home and self._right.auto_home
+
+    def apply_settings(self, config: Mapping[str, Any]) -> bool:
+        """Take the settings of a ``BimanualFrankaFR3`` configured as ``config``, if neither arm needs a reconnect.
+
+        See :meth:`FrankaFR3.apply_settings`: only each arm's ``cpu`` can change while connected.
+
+        Returns:
+            ``True`` if both arms now run with those settings; ``False``, with
+            nothing changed, if the driver has to be reconnected to get them.
+        """
+        arms = config.get("init_args") or {}
+        left, right = arms.get("left"), arms.get("right")
+        if left is None or right is None:
+            return False
+        if not (self._left.can_apply_settings(left) and self._right.can_apply_settings(right)):
+            return False
+        return self._left.apply_paired_cpus(self._right, left["init_args"].get("cpu"), right["init_args"].get("cpu"))
 
     def connect(self) -> None:
         """Connect both arms, rolling both back on failure.
