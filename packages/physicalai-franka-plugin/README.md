@@ -181,8 +181,18 @@ changes on `feat/auto-home`. Installing the plugin alone does not add these cont
 
 `FrankaFR3(home_pose_deg=[...])` takes seven joint angles in degrees and
 reports them as `home_positions`, in the order of `joint_names`. The gripper
-element is NaN: going home leaves the gripper as it is. The driver only
-reports the pose; it never moves there by itself.
+element is NaN so the arm trajectory preserves the last hand command.
+By default, Studio commands the hand to open to 80 mm while the arm moves
+home. After a successful move, homing accepts a fresh width of at least
+76.5 mm if the hand reports no grasp. This tolerance does not affect
+ordinary gripper commands. **Held objects may drop along the path.** Studio reports an opening
+failure or timeout without stopping the arm. The arm may reach home with
+the object still held.
+
+Turn off **Open gripper while homing** in the FR3 advanced settings
+(`open_gripper_on_home=False`) to keep the last hand command during both
+**Send To Home Pose** and **Auto-home**. Reload a connected environment
+after saving. For a bimanual FR3 the setting applies to both hands.
 
 In Studio, the FR3's advanced **Home Pose** setting holds the angles separated
 by commas. It defaults to the FR3's standard home, `0, -45, 0, -135, 0, 90, 45`;

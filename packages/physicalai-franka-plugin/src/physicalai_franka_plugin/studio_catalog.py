@@ -70,6 +70,11 @@ _AUTO_HOME_DESCRIPTION = (
     "Whether Auto-home starts switched on in a session with this robot. It can still be switched "
     "in the session, next to Teleoperate. Needs a home pose."
 )
+_OPEN_GRIPPER_ON_HOME_DESCRIPTION = (
+    "Open the gripper during Send To Home Pose and Auto-home. A held object may drop along the path. "
+    "Homing continues if opening fails. "
+    "Turn off to keep the last gripper command."
+)
 _CONTROL_CPU_DESCRIPTION = (
     "CPU affinity for the arm's 1 kHz control loop. Specify a single core (5), "
     "a comma-separated list (5,6,7,8), or a range (5-8). Leave empty for unrestricted scheduling."
@@ -298,6 +303,12 @@ class FrankaFR3Payload(BaseModel):
         description=_AUTO_HOME_DESCRIPTION,
         json_schema_extra=robot_field_ui({"advanced_configuration": True}),  # pyrefly: ignore[bad-typed-dict-key]
     )
+    open_gripper_on_home: bool = Field(  # pyrefly: ignore[no-matching-overload]
+        default=True,
+        title="Open gripper while homing",
+        description=_OPEN_GRIPPER_ON_HOME_DESCRIPTION,
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
     control_cpu: str = Field(  # pyrefly: ignore[no-matching-overload]
         default="",
         title="Control CPU",
@@ -384,6 +395,12 @@ class BimanualFrankaFR3Payload(BaseModel):
         default=False,
         title="Auto-home by default",
         description=_AUTO_HOME_DESCRIPTION,
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
+    open_gripper_on_home: bool = Field(  # pyrefly: ignore[no-matching-overload]
+        default=True,
+        title="Open gripper while homing",
+        description=f"{_OPEN_GRIPPER_ON_HOME_DESCRIPTION} Applies to both hands.",
         json_schema_extra=robot_field_ui({"advanced_configuration": True}),
     )
     left_control_cpu: str = Field(  # pyrefly: ignore[no-matching-overload]
@@ -662,6 +679,7 @@ async def _build_franka_fr3_driver(
         gripper_speed_m_s=validated.gripper_speed_m_s,
         home_pose_deg=_parse_home_pose(validated.home_pose),
         auto_home=validated.auto_home,
+        open_gripper_on_home=validated.open_gripper_on_home,
         cpu=cpus,
     )
 
@@ -688,6 +706,7 @@ async def _build_bimanual_franka_fr3_driver(
         "gripper_speed_m_s": validated.gripper_speed_m_s,
         "home_pose_deg": _parse_home_pose(validated.home_pose),
         "auto_home": validated.auto_home,
+        "open_gripper_on_home": validated.open_gripper_on_home,
     }
     return BimanualFrankaFR3(
         left=FrankaFR3(

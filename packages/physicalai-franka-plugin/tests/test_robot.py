@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import importlib.util
 import multiprocessing
@@ -142,7 +143,11 @@ class TestFrankaFR3Construction:
         np.testing.assert_array_equal(arm_only.home_positions, home)
         with_hand = FrankaFR3("172.16.0.2", home_pose_deg=home).home_positions
         np.testing.assert_array_equal(with_hand[:7], home)
-        assert np.isnan(with_hand[7])  # going home leaves the gripper as it is
+        assert np.isnan(with_hand[7])  # the trajectory preserves the preparation command
+        assert arm_only.pre_home_positions is None
+        preparation = FrankaFR3("172.16.0.2", home_pose_deg=home).pre_home_positions
+        assert np.isnan(preparation[:7]).all()
+        assert preparation[7] == FR3_GRIPPER_WIDTH_RANGE_M[1]
 
     def test_exports_recipe(self) -> None:
         robot = FrankaFR3("172.16.0.2", gripper_enabled=False)
@@ -448,6 +453,37 @@ def test_hand_follows_widths_above_half_open_and_grasps_at_or_below(monkeypatch:
     width = _run_hand(monkeypatch, _Hand(), 0.06, 0.0402, 0.04, 0.01, 0.045, 0.048, 0.06)
     assert calls == [("move", 0.06), ("move", 0.0402), ("grasp", 0.0), ("move", 0.06)]
     assert width == 0.06
+
+
+@pytest.mark.parametrize(
+    ("measured", "grasped", "accepted"),
+    [
+        (0.08, False, True), (0.077, False, True), (0.0765, False, True),
+        (0.0764, False, False), (0.077, True, False), (float("nan"), False, False),
+    ],
+)
+def test_home_requires_fresh_hand_feedback_even_if_cached_open(measured: float, grasped: bool, accepted: bool) -> None:
+    class _Hand(_SlowGripper):
+        def move(self, width: float, speed: float) -> bool:
+            self.width = measured
+            return True
+
+        def read_once(self) -> SimpleNamespace:
+            return SimpleNamespace(width=self.width, is_grasped=grasped)
+
+    follower = _process_follower(_FakeControl(START), gripper_enabled=True)
+    follower._gripper_factory = _Hand  # noqa: SLF001
+    follower.connect()
+    try:
+        if not accepted:
+            with pytest.raises(RuntimeError, match="did not open fully"):
+                asyncio.run(follower.prepare_home())
+            assert np.isfinite(follower.get_observation().joint_positions[-1])
+        else:
+            asyncio.run(follower.prepare_home())
+            assert follower.get_observation().joint_positions[-1] == pytest.approx(measured)
+    finally:
+        follower.disconnect()
 
 
 def test_commanding_the_measured_width_does_not_release_a_grasp() -> None:

@@ -458,13 +458,23 @@ async def test_auto_home_default_reaches_the_driver_studio_rebuilds() -> None:
     # A robot saved before the setting existed has no ``auto_home`` in its payload.
     saved = await _build_franka_fr3_driver(_StubRobot({"connection_string": "172.16.0.2"}), _StubFactory())
     assert saved.auto_home is False
+    assert Config.from_instance(saved).instantiate().pre_home_positions is not None
 
-    enabled = FrankaFR3Payload(connection_string="172.16.0.2", auto_home=True)
+    enabled = FrankaFR3Payload(connection_string="172.16.0.2", auto_home=True, open_gripper_on_home=False)
     driver = await _build_franka_fr3_driver(_StubRobot(enabled), _StubFactory())
-    assert Config.from_instance(driver).instantiate().auto_home is True
+    rebuilt = Config.from_instance(driver).instantiate()
+    assert rebuilt.auto_home is True
+    assert rebuilt.pre_home_positions is None
+    assert rebuilt.home_positions is not None
+    await rebuilt.prepare_home()  # no hand connection required when disabled
 
-    duo = BimanualFrankaFR3Payload(left_host="172.16.0.2", right_host="172.16.0.3", auto_home=True)
-    assert (await _build_bimanual_franka_fr3_driver(_StubRobot(duo), _StubFactory())).auto_home is True
+    duo = BimanualFrankaFR3Payload(
+        left_host="172.16.0.2", right_host="172.16.0.3", auto_home=True, open_gripper_on_home=False
+    )
+    arms = await _build_bimanual_franka_fr3_driver(_StubRobot(duo), _StubFactory())
+    assert arms.auto_home is True
+    assert arms.pre_home_positions is None
+    await arms.prepare_home()
 
 
 @pytest.mark.anyio

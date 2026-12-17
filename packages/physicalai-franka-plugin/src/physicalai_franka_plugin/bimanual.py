@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -97,6 +98,21 @@ class BimanualFrankaFR3:
         if left is None or right is None:
             return None
         return np.concatenate([left, right])
+
+    @property
+    def pre_home_positions(self) -> np.ndarray | None:
+        """Open both hands independently of the arm trajectories."""
+        left, right = self._left.pre_home_positions, self._right.pre_home_positions
+        if left is None or right is None:
+            return None
+        return np.concatenate([left, right])
+
+    async def prepare_home(self) -> None:
+        """Monitor both hand openings while the arms move home."""
+        results = await asyncio.gather(self._left.prepare_home(), self._right.prepare_home(), return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     @property
     def auto_home(self) -> bool:

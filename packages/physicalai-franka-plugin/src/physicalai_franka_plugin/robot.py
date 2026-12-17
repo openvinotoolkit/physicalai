@@ -24,6 +24,7 @@ the robot simply keeps the last torque for that cycle.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import errno
 import gc
@@ -72,6 +73,8 @@ if TYPE_CHECKING:
     from physicalai.robot.interface import RobotObservation
 
 _GRIPPER_COMMAND_EPSILON_M = 5e-4
+_HOME_OPEN_TOLERANCE_M = 0.0035  # Allow settling around 77 mm after an 80 mm command.
+_HOME_OPEN_TIMEOUT_S = 6.0
 _ARM_READY_TIMEOUT_S = 15.0
 _DISCONNECT_JOIN_TIMEOUT_S = 5.0
 _HISTORY = 500  # cycles kept for the post-mortem dump
@@ -556,6 +559,25 @@ def _hand_confirmed(gripper: Any, width: Any, host: str, target: float, speed: f
     return True
 
 
+def _open_for_home(gripper: Any, width: Any, speed: float, deadline: float) -> str | None:
+    """Return a failure reason unless the hand confirms the requested opening."""
+    target = FR3_GRIPPER_WIDTH_RANGE_M[1]
+    if time.monotonic() >= deadline:
+        return "Gripper open request expired"
+    try:
+        if not gripper.move(target, speed):
+            return "Franka Hand rejected the open command"
+        measured = gripper.read_once()
+        if not np.isfinite(measured.width) or measured.width < 0:
+            return "Franka Hand did not open fully (invalid width feedback)"
+        width.value = float(measured.width)
+    except Exception as exc:  # noqa: BLE001 - send device errors back to the caller
+        return str(exc) or type(exc).__name__
+    if measured.is_grasped or width.value < target - _HOME_OPEN_TOLERANCE_M:
+        return f"Franka Hand did not open fully (width {width.value:.4f} m)"
+    return None
+
+
 def _gripper_process(
     host: str,
     commands: Any,
@@ -564,11 +586,13 @@ def _gripper_process(
     force_n: float,
     *,
     startup: Any = None,
+    home_results: Any = None,
     factory: Any = None,
 ) -> None:
     """Drive one Franka Hand in its own process (``pylibfranka`` blocks with the GIL held).
 
-    Commands are target widths in meters; ``None`` ends the process. A width
+    Commands are target widths in meters, or (request ID, deadline) for a
+    confirmed home opening; ``None`` ends the process. A width
     above ``FR3_GRIPPER_GRASP_BELOW_M`` moves the fingers there. One at or
     below it grasps with ``force_n``, closing until the fingers meet an object
     (anything between fully closed and open counts as grasped, so it is held);
@@ -596,6 +620,13 @@ def _gripper_process(
             with contextlib.suppress(Exception):
                 gripper.stop()
             return
+        if isinstance(target, tuple):
+            request, deadline = target
+            error = _open_for_home(gripper, width, speed_m_s, deadline)
+            if error is None:
+                grasping = False
+            home_results.put((request, error))
+            continue
         if grasping and target <= FR3_GRIPPER_RELEASE_ABOVE_M:
             continue  # keep the grasp until the command clearly opens
         measured = float(width.value)
@@ -645,6 +676,7 @@ class FrankaFR3:
         auto_home: Whether an application that can send the arm home on its
             own, such as Studio's Auto-home, should start with that switched
             on. Requires a configured home pose when enabled. The driver only reports it.
+        open_gripper_on_home: Open the hand during manual and automatic homing.
         cpu: CPU core to pin the control process to (Linux), a list of cores
             it may run on, or ``None``. See :meth:`set_cpu` to change it while
             connected.
@@ -657,7 +689,7 @@ class FrankaFR3:
     JOINT_ORDER: ClassVar[list[str]] = list(FR3_JOINT_ORDER)
     NUM_JOINTS: ClassVar[int] = len(JOINT_ORDER)
 
-    def __init__(  # noqa: PLR0915 - initialize all process handles before connection.
+    def __init__(  # noqa: PLR0913, PLR0915 - retain the exported constructor schema and process handles.
         self,
         host: str,
         *,
@@ -673,6 +705,7 @@ class FrankaFR3:
         limit_margin_deg: float = 5.0,
         home_pose_deg: list[float] | np.ndarray | None = None,
         auto_home: bool = False,
+        open_gripper_on_home: bool = True,
         cpu: int | list[int] | None = None,
         rt_priority: int = 80,
     ) -> None:
@@ -716,6 +749,7 @@ class FrankaFR3:
         self._home_pose_deg = None if home_pose_deg is None else fr3_home_pose_deg(home_pose_deg, self._limits_deg)
         validate_auto_home(auto_home, has_pose=self._home_pose_deg is not None)
         self._auto_home = auto_home
+        self._open_gripper_on_home = open_gripper_on_home
         self._cpus = _cpu_cores(cpu)
         self._rt_priority = rt_priority
 
@@ -733,6 +767,7 @@ class FrankaFR3:
         self._prepared: Any = None
         self._go: Any = None
         self._gripper_queue: Any = None
+        self._home_results: Any = None
         self._gripper_width: Any = None
         self._last_gripper_command: float | None = None
         self._last_error: str | None = None
@@ -782,13 +817,54 @@ class FrankaFR3:
     def home_positions(self) -> np.ndarray | None:
         """The home pose in the order and units of ``joint_names``, or ``None`` when none is configured.
 
-        The gripper element is NaN: going home leaves the gripper as it is.
+        The arm trajectory preserves the open command issued by prepare_home.
         """
         if self._home_pose_deg is None:
             return None
         if self._gripper_enabled:
             return np.append(self._home_pose_deg, np.nan)
         return self._home_pose_deg.copy()
+
+    @property
+    def pre_home_positions(self) -> np.ndarray | None:
+        """Command the hand independently of the arm trajectory when homing starts."""
+        if not self._open_gripper_on_home or not self._gripper_enabled or self._home_pose_deg is None:
+            return None
+        return np.append(np.full(self.NUM_JOINTS, np.nan), FR3_GRIPPER_WIDTH_RANGE_M[1])
+
+    async def prepare_home(self) -> None:
+        """Require a fresh confirmation, even if the last cached width was fully open.
+
+        Raises:
+            ConnectionError: The arm or hand is disconnected.
+            RuntimeError: Opening failed or the measured width is insufficient.
+            TimeoutError: The hand did not respond in time.
+        """
+        if not self._open_gripper_on_home or not self._gripper_enabled:
+            return
+        if not self.is_connected() or self._gripper is None or not self._gripper.is_alive():
+            msg = "Cannot home: Franka arm or hand is disconnected"
+            raise ConnectionError(msg)
+        self._last_gripper_command = FR3_GRIPPER_WIDTH_RANGE_M[1]
+        request = time.monotonic_ns()
+        deadline = time.monotonic() + _HOME_OPEN_TIMEOUT_S
+        self._gripper_queue.put((request, deadline))
+        while time.monotonic() < deadline:
+            if not self._gripper.is_alive() or not self.is_connected():
+                msg = "Franka arm or hand disconnected while opening"
+                raise ConnectionError(msg)
+            try:
+                response, error = self._home_results.get_nowait()
+            except queue.Empty:
+                await asyncio.sleep(0.02)
+                continue
+            if response == request:
+                if error is not None:
+                    msg = f"Cannot open Franka Hand: {error}"
+                    raise RuntimeError(msg)
+                return
+        msg = "Timed out waiting for the Franka Hand to open"
+        raise TimeoutError(msg)
 
     @property
     def auto_home(self) -> bool:
@@ -924,6 +1000,7 @@ class FrankaFR3:
         self._last_error = None
         if self._gripper_enabled:
             self._gripper_queue = ctx.Queue()
+            self._home_results = ctx.Queue()
             self._gripper_width = ctx.Value("d", float("nan"), lock=False)
             self._last_gripper_command = None
             startup = ctx.Queue()
@@ -936,7 +1013,7 @@ class FrankaFR3:
                     self._gripper_speed_m_s,
                     self._gripper_force_n,
                 ),
-                kwargs={"factory": self._gripper_factory, "startup": startup},
+                kwargs={"factory": self._gripper_factory, "startup": startup, "home_results": self._home_results},
                 name=f"franka-gripper-{self._host}",
                 daemon=True,
             )
