@@ -379,7 +379,7 @@ def encode_predict_request(
             isinstance(value, np.ndarray) and value.dtype.kind in "biufc"
         ):
             model_inputs[name] = value
-        elif isinstance(value, (bool, int, float, np.number)):
+        elif isinstance(value, (bool, int, float, np.bool_, np.number)):
             scalar = np.asarray(value)
             if scalar.dtype.kind not in "biufc":
                 msg = f"Input {name!r} must be numeric or bool"

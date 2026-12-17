@@ -20,13 +20,16 @@ from physicalai.inference.callbacks.base import Callback
 from physicalai.inference.component_factory import instantiate_component, resolve_artifact
 from physicalai.inference.constants import ACTION, IMAGES, RTC_INPUTS
 from physicalai.inference.data.features import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
-from physicalai.inference.manifest import ComponentSpec, Manifest
+from physicalai.inference.manifest import ComponentSpec, Manifest, ObservationHistorySpec
+from physicalai.inference.postprocessors.action_chunk_trimmer import ActionChunkTrimmer
 from physicalai.inference.postprocessors.base import Postprocessor
 from physicalai.inference.preprocessors.base import Preprocessor
 from physicalai.inference.runners import get_runner
 from physicalai.inference.utils._hub import download_from_hub  # noqa: PLC2701
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from physicalai.inference.adapters.base import RuntimeAdapter
     from physicalai.inference.runners.base import InferenceRunner
 
@@ -40,6 +43,50 @@ _RTC_EXPORT_HINT = (
     "This model was exported with real-time chunking (RTC). Run it with RTCExecution, which sends the RTC inputs,"
     " or export it without RTC to use SyncExecution or AsyncExecution."
 )
+
+_MIN_CHUNKED_ACTION_RANK = 2
+
+
+def _action_chunk_size_from_features(output_features: Sequence[InferenceFeature]) -> int | None:
+    """Return the temporal chunk length from declared ``ACTION`` output features, if any."""
+    action_features = [feature for feature in output_features if feature.ftype == InferenceFeatureType.ACTION]
+    feature = next(
+        (candidate for candidate in action_features if candidate.name == ACTION),
+        action_features[0] if action_features else None,
+    )
+    if feature is None or len(feature.shape) < _MIN_CHUNKED_ACTION_RANK:
+        return None
+    chunk_len = feature.shape[0]
+    if isinstance(chunk_len, int) and not isinstance(chunk_len, bool) and chunk_len >= 1:
+        return chunk_len
+    return None
+
+
+def _chunk_size_from_runner(runner_spec: ComponentSpec | None) -> int | None:
+    """Return legacy ``chunk_size`` from a runner spec, if present."""
+    if runner_spec is None:
+        return None
+    chunk = runner_spec.init_args.get("chunk_size")
+    if chunk is not None:
+        return int(chunk)
+    flat_chunk = runner_spec.flat_params.get("chunk_size")
+    if flat_chunk is not None:
+        return int(flat_chunk)
+    return None
+
+
+def _apply_chunk_trimmers(chunk_size: int, postprocessors: Sequence[Postprocessor]) -> int:
+    """Cap *chunk_size* by any :class:`ActionChunkTrimmer` in *postprocessors*.
+
+    Returns:
+        Effective chunk size after applying all action chunk trimmers.
+    """
+    for postprocessor in postprocessors:
+        if isinstance(postprocessor, ActionChunkTrimmer):
+            n_steps = postprocessor.n_action_steps
+            if isinstance(n_steps, int) and not isinstance(n_steps, bool) and n_steps >= 1:
+                chunk_size = min(chunk_size, n_steps)
+    return chunk_size
 
 
 def _is_safe_policy_name(name: str) -> bool:
@@ -91,6 +138,20 @@ def _as_declared(name: str, value: Any, features: list[InferenceFeature]) -> Any
         msg = f"Input '{name}' has {value.dtype} values outside the range of the declared {dtype}"
         raise ValueError(msg)
     return cast
+
+
+def _trained_state_width(features: list[InferenceFeature]) -> tuple[str, int] | None:
+    """Return the name and width of the state the policy was trained on.
+
+    Exports declare one ``STATE`` input feature whose last axis is the robot
+    state width. Returns ``None`` when there is no single state feature with a
+    known width to check against, including a dynamic (non-positive) width.
+    """
+    states = [feature for feature in features if feature.ftype == InferenceFeatureType.STATE]
+    if len(states) != 1 or not states[0].shape:
+        return None
+    width = int(states[0].shape[-1])
+    return (states[0].name, width) if width > 0 else None
 
 
 def _with_keys_in_order(mapping: dict[str, Any], keys: list[str]) -> dict[str, Any]:
@@ -223,10 +284,11 @@ class InferenceModel:
             if postprocessors is not None
             else self._load_processors(self.manifest.model.postprocessors, Postprocessor)
         )
-        self.input_features: list[InferenceFeature] = self._load_features(self.manifest.model.input_features)
-        self.output_features: list[InferenceFeature] = self._load_features(self.manifest.model.output_features)
+        self._input_features = self._load_features(self.manifest.model.input_features)
+        self._output_features = self._load_features(self.manifest.model.output_features)
         self._camera_order = _training_camera_order(self.input_features)
         self._warned_camera_mismatch = False
+        self._trained_state = _trained_state_width(self.input_features)
 
         self.callbacks: list[Callback] = (
             callbacks if callbacks is not None else self._load_callbacks(self.manifest.model.callbacks)
@@ -252,17 +314,36 @@ class InferenceModel:
         )
 
     @property
+    def input_features(self) -> list[InferenceFeature]:
+        """Input features declared by the model manifest."""
+        return getattr(self, "_input_features", [])
+
+    @property
+    def output_features(self) -> list[InferenceFeature]:
+        """Output features declared by the model manifest."""
+        return getattr(self, "_output_features", [])
+
+    @property
+    def observation_history(self) -> ObservationHistorySpec | None:
+        """Observation history sampling settings declared by the model manifest."""
+        return self.manifest.model.observation_history
+
+    @property
     def chunk_size(self) -> int:
-        """Action chunk size from manifest (backward compat)."""
-        runner_spec = self.manifest.model.runner
-        if runner_spec is not None:
-            chunk = runner_spec.init_args.get("chunk_size")
-            if chunk is not None:
-                return int(chunk)
-            flat_chunk = runner_spec.flat_params.get("chunk_size")
-            if flat_chunk is not None:
-                return int(flat_chunk)
-        return 1
+        """Effective action chunk size returned by this model.
+
+        Derived from the declared ``ACTION`` output feature shape
+        ``(chunk_size, *action_dim)`` (falling back to legacy runner
+        ``chunk_size`` config or ``1`` when undeclared) and capped by any
+        configured :class:`ActionChunkTrimmer` postprocessor so the value
+        always matches the truncated chunk emitted at runtime.
+        """
+        chunk_size = _action_chunk_size_from_features(self.output_features)
+        if chunk_size is None:
+            chunk_size = _chunk_size_from_runner(self.manifest.model.runner)
+        if chunk_size is None:
+            return 1
+        return _apply_chunk_trimmers(chunk_size, getattr(self, "postprocessors", ()))
 
     @classmethod
     def from_pretrained(
@@ -344,6 +425,7 @@ class InferenceModel:
             if modified is not None:
                 inputs = modified
 
+        self._check_state_width(inputs)
         inputs = self._order_cameras(inputs)
         for preprocessor in self.preprocessors:
             inputs = preprocessor(inputs)
@@ -474,6 +556,34 @@ class InferenceModel:
     def __exit__(self, *args: object) -> None:
         """Close the model when the context manager exits."""
         self.close()
+
+    def _check_state_width(self, inputs: dict[str, Any]) -> None:
+        """Reject a state whose width differs from the one the policy was trained on.
+
+        A robot set up differently from the one that recorded the dataset (for
+        example positions plus velocities instead of positions only) would
+        otherwise fail inside the backend with a shape error that names neither
+        the state nor the cause.
+
+        Args:
+            inputs: Observation passed to :meth:`__call__`.
+
+        Raises:
+            ValueError: If the observation's state has a different number of values.
+        """
+        if self._trained_state is None:
+            return
+        name, width = self._trained_state
+        value = inputs.get(name)
+        if value is None or np.ndim(value) == 0:
+            return
+        got = np.shape(value)[-1]
+        if got != width:
+            msg = (
+                f"Observation {name!r} has {got} values but the policy was trained on {width}. "
+                "Set up the robot the same way as when the training data was recorded."
+            )
+            raise ValueError(msg)
 
     def _order_cameras(self, inputs: dict[str, Any]) -> dict[str, Any]:
         """Put the observation's cameras in the order the policy was trained on.

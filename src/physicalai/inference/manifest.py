@@ -251,7 +251,7 @@ class ComponentSpec(BaseModel):
 
 
 class ObservationHistorySpec(BaseModel):
-    """Opt-in image and state history collected by PolicySource.
+    """Image and state history collected by PolicySource.
 
     Attributes:
         n_obs_steps: Observations per window, including the current observation.
@@ -286,6 +286,7 @@ class ModelSpec(BaseModel):
             prediction, and reset.
         input_features: Declared input feature descriptors.
         output_features: Declared output feature descriptors.
+        observation_history: Optional image/state history sampling settings.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -297,6 +298,7 @@ class ModelSpec(BaseModel):
     callbacks: list[ComponentSpec] = Field(default_factory=list)
     input_features: list[ComponentSpec] = Field(default_factory=list)
     output_features: list[ComponentSpec] = Field(default_factory=list)
+    observation_history: ObservationHistorySpec | None = None
 
 
 class HardwareSpec(BaseModel):
@@ -334,7 +336,6 @@ class Manifest(BaseModel):
         policy: Policy identity (name, source).
         model: Inference model specification (runner, artifacts,
             preprocessors, postprocessors).
-        observation_history: Opt-in image/state windowing by runtime PolicySource.
         hardware: Hardware descriptors (robots, cameras).
         metadata: Package metadata (creation info).
 
@@ -345,15 +346,22 @@ class Manifest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="allow")
     format: str = MANIFEST_FORMAT
     version: str = MANIFEST_VERSION
-    observation_history: ObservationHistorySpec | None = None
     policy: PolicySpec = Field(default_factory=PolicySpec)
     model: ModelSpec = Field(default_factory=ModelSpec)
     hardware: HardwareSpec = Field(default_factory=HardwareSpec)
     metadata: MetadataSpec = Field(default_factory=MetadataSpec)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _history_must_be_in_model(cls, value: Any) -> Any:  # noqa: ANN401
+        if isinstance(value, dict) and "observation_history" in value:
+            msg = "Observation history must be declared under model"
+            raise ValueError(msg)
+        return value
+
     @model_validator(mode="after")
     def _history_requires_version_1_1(self) -> Manifest:
-        if self.observation_history is not None and (
+        if self.model.observation_history is not None and (
             re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)*", self.version) is None
             or tuple(int(part) for part in self.version.split(".")) < (1, 1)
         ):

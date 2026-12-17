@@ -1,6 +1,6 @@
 # Physical AI Studio Plugin
 
-Types, protocols, and utilities for building robot catalog plugins for
+Types, protocols, and utilities for building robot and camera catalog plugins for
 **Physical AI Studio**.
 
 For installing curated or unofficial plugins in Studio, and for registering a
@@ -25,7 +25,8 @@ Requires Python 3.12+. Dependencies are `pydantic>=2.12` and `physicalai`.
 
 ## Quick Start
 
-A minimal plugin has this structure:
+A minimal plugin has this structure (replace `robot` with `camera` for a
+camera-only plugin):
 
 ```text
 physicalai-my-robot-plugin/
@@ -147,6 +148,61 @@ def register_physicalai_studio_plugin(registry: Any) -> None:
 ---
 
 ## API Reference
+
+### Camera Catalog
+
+`CameraCatalogDefinition` describes a camera type contributed by a plugin. It
+is generic over the Pydantic configuration payload, just like
+`RobotCatalogDefinition`:
+
+```python
+from physicalai.capture import Camera
+from physicalai_studio_plugin import (
+    CameraCatalogDefinition,
+    CatalogCamera,
+    camera_payload_ui,
+)
+from pydantic import BaseModel, ConfigDict
+
+
+class MyCameraPayload(BaseModel):
+    serial_number: str
+
+    model_config = ConfigDict(
+        json_schema_extra=camera_payload_ui([
+            {"kind": "field", "name": "serial_number"},
+        ])
+    )
+
+
+def build_camera(camera: CatalogCamera[MyCameraPayload]) -> Camera:
+    return MyCamera(serial_number=camera.payload.serial_number)
+
+
+definition = CameraCatalogDefinition(
+    type="MyCamera",
+    display_name="My Camera",
+    camera_builder=build_camera,
+    camera_payload=MyCameraPayload,
+)
+```
+
+Camera builders synchronously construct a plain, unconnected
+`physicalai.capture.Camera` without probing hardware. Decorate the driver with
+`physicalai.config.export_config` so Studio can pass its construction recipe to
+the shared-camera publisher. Register camera definitions with
+`CameraCatalogRegistry.register_camera`. An entry point that registers both
+robots and cameras can type its argument as `CatalogRegistry`; the existing
+`RobotCatalogRegistry` remains available for robot-only plugins.
+
+`camera_payload_ui(...)`, `camera_field_ui(...)`, and
+`validate_camera_payload_ui(...)` provide the camera equivalents of the robot
+form helpers. Camera payload forms support ordered `info`, `field`, `section`,
+`camera_device`, and `stream_profile` items. Use `bind` to map profile picks to
+payload fields and `fingerprint_key` to mirror a manual field (such as a stream
+URL) into the camera fingerprint. Pass `form_defaults` to seed Studio forms
+without changing the camera payload model's defaults. Studio validates this
+metadata during catalog registration.
 
 ### Robot Form UI Schema
 
@@ -406,7 +462,8 @@ In your `pyproject.toml`:
 my-robot = "physicalai_my_robot_plugin.studio_catalog:register_physicalai_studio_plugin"
 ```
 
-The callable must accept a single argument — the registry — and call `registry.register_robot(definition)` for each robot type:
+The callable must accept a single argument — the registry — and call
+`registry.register_robot(definition)` and/or `registry.register_camera(definition)`:
 
 ```python
 def register_physicalai_studio_plugin(registry: Any) -> None:

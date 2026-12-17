@@ -218,17 +218,6 @@ class TestPolicySourceConfig:
         assert isinstance(restored._action_queue, ChunkedActionQueue)  # type: ignore[attr-defined]
         assert isinstance(restored._action_queue._smoother, LerpSmoother)  # type: ignore[attr-defined]
 
-    def test_explicit_history_round_trip(self, inference_model: Any, _patch_adapter: MagicMock) -> None:
-        from physicalai.inference.manifest import ObservationHistorySpec
-        from physicalai.runtime import PolicySource
-
-        source = PolicySource(
-            model=inference_model,
-            observation_history=ObservationHistorySpec(n_obs_steps=3, stride=2),
-        )
-        wire = _assert_construction_round_trip(source)
-        assert wire["init_args"]["observation_history"] == {"n_obs_steps": 3, "stride": 2}
-
     def test_explicit_nested_graph(self, inference_model: Any, _patch_adapter: MagicMock) -> None:
         from physicalai.runtime import (
             AsyncExecution,

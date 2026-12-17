@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 import types
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 from typing_extensions import override
 from unittest.mock import MagicMock, patch
 
@@ -18,6 +20,7 @@ from loguru import logger
 from physicalai.inference.adapters import RuntimeAdapter
 from physicalai.inference.manifest import ComponentSpec, Manifest, ModelSpec, ObservationHistorySpec
 from physicalai.inference.model import InferenceModel
+from physicalai.inference.postprocessors.action_chunk_trimmer import ActionChunkTrimmer
 from physicalai.inference.postprocessors.action_normalizer import ActionNormalizer
 from physicalai.inference.postprocessors.base import Postprocessor
 from physicalai.inference.preprocessors.base import Preprocessor
@@ -545,6 +548,113 @@ class TestCameraOrder:
         assert stacked[1].min() == 1  # overview (1.0)
 
 
+def _state_feature(shape: list[int], name: str = "state") -> dict:
+    return {
+        "class_path": "physicalai.inference.data.features.InferenceFeature",
+        "init_args": {"ftype": "STATE", "shape": shape, "name": name, "dtype": "float32"},
+    }
+
+
+def _make_feature_export_dir(tmp_path: Path, features: list[dict]) -> Path:
+    export_dir = _make_export_dir(tmp_path)
+    manifest_path = export_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["model"]["input_features"] = features
+    manifest_path.write_text(json.dumps(manifest))
+    return export_dir
+
+
+@pytest.mark.usefixtures("_patch_adapter")
+class TestStateWidth:
+    """A state with a different width than the policy was trained on fails with a clear error."""
+
+    @pytest.fixture(autouse=True)
+    def _passthrough_adapter(self, mock_adapter: MagicMock) -> None:
+        mock_adapter.input_names = []
+
+    def test_matching_width_runs(self, tmp_path: Path, mock_adapter: MagicMock) -> None:
+        record = _RecordInputs()
+        model = InferenceModel(_make_feature_export_dir(tmp_path, [_state_feature([7])]), preprocessors=[record])
+
+        model({"state": np.zeros((1, 7), dtype=np.float32)})
+
+        assert record.seen["state"].shape == (1, 7)
+        mock_adapter.predict.assert_called_once()
+
+    def test_different_width_raises_before_the_pipeline(self, tmp_path: Path, mock_adapter: MagicMock) -> None:
+        record = _RecordInputs()
+        model = InferenceModel(_make_feature_export_dir(tmp_path, [_state_feature([7])]), preprocessors=[record])
+
+        with pytest.raises(ValueError, match=r"Observation 'state' has 14 values but the policy was trained on 7"):
+            model({"state": np.zeros((1, 14), dtype=np.float32)})
+
+        assert record.seen == {}
+        mock_adapter.predict.assert_not_called()
+
+    def test_select_action_raises_too(self, tmp_path: Path) -> None:
+        model = InferenceModel(_make_feature_export_dir(tmp_path, [_state_feature([7])]))
+
+        with pytest.raises(ValueError, match="trained on 7"):
+            model.select_action({"state": np.zeros((1, 14), dtype=np.float32)})
+
+    def test_runtime_stops_before_sending_a_command(self, tmp_path: Path) -> None:
+        from physicalai.runtime import PolicySource, RobotRuntime, SyncExecution
+
+        robot = MagicMock()
+        robot.joint_names = [f"joint_{i}" for i in range(14)]
+        robot.get_observation.return_value = types.SimpleNamespace(
+            state=np.zeros(14, dtype=np.float32),
+            joint_positions=np.zeros(14, dtype=np.float32),
+            images=None,
+        )
+        model = InferenceModel(_make_feature_export_dir(tmp_path, [_state_feature([7])]))
+        runtime = RobotRuntime(robot=robot, action_source=PolicySource(model=model, execution=SyncExecution()), fps=10)
+
+        with runtime, pytest.raises(ValueError, match="trained on 7"):
+            runtime.run(duration_s=1.0)
+
+        robot.send_action.assert_not_called()
+        assert runtime.last_run_reason == "error"
+
+    @pytest.mark.parametrize(("width", "raises"), [(7, False), (14, True)])
+    def test_compares_the_last_axis_of_a_history(self, tmp_path: Path, width: int, *, raises: bool) -> None:
+        model = InferenceModel(_make_feature_export_dir(tmp_path, [_state_feature([7])]))
+        history = np.zeros((1, 2, width), dtype=np.float32)
+
+        if raises:
+            with pytest.raises(ValueError, match=f"has {width} values"):
+                model({"state": history})
+        else:
+            model({"state": history})
+
+    @pytest.mark.parametrize(
+        ("features", "inputs"),
+        [
+            pytest.param([], {"state": np.zeros((1, 14))}, id="no-state-feature"),
+            pytest.param(
+                [_state_feature([7]), _state_feature([3], name="state.extra")],
+                {"state": np.zeros((1, 14))},
+                id="two-state-features",
+            ),
+            pytest.param([_state_feature([])], {"state": np.zeros((1, 14))}, id="no-declared-width"),
+            pytest.param([_state_feature([-1])], {"state": np.zeros((1, 14))}, id="dynamic-width"),
+            pytest.param([_state_feature([7])], {"images": np.zeros((1, 3, 4, 4))}, id="no-state-input"),
+        ],
+    )
+    def test_skips_the_check_without_one_known_width(
+        self,
+        tmp_path: Path,
+        mock_adapter: MagicMock,
+        features: list[dict],
+        inputs: dict[str, np.ndarray],
+    ) -> None:
+        model = InferenceModel(_make_feature_export_dir(tmp_path, features))
+
+        model(inputs)
+
+        mock_adapter.predict.assert_called_once()
+
+
 @pytest.mark.usefixtures("_patch_adapter")
 class TestModelPathResolution:
     @pytest.mark.parametrize(
@@ -851,7 +961,7 @@ class TestPipelineWiring:
         manifest = json.loads(manifest_path.read_text())
         manifest["version"] = "1.1"
         if has_history:
-            manifest["observation_history"] = {"n_obs_steps": 2}
+            manifest["model"]["observation_history"] = {"n_obs_steps": 2}
         manifest_types = (_AddKeyPreprocessor,) if override_processors else processor_types
         manifest["model"]["preprocessors"] = [
             {"class_path": f"{processor_type.__module__}.{processor_type.__name__}"}
@@ -904,7 +1014,7 @@ class TestPipelineWiring:
         manifest_path = export_dir / "manifest.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["version"] = "1.1"
-        manifest["observation_history"] = {
+        manifest["model"]["observation_history"] = {
             "n_obs_steps": 3,
             "stride": 2,
         }
@@ -1284,3 +1394,159 @@ class TestReset:
 
     def test_base_adapter_reset_is_a_no_op(self) -> None:
         assert TestAdapter().reset() is None
+
+
+def _feature_spec(ftype: str, shape: list[int], name: str, dtype: str = "float32") -> dict[str, object]:
+    return {
+        "class_path": "physicalai.inference.data.features.InferenceFeature",
+        "init_args": {"ftype": ftype, "shape": shape, "name": name, "dtype": dtype},
+    }
+
+
+def _make_chunk_export_dir(
+    tmp_path: Path,
+    *,
+    output_features: Sequence[Mapping[str, Any]] = (),
+    postprocessors: Sequence[Mapping[str, Any]] = (),
+    runner: Mapping[str, Any] | None = None,
+) -> Path:
+    export_dir = tmp_path / "chunk_export"
+    export_dir.mkdir(exist_ok=True)
+    model_section: dict[str, Any] = {
+        "artifacts": {"onnx": "policy.onnx"},
+        "runner": dict(runner)
+        if runner is not None
+        else {"class_path": "physicalai.inference.runners.SinglePass", "init_args": {}},
+    }
+    if output_features:
+        model_section["output_features"] = [dict(f) for f in output_features]
+    if postprocessors:
+        model_section["postprocessors"] = [dict(p) for p in postprocessors]
+    manifest = {
+        "format": "policy_package",
+        "version": "1.1",
+        "policy": {"name": "toy"},
+        "model": model_section,
+    }
+    (export_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (export_dir / "policy.onnx").touch()
+    return export_dir
+
+
+@pytest.mark.usefixtures("_patch_adapter")
+class TestChunkSizePrecedence:
+    def test_derived_from_action_output_feature_for_single_pass(self, tmp_path: Path) -> None:
+        export_dir = _make_chunk_export_dir(
+            tmp_path,
+            output_features=[
+                _feature_spec("STATE", [6], "state", "float32"),
+                _feature_spec("ACTION", [50, 6], "action", "float32"),
+            ],
+        )
+        model = InferenceModel(export_dir)
+        assert isinstance(model.runner, SinglePass)
+        assert model.chunk_size == 50
+
+    def test_action_chunk_trimmer_caps_derived_chunk_size(
+        self,
+        tmp_path: Path,
+        mock_adapter: MagicMock,
+        sample_observation: dict[str, np.ndarray],
+    ) -> None:
+        mock_adapter.predict.side_effect = lambda _inputs: {"action": np.zeros((1, 50, 6), dtype=np.float32)}
+        trimmer_spec = {"type": "action_chunk_trimmer", "n_action_steps": 20}
+        export_dir = _make_chunk_export_dir(
+            tmp_path,
+            output_features=[_feature_spec("ACTION", [50, 6], "action", "float32")],
+            postprocessors=[trimmer_spec],
+        )
+        model = InferenceModel(export_dir)
+        assert model.chunk_size == 20
+        assert model.predict_action_chunk(sample_observation).shape == (model.chunk_size, 6)
+
+        # Explicit postprocessor overrides on InferenceModel reflect the active runtime pipeline.
+        untrimmed = InferenceModel(export_dir, postprocessors=[])
+        assert untrimmed.chunk_size == 50
+        assert untrimmed.predict_action_chunk(sample_observation).shape == (untrimmed.chunk_size, 6)
+        tighter = InferenceModel(
+            export_dir,
+            postprocessors=[ActionChunkTrimmer(n_action_steps=30), ActionChunkTrimmer(n_action_steps=12)],
+        )
+        assert tighter.chunk_size == 12
+        assert tighter.predict_action_chunk(sample_observation).shape == (tighter.chunk_size, 6)
+
+        # A trimmer larger than the declared action chunk does not inflate chunk_size.
+        wider = InferenceModel(export_dir, postprocessors=[ActionChunkTrimmer(n_action_steps=100)])
+        assert wider.chunk_size == 50
+
+        # Degenerate n_action_steps=0 does not drop chunk_size below 1.
+        zero_trimmer = InferenceModel(export_dir, postprocessors=[ActionChunkTrimmer(n_action_steps=0)])
+        assert zero_trimmer.chunk_size == 50
+
+    def test_action_output_feature_takes_precedence_over_legacy_runner_chunk_size(self, tmp_path: Path) -> None:
+        runner_spec = {
+            "class_path": "physicalai.inference.runners.SinglePass",
+            "init_args": {"chunk_size": 12},
+            "chunk_size": 8,
+        }
+        # Patch get_runner because SinglePass() does not accept chunk_size in __init__.
+        with patch("physicalai.inference.model.get_runner", return_value=SinglePass()):
+            model = InferenceModel(
+                _make_chunk_export_dir(
+                    tmp_path,
+                    output_features=[_feature_spec("ACTION", [32, 6], "action", "float32")],
+                    runner=runner_spec,
+                ),
+            )
+        assert model.chunk_size == 32
+
+    def test_runner_init_args_and_flat_params_fallbacks_respect_trimmer(self, tmp_path: Path) -> None:
+        runner_init_args = {
+            "class_path": "physicalai.inference.runners.SinglePass",
+            "init_args": {"chunk_size": 12},
+            "chunk_size": 8,
+        }
+        with patch("physicalai.inference.model.get_runner", return_value=SinglePass()):
+            model_init = InferenceModel(_make_chunk_export_dir(tmp_path, runner=runner_init_args))
+        assert model_init.chunk_size == 12
+
+        with patch("physicalai.inference.model.get_runner", return_value=SinglePass()):
+            model_trimmed = InferenceModel(
+                _make_chunk_export_dir(
+                    tmp_path,
+                    runner=runner_init_args,
+                    postprocessors=[{"type": "action_chunk_trimmer", "n_action_steps": 6}],
+                ),
+            )
+        assert model_trimmed.chunk_size == 6
+
+        runner_flat = {"type": "single_pass", "chunk_size": 8}
+        with patch("physicalai.inference.model.get_runner", return_value=SinglePass()):
+            model_flat = InferenceModel(_make_chunk_export_dir(tmp_path, runner=runner_flat))
+        assert model_flat.chunk_size == 8
+
+    def test_defaults_to_one_when_unspecified_or_single_step(self, tmp_path: Path) -> None:
+        assert InferenceModel(_make_chunk_export_dir(tmp_path)).chunk_size == 1
+
+        # 1-D action (no temporal axis) and explicit 1-step chunk both report 1.
+        model_1d = InferenceModel(
+            _make_chunk_export_dir(tmp_path, output_features=[_feature_spec("ACTION", [6], "action", "float32")]),
+        )
+        assert model_1d.chunk_size == 1
+
+        model_step = InferenceModel(
+            _make_chunk_export_dir(
+                tmp_path,
+                output_features=[_feature_spec("ACTION", [1, 6], "action", "float32")],
+            ),
+        )
+        assert model_step.chunk_size == 1
+
+        # ActionChunkTrimmer alone is only an upper bound and does not invent a chunk_size.
+        model_trimmer_only = InferenceModel(
+            _make_chunk_export_dir(
+                tmp_path,
+                postprocessors=[{"type": "action_chunk_trimmer", "n_action_steps": 20}],
+            ),
+        )
+        assert model_trimmer_only.chunk_size == 1

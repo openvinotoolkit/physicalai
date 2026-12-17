@@ -46,7 +46,6 @@ class PolicySource(ActionSource):
         action_queue: ActionQueue | None = None,
         *,
         task: str | None = None,
-        observation_history: ObservationHistorySpec | None = None,
     ) -> None:
         """Initialize a policy-backed action source.
 
@@ -55,7 +54,6 @@ class PolicySource(ActionSource):
             execution: Inference scheduling strategy.
             action_queue: Queue of predicted actions.
             task: Current task instruction.
-            observation_history: Image/state history sampling settings, or None for single observations.
         """
         self._model = model
         self._execution = execution or SyncExecution()
@@ -69,16 +67,33 @@ class PolicySource(ActionSource):
         self._session_id: str = ""
         self._connected = False
         self._state_lock = threading.RLock()
-        self._history = (
-            ObservationHistory(ObservationHistorySpec.model_validate(observation_history))
-            if observation_history is not None
-            else None
-        )
+        history_spec = getattr(model, "observation_history", None)
+        self._history = ObservationHistory(history_spec) if isinstance(history_spec, ObservationHistorySpec) else None
 
-    def set_task(self, task: str | None) -> None:
-        """Update the task string used for the *next* inference request."""
+    def set_task(self, task: str | None, *, flush_queue: bool = False) -> None:
+        """Update the task string used for the *next* inference request.
+
+        Args:
+            task: New task instruction string, or ``None`` to clear it.
+            flush_queue: When ``True``, immediately discard queued actions and
+                invalidate any in-flight inference from the previous task so the
+                next update requests fresh actions for ``task``.
+
+        Raises:
+            RuntimeError: If ``flush_queue`` is ``True`` while connected to an
+                execution strategy that does not support safe queue flush.
+        """
         with self._state_lock:
+            if flush_queue and self._connected:
+                if not self._supports_reset:
+                    msg = f"{type(self._execution).__name__} does not support safe queue flush"
+                    raise RuntimeError(msg)
+                self._execution.reset(reset_model=False)
             self._task = task
+            if flush_queue:
+                self._action_queue.clear()
+                if self._last is None:
+                    self._warmed_up = False
 
     @property
     def model(self) -> InferenceModel:

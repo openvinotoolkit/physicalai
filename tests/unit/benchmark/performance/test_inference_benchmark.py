@@ -34,7 +34,7 @@ class FakeModel(InferenceModel):
         input_features: list[InferenceFeature] | None = None,
         sleep_s: float = 0.0,
     ) -> None:
-        self.input_features = input_features or []
+        self._input_features = input_features or []
         self.sleep_s = sleep_s
         self.calls: list[dict[str, np.ndarray | str | list[str]]] = []
 
