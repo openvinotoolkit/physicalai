@@ -13,6 +13,7 @@ import math
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
@@ -32,6 +33,13 @@ _NUM_ARM_JOINTS = 7
 _NUM_TOTAL_JOINTS = 8
 _UINT32_SIGN_BIT = 1 << 31
 _MIN_TRIGGER_TRAVEL_RAD = 1e-3
+
+
+def validate_gello_ports(left_port: str, right_port: str) -> None:
+    """Reject missing ports and two names for the same serial adapter."""
+    if not left_port or not right_port or Path(left_port).resolve() == Path(right_port).resolve():
+        msg = "left_port and right_port must be distinct non-empty serial paths"
+        raise ValueError(msg)
 
 
 def present_position_counts(value: int) -> int:
@@ -117,6 +125,11 @@ class GelloLeader:
 
     The default calibration is for the preassembled Franka GELLO. Supply a
     custom ``calibration`` only for a self-assembled or modified leader.
+
+    The last element is the trigger as a fraction: 1 released, 0 fully pressed.
+    With ``gripper_open_width_m`` it is a Franka Hand width command in meters
+    instead, the unit ``FrankaFR3`` takes: the fraction times
+    ``gripper_open_width_m``.
     """
 
     JOINT_ORDER: ClassVar[tuple[str, ...]] = (*tuple(f"joint_{index}" for index in range(7)), "gripper")
@@ -125,13 +138,31 @@ class GelloLeader:
     _LIMITS_RAD: ClassVar[np.ndarray] = np.radians(fr3_joint_limits_deg("hardware", 5.0))
 
     def __init__(
-        self, port: str, *, calibration: GelloCalibration | str | None = None, smoothing: float = 0.85
+        self,
+        port: str,
+        *,
+        calibration: GelloCalibration | str | None = None,
+        smoothing: float = 0.85,
+        joint_names: list[str] | None = None,
+        gripper_open_width_m: float | None = None,
     ) -> None:
         if not port or not 0.0 < smoothing <= 1.0:
             msg = "port must be non-empty and smoothing must be in (0, 1]"
             raise ValueError(msg)
+        if gripper_open_width_m is not None and not gripper_open_width_m > 0.0:
+            msg = "gripper_open_width_m must be positive"
+            raise ValueError(msg)
         self._port = port
         self._smoothing = smoothing
+        self._gripper_open_width_m = gripper_open_width_m
+        self._joint_names = tuple(joint_names) if joint_names is not None else self.JOINT_ORDER
+        if (
+            len(self._joint_names) != _NUM_TOTAL_JOINTS
+            or len(set(self._joint_names)) != _NUM_TOTAL_JOINTS
+            or any(not name for name in self._joint_names)
+        ):
+            msg = "joint_names must contain eight distinct non-empty names in arm-then-gripper order"
+            raise ValueError(msg)
         resolved_calibration = GelloCalibration.from_json(calibration) if isinstance(calibration, str) else calibration
         self._calibration: GelloCalibration = resolved_calibration or GelloCalibration.default()
         self._port_handler: Any = None
@@ -146,11 +177,11 @@ class GelloLeader:
 
     @property
     def joint_names(self) -> list[str]:
-        return list(self.JOINT_ORDER)
+        return list(self._joint_names)
 
     @property
     def device_ids(self) -> tuple[str, ...]:
-        return (f"serial:{self._port}",)
+        return (f"serial:{Path(self._port).resolve()}",)
 
     def connect(self) -> None:
         if self.is_connected():
@@ -263,7 +294,8 @@ class GelloLeader:
         middle = (closed + opened) / 2
         trigger_raw = np.mod(raw[-1] - middle + np.pi, 2 * np.pi) - np.pi + middle
         trigger = float(np.clip((trigger_raw - closed) / (opened - closed), 0.0, 1.0))
-        output = np.concatenate([np.degrees(positions), [trigger]]).astype(np.float32)
+        gripper = trigger if self._gripper_open_width_m is None else trigger * self._gripper_open_width_m
+        output = np.concatenate([np.degrees(positions), [gripper]]).astype(np.float32)
         return GelloObservation(
             joint_positions=output, timestamp=time.monotonic(), sensor_data={"raw_positions_rad": raw}
         )
@@ -286,12 +318,24 @@ class BimanualGelloLeader:
         left_calibration: GelloCalibration | str | None = None,
         right_calibration: GelloCalibration | str | None = None,
         smoothing: float = 0.85,
+        gripper_open_width_m: float | None = None,
+        joint_names: list[str] | None = None,
     ) -> None:
-        if not left_port or not right_port or left_port == right_port:
-            msg = "left_port and right_port must be distinct non-empty serial paths"
-            raise ValueError(msg)
-        self._left = GelloLeader(left_port, calibration=left_calibration, smoothing=smoothing)
-        self._right = GelloLeader(right_port, calibration=right_calibration, smoothing=smoothing)
+        validate_gello_ports(left_port, right_port)
+        self._left = GelloLeader(
+            left_port,
+            calibration=left_calibration,
+            smoothing=smoothing,
+            gripper_open_width_m=gripper_open_width_m,
+            joint_names=joint_names,
+        )
+        self._right = GelloLeader(
+            right_port,
+            calibration=right_calibration,
+            smoothing=smoothing,
+            gripper_open_width_m=gripper_open_width_m,
+            joint_names=joint_names,
+        )
         self._pool: ThreadPoolExecutor | None = None
 
     @property

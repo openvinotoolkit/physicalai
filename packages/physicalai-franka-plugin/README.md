@@ -70,11 +70,27 @@ workspace clear.
 
 ## Gello DUO teleoperation
 
+Studio checks Franka Desk reachability on port 443 for each control unit.
+Both must respond for a bimanual FR3 to appear online. This does not confirm
+FCI activation or motion readiness. GELLO Duo requires two distinct adapters;
+a serial alias and its device node count as one adapter.
+
 `GelloLeader` and `BimanualGelloLeader` are passive USB/serial drivers for the
 Franka seven-axis GELLO and GELLO Duo. Each arm uses IDs 1–7 for joints and ID
 8 for the trigger. The default calibration matches the preassembled Franka
 GELLO; custom values can be pasted as JSON in Studio’s advanced **Calibration**
 field.
+
+Studio's GELLO and GELLO Duo builders use the FR3's joint names so their
+teleoperation actions match the follower and recorded dataset. Standalone
+leaders retain `joint_0` through `joint_6` per arm by default; the
+optional `joint_names` argument changes labels only, not ordering or units.
+
+The last value of each arm is the trigger as a fraction: 1 released, 0 fully
+pressed. `gripper_open_width_m` turns it into a Franka Hand width command in
+meters, the unit `FrankaFR3` takes: the fraction times the given width.
+Studio's GELLO builders set it to 0.08 m, because Studio sends the leader's
+values to the follower unchanged.
 
 ### Teleoperating with the example script
 

@@ -4,6 +4,12 @@ All notable changes to this package are documented in this file.
 
 ## Unreleased
 
+- Fix the Franka Hand not following the GELLO trigger in Studio: the leader sent the
+  trigger as a fraction where `FrankaFR3` takes a width in meters, so the hand stayed
+  open until the trigger was pressed past 92 %. `GelloLeader` and
+  `BimanualGelloLeader` gain `gripper_open_width_m`, which Studio's GELLO builders set
+  to 0.08: the last value of each arm is then a width command, the trigger fraction
+  times that width. Without it the value is still the fraction.
 - `FrankaFR3` runs its 1 kHz FCI loop in a separate process and the Franka Hand in
   another: `pylibfranka` holds the GIL while waiting for robot packets, so a loop in
   a thread starved, and was starved by, the rest of the interpreter.
