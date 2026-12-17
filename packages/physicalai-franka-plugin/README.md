@@ -54,6 +54,22 @@ with connect(robot) as arm:
 All classes satisfy `isinstance(robot, Robot)` — no inheritance or registration
 required. Use with `physicalai.robot.connect` and `physicalai.robot.verify_robot`.
 
+## Dynamics factor
+
+In Studio's advanced FR3 settings, **Dynamics Factor** (`dynamics_factor`)
+scales the tracker's joint velocity, acceleration and jerk limits. Use a value
+greater than `0` and at most `1`. For a bimanual FR3, it applies to both arms.
+Increasing the default from `0.3` to `0.7` reduced the lag between the GELLO
+leader and the FR3 follower to a more acceptable level during teleoperation.
+
+**Upgrading:** Studio and the Python driver now use `0.7` whenever the field
+is omitted, including in previously saved configurations. The arm can move
+and accelerate faster than before. Review the setting before enabling motion.
+Set `0.3` explicitly to retain the previous limits. Explicit values are preserved.
+
+The standalone GELLO teleoperation example keeps a more conservative default
+of `0.3` for initial setup. Its `--dynamics-factor` option overrides that value.
+
 ## Run with the PhysicalAI CLI
 
 The [PhysicalAI CLI](https://github.com/openvinotoolkit/physicalai) `run`

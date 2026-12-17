@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import socket
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from loguru import logger
 from physicalai_studio_plugin import (
@@ -27,7 +27,7 @@ from physicalai_studio_plugin import (
     robot_field_ui,
     robot_payload_ui,
 )
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 import physicalai_franka_plugin
 from physicalai_franka_plugin import (
@@ -71,6 +71,16 @@ _BIMANUAL_FRANKA_FR3_TO_URDF: dict[str, list[str]] = {
     f"right_{driver_name}": [f"right_{urdf_name}" for urdf_name in urdf_names]
     for driver_name, urdf_names in _FRANKA_FR3_TO_URDF.items()
 }
+
+
+def _reject_boolean_factor(value: object) -> object:
+    if isinstance(value, bool):
+        msg = "dynamics_factor must be a number, not a boolean."
+        raise ValueError(msg)  # noqa: TRY004 - Pydantic wraps ValueError, not TypeError.
+    return value
+
+
+_DynamicsFactor = Annotated[float, Field(gt=0.0, le=1.0), BeforeValidator(_reject_boolean_factor)]
 
 
 def _get_franka_urdf_root() -> Path:
@@ -154,6 +164,14 @@ class FrankaFR3Payload(BaseModel):
         default=0.1,
         json_schema_extra=robot_field_ui({"advanced_configuration": True}),  # pyrefly: ignore[bad-typed-dict-key]
     )
+    dynamics_factor: _DynamicsFactor = Field(  # pyrefly: ignore[no-matching-overload]
+        default=0.7,
+        description=(
+            "Fraction of the FR3 velocity, acceleration and jerk limits the arm may use, "
+            "above 0 and up to 1. Higher values follow the leader faster."
+        ),
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),  # pyrefly: ignore[bad-typed-dict-key]
+    )
     auto_recover_on_error: bool = Field(  # pyrefly: ignore[no-matching-overload]
         default=True,
         json_schema_extra=robot_field_ui({"advanced_configuration": True}),  # pyrefly: ignore[bad-typed-dict-key]
@@ -197,6 +215,14 @@ class BimanualFrankaFR3Payload(BaseModel):
     )
     goal_time: float = Field(  # pyrefly: ignore[no-matching-overload]
         default=0.1, json_schema_extra=robot_field_ui({"advanced_configuration": True})
+    )
+    dynamics_factor: _DynamicsFactor = Field(  # pyrefly: ignore[no-matching-overload]
+        default=0.7,
+        description=(
+            "Fraction of the FR3 velocity, acceleration and jerk limits each arm may use, "
+            "above 0 and up to 1. Higher values follow the leader faster."
+        ),
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
     )
     auto_recover_on_error: bool = Field(  # pyrefly: ignore[no-matching-overload]
         default=True, json_schema_extra=robot_field_ui({"advanced_configuration": True})
@@ -439,6 +465,7 @@ async def _build_franka_fr3_driver(
         gripper_enabled=validated.gripper_enabled,
         realtime_config=validated.realtime_config,
         goal_time=validated.goal_time,
+        dynamics_factor=validated.dynamics_factor,
         auto_recover_on_error=validated.auto_recover_on_error,
         gripper_speed_m_s=validated.gripper_speed_m_s,
     )
@@ -458,6 +485,7 @@ async def _build_bimanual_franka_fr3_driver(
         "gripper_enabled": validated.gripper_enabled,
         "realtime_config": validated.realtime_config,
         "goal_time": validated.goal_time,
+        "dynamics_factor": validated.dynamics_factor,
         "auto_recover_on_error": validated.auto_recover_on_error,
         "gripper_speed_m_s": validated.gripper_speed_m_s,
     }

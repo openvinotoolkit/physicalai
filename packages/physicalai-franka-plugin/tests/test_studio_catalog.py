@@ -359,6 +359,39 @@ async def test_build_fr3_from_dict_payload() -> None:
 
 
 @pytest.mark.anyio
+async def test_dynamics_factor_reaches_the_driver_studio_rebuilds() -> None:
+    from physicalai_franka_plugin.studio_catalog import (
+        BimanualFrankaFR3Payload,
+        FrankaFR3Payload,
+        _build_bimanual_franka_fr3_driver,
+        _build_franka_fr3_driver,
+    )
+    from pydantic import ValidationError
+
+    from physicalai.config import Config
+
+    payload = FrankaFR3Payload(connection_string="172.16.0.2", dynamics_factor=0.5)
+    driver = await _build_franka_fr3_driver(_StubRobot(payload), _StubFactory())
+    # Studio's robot worker rebuilds the driver from its exported config.
+    assert Config.from_instance(driver).instantiate()._dynamics_factor == pytest.approx(0.5)
+
+    duo = BimanualFrankaFR3Payload(left_host="172.16.0.2", right_host="172.16.0.3", dynamics_factor=0.5)
+    arms = await _build_bimanual_franka_fr3_driver(_StubRobot(duo), _StubFactory())
+    assert arms.left._dynamics_factor == arms.right._dynamics_factor == pytest.approx(0.5)
+
+    for model, saved in (
+        (FrankaFR3Payload, {"connection_string": "172.16.0.2"}),
+        (BimanualFrankaFR3Payload, {"left_host": "172.16.0.2", "right_host": "172.16.0.3"}),
+    ):
+        assert model.model_validate(saved).dynamics_factor == pytest.approx(0.7)
+        for valid in (0.3, 1):
+            assert model.model_validate({**saved, "dynamics_factor": valid}).dynamics_factor == valid
+        for invalid in (True, False, 0.0, 1.5):
+            with pytest.raises(ValidationError, match="dynamics_factor"):
+                model.model_validate({**saved, "dynamics_factor": invalid})
+
+
+@pytest.mark.anyio
 async def test_build_bimanual_fr3_from_payload() -> None:
     from physicalai_franka_plugin.studio_catalog import BimanualFrankaFR3Payload, _build_bimanual_franka_fr3_driver
 

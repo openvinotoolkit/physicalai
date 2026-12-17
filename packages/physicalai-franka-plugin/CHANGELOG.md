@@ -4,6 +4,12 @@ All notable changes to this package are documented in this file.
 
 ## Unreleased
 
+- **Upgrade:** Studio now exposes `dynamics_factor` for single and bimanual
+  FR3 followers. The driver and Studio default to `0.7` instead of `0.3` to
+  reduce leader-follower lag. This also raises velocity, acceleration and jerk
+  limits for saved configurations without the field. Set `0.3` explicitly to
+  retain the previous limits. The standalone GELLO example still uses `0.3`.
+
 - Fix the Franka Hand not following the GELLO trigger in Studio: the leader sent the
   trigger as a fraction where `FrankaFR3` takes a width in meters, so the hand stayed
   open until the trigger was pressed past 92 %. `GelloLeader` and
@@ -17,7 +23,7 @@ All notable changes to this package are documented in this file.
   impedance gains of Franka's GELLO controller, which avoids the
   `joint_motion_generator_*_discontinuity` reflexes of joint position control.
   `control_mode="position"` keeps the joint position interface.
-- Targets follow a jerk-limited tracker (`dynamics_factor`, default 0.3 of the FR3
+- Targets follow a jerk-limited tracker (`dynamics_factor`, default 0.7 of the FR3
   limits) instead of `goal_time` interpolation; `goal_time` is still accepted.
 - New `FrankaFR3` options: `dynamics_factor`, `gripper_force_n`, `joint_limits`,
   `limit_margin_deg`, `cpu`, `rt_priority`; `prepare()`, `last_error` and
