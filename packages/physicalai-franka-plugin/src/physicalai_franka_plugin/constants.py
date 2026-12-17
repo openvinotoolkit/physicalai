@@ -84,9 +84,50 @@ FR3_GRIPPER_DEFAULT_SPEED_M_S: Final = 0.05
 
 FR3_GRIPPER_DEFAULT_FORCE_N: Final = 30.0
 
+# The FR3's standard home pose (deg): 0, -pi/4, 0, -3 pi/4, 0, pi/2 and pi/4 rad.
+FR3_HOME_POSE_DEG: Final = (0.0, -45.0, 0.0, -135.0, 0.0, 90.0, 45.0)
+
 VALID_REALTIME_CONFIGS: Final = frozenset({"kEnforce", "kIgnore"})
 
 VALID_CONTROL_MODES: Final = frozenset({"impedance", "position"})
+
+
+def validate_auto_home(auto_home: object, *, has_pose: bool) -> None:
+    """Require an explicit boolean and a destination for automatic homing.
+
+    Raises:
+        ValueError: If the flag is not boolean or enabled without a pose.
+    """
+    if not isinstance(auto_home, bool):
+        msg = "auto_home must be a boolean."
+        raise ValueError(msg)  # noqa: TRY004 - shared with Pydantic validators.
+    if auto_home and not has_pose:
+        msg = "Auto-home requires a home pose. Set a home pose or disable Auto-home."
+        raise ValueError(msg)
+
+
+def fr3_home_pose_deg(angles: list[float] | np.ndarray, limits_deg: np.ndarray) -> np.ndarray:
+    """Return a home pose as seven joint angles in degrees, checked against ``limits_deg``.
+
+    Raises:
+        ValueError: If there are not seven finite angles, or one is outside its limits.
+    """
+    if any(isinstance(angle, (bool, np.bool_)) for angle in angles):
+        msg = "Home pose joint angles must be numbers, not booleans."
+        raise ValueError(msg)
+    home = np.array(angles, dtype=np.float64, copy=True)
+    if home.shape != (len(FR3_JOINT_ORDER),) or not np.all(np.isfinite(home)):
+        msg = f"A home pose needs {len(FR3_JOINT_ORDER)} joint angles in degrees, got {list(angles)}"
+        raise ValueError(msg)
+    for index, (angle, (low, high)) in enumerate(zip(home, limits_deg, strict=True), start=1):
+        if not low <= angle <= high:
+            # Round inward so the displayed endpoints are themselves valid inputs.
+            lower, upper = np.ceil(low * 1000) / 1000, np.floor(high * 1000) / 1000
+            if not low <= lower <= upper <= high:
+                lower, upper = low, high
+            msg = f"Home pose joint {index} must be between {lower} and {upper} degrees, got {angle}"
+            raise ValueError(msg)
+    return home
 
 
 def fr3_joint_limits_deg(kind: str = "hardware", margin_deg: float = 5.0) -> np.ndarray:

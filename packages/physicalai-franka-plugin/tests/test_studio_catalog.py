@@ -392,6 +392,81 @@ async def test_dynamics_factor_reaches_the_driver_studio_rebuilds() -> None:
 
 
 @pytest.mark.anyio
+async def test_home_pose_reaches_the_driver_studio_rebuilds() -> None:
+    import numpy as np
+    from physicalai_franka_plugin.studio_catalog import (
+        BimanualFrankaFR3Payload,
+        FrankaFR3Payload,
+        _build_bimanual_franka_fr3_driver,
+        _build_franka_fr3_driver,
+    )
+    from pydantic import ValidationError
+
+    from physicalai.config import Config
+
+    standard = [0.0, -45.0, 0.0, -135.0, 0.0, 90.0, 45.0]
+    driver = await _build_franka_fr3_driver(
+        _StubRobot(FrankaFR3Payload(connection_string="172.16.0.2")), _StubFactory()
+    )
+    # Studio reads the home pose from the driver it builds, and its robot worker rebuilds that driver.
+    home = Config.from_instance(driver).instantiate().home_positions
+    np.testing.assert_array_equal(home[:7], standard)
+    assert np.isnan(home[7])
+
+    custom = FrankaFR3Payload(connection_string="172.16.0.2", gripper_enabled=False, home_pose="10,-30, 5,-120,0,80,20")
+    driver = await _build_franka_fr3_driver(_StubRobot(custom), _StubFactory())
+    np.testing.assert_array_equal(driver.home_positions, [10.0, -30.0, 5.0, -120.0, 0.0, 80.0, 20.0])
+
+    none = FrankaFR3Payload(connection_string="172.16.0.2", home_pose=" ")
+    assert (await _build_franka_fr3_driver(_StubRobot(none), _StubFactory())).home_positions is None
+
+    duo = BimanualFrankaFR3Payload(left_host="172.16.0.2", right_host="172.16.0.3", gripper_enabled=False)
+    arms = await _build_bimanual_franka_fr3_driver(_StubRobot(duo), _StubFactory())
+    np.testing.assert_array_equal(arms.home_positions, standard * 2)
+
+    for invalid, match in (("0, -45, 0", "7 joint angles"), ("home", "separated by commas"), ("0,-45,0,0,0,90,45", "joint 4")):
+        with pytest.raises(ValidationError, match=match):
+            FrankaFR3Payload(connection_string="172.16.0.2", home_pose=invalid)
+
+
+def test_auto_home_requires_a_nonblank_pose() -> None:
+    from physicalai_franka_plugin.studio_catalog import BimanualFrankaFR3Payload, FrankaFR3Payload
+    from pydantic import ValidationError
+
+    for model, hosts in (
+        (FrankaFR3Payload, {"connection_string": "172.16.0.2"}),
+        (BimanualFrankaFR3Payload, {"left_host": "172.16.0.2", "right_host": "172.16.0.3"}),
+    ):
+        for blank in ("", "  "):
+            with pytest.raises(ValidationError, match="requires a home pose"):
+                model.model_validate({**hosts, "home_pose": blank, "auto_home": True})
+            model.model_validate({**hosts, "home_pose": blank, "auto_home": False})
+
+
+@pytest.mark.anyio
+async def test_auto_home_default_reaches_the_driver_studio_rebuilds() -> None:
+    from physicalai_franka_plugin.studio_catalog import (
+        BimanualFrankaFR3Payload,
+        FrankaFR3Payload,
+        _build_bimanual_franka_fr3_driver,
+        _build_franka_fr3_driver,
+    )
+
+    from physicalai.config import Config
+
+    # A robot saved before the setting existed has no ``auto_home`` in its payload.
+    saved = await _build_franka_fr3_driver(_StubRobot({"connection_string": "172.16.0.2"}), _StubFactory())
+    assert saved.auto_home is False
+
+    enabled = FrankaFR3Payload(connection_string="172.16.0.2", auto_home=True)
+    driver = await _build_franka_fr3_driver(_StubRobot(enabled), _StubFactory())
+    assert Config.from_instance(driver).instantiate().auto_home is True
+
+    duo = BimanualFrankaFR3Payload(left_host="172.16.0.2", right_host="172.16.0.3", auto_home=True)
+    assert (await _build_bimanual_franka_fr3_driver(_StubRobot(duo), _StubFactory())).auto_home is True
+
+
+@pytest.mark.anyio
 async def test_build_bimanual_fr3_from_payload() -> None:
     from physicalai_franka_plugin.studio_catalog import BimanualFrankaFR3Payload, _build_bimanual_franka_fr3_driver
 

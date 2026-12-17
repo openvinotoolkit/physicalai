@@ -153,6 +153,31 @@ HOST`, read only) or mirror the other, calibrated arm of a Duo
 The bundled GELLO visual assets are not collision-certified; verify the physical
 mounting and link geometry before using them for collision-sensitive setup.
 
+## Home pose
+
+The `hold_command_mask` tells Studio to retain the last hand command when
+control stops, even with no home pose. This requires the Web gripper-hold change.
+
+The plugin supplies the home pose and session default. The **Send To Home Pose**
+button and **Auto-home** switch require the companion Physical AI Studio Web
+changes on `feat/auto-home`. Installing the plugin alone does not add these controls.
+
+`FrankaFR3(home_pose_deg=[...])` takes seven joint angles in degrees and
+reports them as `home_positions`, in the order of `joint_names`. The gripper
+element is NaN: going home leaves the gripper as it is. The driver only
+reports the pose; it never moves there by itself.
+
+In Studio, the FR3's advanced **Home Pose** setting holds the angles separated
+by commas. It defaults to the FR3's standard home, `0, -45, 0, -135, 0, 90, 45`;
+disable **Auto-home by default** before clearing the pose. Studio's **Auto-home** switch moves the arm
+there when teleoperation is switched off. The move is a straight line in joint
+space with no collision checking, so choose a pose the arm can reach safely
+from anywhere in your workspace.
+
+The advanced **Auto-home by default** setting starts each session with the
+switch on. It is off by default and can be changed in the session. In Python,
+`auto_home` must be a boolean, and `auto_home=True` requires `home_pose_deg`.
+
 ## URDF Model
 
 Bundled FR3 description for the PhysicalAI Studio 3D viewer:

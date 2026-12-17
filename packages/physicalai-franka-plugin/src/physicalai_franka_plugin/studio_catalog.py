@@ -27,7 +27,7 @@ from physicalai_studio_plugin import (
     robot_field_ui,
     robot_payload_ui,
 )
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 import physicalai_franka_plugin
 from physicalai_franka_plugin import (
@@ -37,7 +37,14 @@ from physicalai_franka_plugin import (
     GelloLeader,
     get_urdf_path,
 )
-from physicalai_franka_plugin.constants import FR3_GRIPPER_WIDTH_RANGE_M, FR3_JOINT_ORDER
+from physicalai_franka_plugin.constants import (
+    FR3_GRIPPER_WIDTH_RANGE_M,
+    FR3_HOME_POSE_DEG,
+    FR3_JOINT_ORDER,
+    fr3_home_pose_deg,
+    fr3_joint_limits_deg,
+    validate_auto_home,
+)
 from physicalai_franka_plugin.gello import validate_gello_ports
 
 if TYPE_CHECKING:
@@ -52,6 +59,36 @@ if TYPE_CHECKING:
 # The control unit's web interface (Desk). FCI listens on TCP 1337, but a status
 # check polled by the UI should not open connections on the robot's control port.
 _DESK_PORT = 443
+
+_DEFAULT_HOME_POSE = ", ".join(f"{angle:g}" for angle in FR3_HOME_POSE_DEG)
+_HOME_POSE_DESCRIPTION = (
+    "Joint angles in degrees for joints 1 to 7, separated by commas. Studio moves the arm here when "
+    "Auto-home is on and teleoperation is switched off. Leave empty for no home pose."
+)
+_AUTO_HOME_DESCRIPTION = (
+    "Whether Auto-home starts switched on in a session with this robot. It can still be switched "
+    "in the session, next to Teleoperate. Needs a home pose."
+)
+
+
+def _parse_home_pose(value: str) -> list[float] | None:
+    """Read the form's home pose; an empty value means the robot has none.
+
+    Returns:
+        Seven joint angles in degrees, or ``None``.
+
+    Raises:
+        ValueError: If the value is not seven joint angles within the joint limits.
+    """
+    if not value.strip():
+        return None
+    try:
+        angles = [float(angle) for angle in value.split(",")]
+    except ValueError as exc:
+        msg = f"The home pose must be joint angles in degrees separated by commas, like {_DEFAULT_HOME_POSE!r}"
+        raise ValueError(msg) from exc
+    return fr3_home_pose_deg(angles, fr3_joint_limits_deg()).tolist()
+
 
 _FRANKA_FR3_TO_URDF: dict[str, list[str]] = {
     "fr3_joint1.pos": ["fr3_joint1"],
@@ -180,6 +217,17 @@ class FrankaFR3Payload(BaseModel):
         default=0.05,
         json_schema_extra=robot_field_ui({"advanced_configuration": True}),  # pyrefly: ignore[bad-typed-dict-key]
     )
+    home_pose: str = Field(  # pyrefly: ignore[no-matching-overload]
+        default=_DEFAULT_HOME_POSE,
+        description=_HOME_POSE_DESCRIPTION,
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),  # pyrefly: ignore[bad-typed-dict-key]
+    )
+    auto_home: bool = Field(  # pyrefly: ignore[no-matching-overload]
+        default=False,
+        title="Auto-home by default",
+        description=_AUTO_HOME_DESCRIPTION,
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),  # pyrefly: ignore[bad-typed-dict-key]
+    )
 
     model_config = ConfigDict(
         json_schema_extra=robot_payload_ui(  # pyrefly: ignore[bad-argument-type]
@@ -196,8 +244,15 @@ class FrankaFR3Payload(BaseModel):
         ),
     )
 
+    @field_validator("home_pose")
+    @classmethod
+    def _check_home_pose(cls, value: str) -> str:
+        _parse_home_pose(value)
+        return value
+
     @model_validator(mode="after")
-    def _require_host(self) -> Self:
+    def _validate_configuration(self) -> Self:
+        validate_auto_home(self.auto_home, has_pose=bool(self.home_pose.strip()))
         if not self.connection_string:
             msg = "connection_string (robot host) must be provided"
             raise ValueError(msg)
@@ -230,6 +285,17 @@ class BimanualFrankaFR3Payload(BaseModel):
     gripper_speed_m_s: float = Field(  # pyrefly: ignore[no-matching-overload]
         default=0.05, json_schema_extra=robot_field_ui({"advanced_configuration": True})
     )
+    home_pose: str = Field(  # pyrefly: ignore[no-matching-overload]
+        default=_DEFAULT_HOME_POSE,
+        description=f"{_HOME_POSE_DESCRIPTION} Both arms use the same pose.",
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
+    auto_home: bool = Field(  # pyrefly: ignore[no-matching-overload]
+        default=False,
+        title="Auto-home by default",
+        description=_AUTO_HOME_DESCRIPTION,
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
 
     model_config = ConfigDict(
         json_schema_extra=robot_payload_ui(  # pyrefly: ignore[bad-argument-type]
@@ -252,8 +318,15 @@ class BimanualFrankaFR3Payload(BaseModel):
         ),
     )
 
+    @field_validator("home_pose")
+    @classmethod
+    def _check_home_pose(cls, value: str) -> str:
+        _parse_home_pose(value)
+        return value
+
     @model_validator(mode="after")
-    def _require_distinct_hosts(self) -> Self:
+    def _validate_configuration(self) -> Self:
+        validate_auto_home(self.auto_home, has_pose=bool(self.home_pose.strip()))
         if not self.left_host or not self.right_host:
             msg = "Both left_host and right_host must be provided"
             raise ValueError(msg)
@@ -468,6 +541,8 @@ async def _build_franka_fr3_driver(
         dynamics_factor=validated.dynamics_factor,
         auto_recover_on_error=validated.auto_recover_on_error,
         gripper_speed_m_s=validated.gripper_speed_m_s,
+        home_pose_deg=_parse_home_pose(validated.home_pose),
+        auto_home=validated.auto_home,
     )
 
 
@@ -488,6 +563,8 @@ async def _build_bimanual_franka_fr3_driver(
         "dynamics_factor": validated.dynamics_factor,
         "auto_recover_on_error": validated.auto_recover_on_error,
         "gripper_speed_m_s": validated.gripper_speed_m_s,
+        "home_pose_deg": _parse_home_pose(validated.home_pose),
+        "auto_home": validated.auto_home,
     }
     return BimanualFrankaFR3(
         left=FrankaFR3(host=left_host or validated.left_host, **common_args),

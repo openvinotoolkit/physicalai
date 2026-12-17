@@ -80,6 +80,24 @@ class BimanualFrankaFR3:
         right_names = [f"right_{name}" for name in self._right.joint_names]
         return left_names + right_names
 
+    @property
+    def hold_command_mask(self) -> tuple[bool, ...]:
+        """Retain hand commands in the same left-then-right order as the joint layout."""
+        return self._left.hold_command_mask + self._right.hold_command_mask
+
+    @property
+    def home_positions(self) -> np.ndarray | None:
+        """The left then the right arm's home pose, or ``None`` unless both arms have one."""
+        left, right = self._left.home_positions, self._right.home_positions
+        if left is None or right is None:
+            return None
+        return np.concatenate([left, right])
+
+    @property
+    def auto_home(self) -> bool:
+        """Whether going home automatically should start switched on: only when both arms ask for it."""
+        return self._left.auto_home and self._right.auto_home
+
     def connect(self) -> None:
         """Connect both arms, rolling both back on failure.
 

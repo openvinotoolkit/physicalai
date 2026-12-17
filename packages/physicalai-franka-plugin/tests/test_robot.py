@@ -8,6 +8,7 @@ from __future__ import annotations
 import gc
 import importlib.util
 import multiprocessing
+import re
 import sys
 import tempfile
 import threading
@@ -22,6 +23,7 @@ from physicalai.config import Config
 from physicalai_franka_plugin import robot as franka
 from physicalai_franka_plugin.constants import (
     FR3_GRIPPER_WIDTH_RANGE_M,
+    FR3_HOME_POSE_DEG,
     FR3_JOINT_MAX_ACCELERATION_RAD_S2,
     FR3_JOINT_MAX_EFFORT_NM,
     FR3_JOINT_MAX_JERK_RAD_S3,
@@ -79,11 +81,58 @@ class TestFrankaFR3Construction:
             ({"dynamics_factor": True}, "dynamics_factor"),
             ({"gripper_force_n": 0.0}, "gripper_force_n"),
             ({"joint_limits": "nope"}, "joint limits"),
+            ({"home_pose_deg": [0.0] * 6}, "7 joint angles"),
+            ({"home_pose_deg": [0.0, -45.0, 0.0, 0.0, 0.0, 90.0, 45.0]}, "joint 4"),
+            ({"home_pose_deg": [True, *FR3_HOME_POSE_DEG[1:]]}, "not booleans"),
+            ({"home_pose_deg": [np.bool_(False), *FR3_HOME_POSE_DEG[1:]]}, "not booleans"),
+            ({"auto_home": "false", "home_pose_deg": list(FR3_HOME_POSE_DEG)}, "must be a boolean"),
+            ({"auto_home": 0}, "must be a boolean"),
+            ({"auto_home": True}, "requires a home pose"),
         ],
     )
     def test_invalid_parameters_raise(self, kwargs: dict, match: str) -> None:
         with pytest.raises(ValueError, match=match):
             FrankaFR3(**{"host": "172.16.0.2", **kwargs})
+
+    def test_home_pose_does_not_share_the_callers_array(self) -> None:
+        angles = np.array(FR3_HOME_POSE_DEG)
+        arm = FrankaFR3("172.16.0.2", gripper_enabled=False, home_pose_deg=angles)
+        angles[0] = 999
+        np.testing.assert_array_equal(arm.home_positions, FR3_HOME_POSE_DEG)
+        rebuilt = Config.from_instance(arm).instantiate()
+        np.testing.assert_array_equal(rebuilt.home_positions, FR3_HOME_POSE_DEG)
+
+    def test_reported_home_pose_bounds_are_valid_inputs(self) -> None:
+        for index in range(len(FR3_HOME_POSE_DEG)):
+            pose = list(FR3_HOME_POSE_DEG)
+            pose[index] = 999.0
+            with pytest.raises(ValueError) as error:
+                FrankaFR3("172.16.0.2", home_pose_deg=pose)
+            bounds = re.search(r"between (\S+) and (\S+) degrees", str(error.value))
+            assert bounds is not None
+            for endpoint in bounds.groups():
+                pose[index] = float(endpoint)
+                FrankaFR3("172.16.0.2", home_pose_deg=pose)
+
+    def test_hold_without_home_preserves_only_the_gripper_commands(self) -> None:
+        from physicalai_franka_plugin import BimanualFrankaFR3
+
+        duo = BimanualFrankaFR3(FrankaFR3("left"), FrankaFR3("right"))
+        assert duo.home_positions is None
+        assert [name for name, keep in zip(duo.joint_names, duo.hold_command_mask, strict=True) if keep] == [
+            "left_gripper", "right_gripper"
+        ]
+        assert FrankaFR3("left", gripper_enabled=False).hold_command_mask == (False,) * 7
+
+    def test_home_pose_follows_the_joint_layout(self) -> None:
+        home = [0.0, -45.0, 0.0, -135.0, 0.0, 90.0, 45.0]
+
+        assert FrankaFR3("172.16.0.2").home_positions is None
+        arm_only = FrankaFR3("172.16.0.2", gripper_enabled=False, home_pose_deg=home)
+        np.testing.assert_array_equal(arm_only.home_positions, home)
+        with_hand = FrankaFR3("172.16.0.2", home_pose_deg=home).home_positions
+        np.testing.assert_array_equal(with_hand[:7], home)
+        assert np.isnan(with_hand[7])  # going home leaves the gripper as it is
 
     def test_exports_recipe(self) -> None:
         robot = FrankaFR3("172.16.0.2", gripper_enabled=False)
