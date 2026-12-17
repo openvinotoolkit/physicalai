@@ -36,6 +36,9 @@ varies by backend and device. To reopen a specific camera, hand its
 backend as `device_id`; it resolves to the best-matching device and raises if
 more than one device matches equally well. Persist `hardware_payload` only if
 you know your device reports something durable (e.g. a real USB serial).
+On Linux, `UVCCamera.get_settings()` and `apply_settings()` act on the same
+`/dev/videoN` that capture uses, so camera settings follow the resolved camera
+too.
 
 ## SharedCamera
 

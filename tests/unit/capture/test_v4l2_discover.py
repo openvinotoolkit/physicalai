@@ -120,7 +120,7 @@ def test_discover_single_capture_device() -> None:
     assert device.index == 0
     assert device.name == "Test Cam"
     assert device.driver == "v4l2"
-    assert device.hardware_payload == {"bus": "usb-0000:00:14.0-1"}
+    assert device.hardware_payload == {"bus": "usb-0000:00:14.0-1", "index": 0}
     assert device.model == "Test Cam"
     assert device.metadata is not None
     assert "device_caps" in device.metadata

@@ -258,6 +258,9 @@ class OmniCamera(Camera):
         self._last_frame: np.ndarray | None = None
         self._latest_frame: Frame | None = None
         self._last_timestamp = 0.0
+        # Video index of the camera this instance opened; set only by a
+        # successful connect() and cleared on disconnect.
+        self._video_index: int | None = None
 
     @staticmethod
     def _physical_cameras(infos: list[omni_camera.CameraInfo]) -> list[omni_camera.CameraInfo]:
@@ -427,7 +430,12 @@ class OmniCamera(Camera):
         )
         raise CaptureError(msg)
 
-    def connect(self, timeout: float = 5.0) -> None:
+    def _resolve_target(self) -> omni_camera.CameraInfo | int:
+        """Resolve this instance's device selector against the connected cameras.
+
+        Returns:
+            What :meth:`_resolve_open_target` picks for the selector.
+        """
         # On macOS, nokhwa_initialize() fires an async AVFoundation permission
         # request at module import. If we query before that callback resolves,
         # the camera list may be empty. Retry briefly to give the TCC
@@ -445,9 +453,27 @@ class OmniCamera(Camera):
 
         # Try to find target in usable devices first
         try:
-            target = self._resolve_open_target(infos_usable, self._device_id_raw, resolve_strict=True)
+            return self._resolve_open_target(infos_usable, self._device_id_raw, resolve_strict=True)
         except CaptureError:
-            target = self._resolve_open_target(infos_all, self._device_id_raw, resolve_strict=False)
+            return self._resolve_open_target(infos_all, self._device_id_raw, resolve_strict=False)
+
+    def video_index(self) -> int:
+        """Return the video index of the camera this instance selects.
+
+        While connected this is the camera that was opened. Otherwise the
+        selector is resolved again, because indices can change when cameras
+        are replugged. On Linux the index is the ``N`` of ``/dev/videoN``.
+
+        Returns:
+            The camera's video index.
+        """
+        if self._connected and self._video_index is not None:
+            return self._video_index
+        target = self._resolve_target()
+        return target if isinstance(target, int) else target.index
+
+    def connect(self, timeout: float = 5.0) -> None:
+        target = self._resolve_target()
 
         try:
             self._cam = omni_camera.Camera(target)
@@ -488,6 +514,7 @@ class OmniCamera(Camera):
         self._last_timestamp = time.monotonic()
         self._connected = True
         self._sequence = seq
+        self._video_index = target if isinstance(target, int) else target.index
 
     def _do_disconnect(self) -> None:
         if self._cam is not None:
@@ -497,6 +524,7 @@ class OmniCamera(Camera):
         self._last_frame = None
         self._latest_frame = None
         self._last_timestamp = 0.0
+        self._video_index = None
 
     @property
     def is_connected(self) -> bool:
