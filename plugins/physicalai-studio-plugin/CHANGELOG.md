@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.0](https://github.com/openvinotoolkit/physicalai/compare/physicalai-studio-plugin-v0.6.0...physicalai-studio-plugin-v0.7.0) (2026-12-18)
+
+
+### ✨ Features
+
+* **studio-plugin:** add camera catalog and UI contracts ([#553](https://github.com/openvinotoolkit/physicalai/issues/553)) ([9ba3f08](https://github.com/openvinotoolkit/physicalai/commit/9ba3f08c60c15f42c0e5500f14d74687f34f15a5))
+
+
+### 🔧 Chores
+
+* move robot plugins into `./plugins/robots` ([#484](https://github.com/openvinotoolkit/physicalai/issues/484)) ([c2535de](https://github.com/openvinotoolkit/physicalai/commit/c2535de38a38950f4ad0f4b73178ba53429efa16))
+
 ## [0.6.0](https://github.com/openvinotoolkit/physicalai/compare/physicalai-studio-plugin-v0.5.0...physicalai-studio-plugin-v0.6.0) (2026-11-19)
 
 
