@@ -24,7 +24,9 @@ the robot simply keeps the last torque for that cycle.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import errno
 import gc
 import importlib
 import multiprocessing
@@ -33,6 +35,7 @@ import queue
 import signal
 import tempfile
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -40,10 +43,12 @@ from typing import TYPE_CHECKING, Any, ClassVar
 import numpy as np
 from loguru import logger
 
-from physicalai.config import export_config
+from physicalai.config import Config, export_config
 from physicalai_franka_plugin.constants import (
     FR3_GRIPPER_DEFAULT_FORCE_N,
     FR3_GRIPPER_DEFAULT_SPEED_M_S,
+    FR3_GRIPPER_GRASP_BELOW_M,
+    FR3_GRIPPER_RELEASE_ABOVE_M,
     FR3_GRIPPER_WIDTH_RANGE_M,
     FR3_IMPEDANCE_DAMPING_NM_S_RAD,
     FR3_IMPEDANCE_STIFFNESS_NM_RAD,
@@ -56,14 +61,20 @@ from physicalai_franka_plugin.constants import (
     FR3_JOINT_ORDER,
     VALID_CONTROL_MODES,
     VALID_REALTIME_CONFIGS,
+    fr3_home_pose_deg,
     fr3_joint_limits_deg,
+    validate_auto_home,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from physicalai.capture.frame import Frame
     from physicalai.robot.interface import RobotObservation
 
 _GRIPPER_COMMAND_EPSILON_M = 5e-4
+_HOME_OPEN_TOLERANCE_M = 0.0035  # Allow settling around 77 mm after an 80 mm command.
+_HOME_OPEN_TIMEOUT_S = 6.0
 _ARM_READY_TIMEOUT_S = 15.0
 _DISCONNECT_JOIN_TIMEOUT_S = 5.0
 _HISTORY = 500  # cycles kept for the post-mortem dump
@@ -212,13 +223,112 @@ class SeqBuffer:
         return None
 
 
-def _isolate_process(cpu: int | None) -> None:
-    """Pin this process to one CPU and lock its memory (best effort, Linux)."""
-    if cpu is not None and hasattr(os, "sched_setaffinity"):
-        try:
-            os.sched_setaffinity(0, {cpu})
-        except (OSError, ValueError) as exc:
-            logger.warning("Could not pin to CPU {}: {}", cpu, exc)
+MAX_CPU = 8191
+
+
+def _require_affinity() -> None:
+    if not hasattr(os, "sched_setaffinity") or not hasattr(os, "sched_getaffinity"):
+        msg = "Explicit Control CPU settings require Linux CPU affinity support."
+        raise ValueError(msg)
+
+
+def unavailable_cpus(cpus: set[int]) -> list[int]:
+    """Probe a combined mask on a worker thread, restoring its original affinity.
+
+    Returns:
+        Requested CPUs excluded from the effective mask.
+
+    Raises:
+        OSError: If the probe or restoration fails unexpectedly.
+    """
+    _require_affinity()
+    original = os.sched_getaffinity(0)
+    try:
+        os.sched_setaffinity(0, cpus)
+    except OSError as exc:
+        if exc.errno != errno.EINVAL:
+            raise
+        return sorted(cpus)
+    try:
+        return sorted(cpus - os.sched_getaffinity(0))
+    finally:
+        _set_affinity(0, original)
+
+
+def _cpu_cores(cpu: int | Iterable[int] | None) -> tuple[int, ...] | None:
+    """Return the cores a ``cpu`` argument names, in ascending order, or ``None`` for no pinning.
+
+    Raises:
+        ValueError: If the IDs are invalid or affinity is unavailable.
+    """
+    if cpu is None:
+        return None
+    values = (cpu,) if isinstance(cpu, int) else cpu
+    if not isinstance(values, Iterable) or isinstance(values, (str, bytes, bytearray)):
+        msg = "cpu must be an integer or a collection of integers."
+        raise ValueError(msg)  # noqa: TRY004 - match invalid core IDs and ranges.
+    cores = tuple(values)
+    if not cores or any(
+        not isinstance(core, int) or isinstance(core, bool) or not 0 <= core <= MAX_CPU for core in cores
+    ):
+        msg = f"cpu must be an integer or a list of integers between 0 and {MAX_CPU}, got {cpu!r}."
+        raise ValueError(msg)
+    _require_affinity()
+    return tuple(sorted(set(cores)))
+
+
+def _set_affinity(tid: int, cpus: set[int]) -> None:
+    os.sched_setaffinity(tid, cpus)
+    _verify_affinity(tid, cpus)
+
+
+def _verify_affinity(tid: int, cpus: set[int]) -> None:
+    effective = os.sched_getaffinity(tid)
+    if effective != cpus:
+        msg = f"Thread {tid}: requested CPUs {sorted(cpus)}, got {sorted(effective)}."
+        raise OSError(msg)
+
+
+def _pin_threads(changes: list[tuple[int, set[int]]]) -> None:
+    """Apply one or both arms' masks, rolling back in reverse order on failure.
+
+    Raises:
+        ProcessLookupError: If the control process exits during the update.
+        OSError: If setting, verifying or restoring a mask fails.
+    """
+    previous: dict[int, set[int]] = {}
+    try:
+        for pid, cpus in changes:
+            for task in Path(f"/proc/{pid}/task").iterdir():
+                tid = int(task.name)
+                try:
+                    original = os.sched_getaffinity(tid)
+                    if original != cpus:
+                        os.sched_setaffinity(tid, cpus)
+                        previous[tid] = original
+                        _verify_affinity(tid, cpus)
+                except ProcessLookupError:
+                    if tid == pid:
+                        raise
+    except (OSError, ValueError, OverflowError) as exc:
+        failures = []
+        for tid, original in reversed(previous.items()):
+            try:
+                _set_affinity(tid, original)
+            except ProcessLookupError:
+                continue  # The thread exited during the update.
+            except (OSError, ValueError, OverflowError) as rollback:
+                failures.append(f"thread {tid}: {rollback}")
+        if failures:
+            msg = f"CPU affinity update failed ({exc}); rollback failed for {'; '.join(failures)}"
+            raise OSError(msg) from exc
+        raise
+
+
+def _isolate_process(cpus: Iterable[int] | None) -> None:
+    """Require the requested affinity; memory locking remains best effort."""
+    if cpus is not None:
+        _pin_threads([(os.getpid(), set(cpus))])
     with contextlib.suppress(OSError, AttributeError):
         import ctypes  # ruff: ignore[PLC0415]
 
@@ -251,7 +361,7 @@ def _arm_process(  # ruff: ignore[C901, PLR0912, PLR0914, PLR0915] - one inline 
     *,
     prepared: Any = None,
     go: Any = None,
-    cpu: int | None = None,
+    cpus: tuple[int, ...] | None = None,
     pylibfranka: Any = None,
     control_mode: str = "impedance",
 ) -> None:
@@ -270,7 +380,6 @@ def _arm_process(  # ruff: ignore[C901, PLR0912, PLR0914, PLR0915] - one inline 
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # the parent stops us via ``stop``
     if pylibfranka is None:
         pylibfranka = importlib.import_module("pylibfranka")
-    _isolate_process(cpu)
     target = SeqBuffer(target_raw)
     state = SeqBuffer(state_raw)
     published = np.zeros(_STATE_SIZE)
@@ -284,6 +393,7 @@ def _arm_process(  # ruff: ignore[C901, PLR0912, PLR0914, PLR0915] - one inline 
     # wall-clock time since the previous read, torque sent (7; zeros in position mode)
     history = np.full((_HISTORY, 23), np.nan)
     try:  # any FCI error ends the loop and is reported
+        _isolate_process(cpus)
         # Warm up the tracker's code paths before the 1 kHz deadline starts.
         JerkLimitedTracker(np.zeros(7), np.ones(7), np.ones(7), np.ones(7)).step(np.ones(7), _PERIOD_S)
         robot = pylibfranka.Robot(host, getattr(pylibfranka.RealtimeConfig, realtime_config))
@@ -401,6 +511,73 @@ def _save_history(host: str, kind: str, history: np.ndarray, ticks: int) -> Path
     return path
 
 
+def _gripper_command_changed(previous: float, target: float) -> bool:
+    """Return whether the target crossed a command boundary or exceeded the deadband."""
+    low, high = (previous, target) if previous <= target else (target, previous)
+    return (
+        high - low > _GRIPPER_COMMAND_EPSILON_M
+        or low <= FR3_GRIPPER_GRASP_BELOW_M < high
+        or low <= FR3_GRIPPER_RELEASE_ABOVE_M < high
+    )
+
+
+def _initial_hand_state(gripper: Any, width: Any) -> bool:
+    """Return the initial grasp state and publish the measured width.
+
+    Raises:
+        ValueError: If the first sample has no usable width.
+    """
+    initial = gripper.read_once()
+    if not np.isfinite(initial.width) or initial.width < 0:
+        msg = "Invalid initial Franka Hand width"
+        raise ValueError(msg)
+    width.value = float(initial.width)
+    return bool(initial.is_grasped)
+
+
+def _hand_confirmed(gripper: Any, width: Any, host: str, target: float, speed: float, force: float) -> bool:
+    """Return whether the hand accepted the command and confirmed the requested grasp state."""
+    want_grasp = target <= FR3_GRIPPER_GRASP_BELOW_M
+    operation = "grasp" if want_grasp else "move"
+    open_m = FR3_GRIPPER_WIDTH_RANGE_M[1]
+    try:
+        accepted = gripper.grasp(0.0, speed, force, open_m, open_m) if want_grasp else gripper.move(target, speed)
+        if not accepted:
+            logger.warning("Franka Hand {} rejected {} (target {} m)", host, operation, target)
+            return False
+        state = gripper.read_once()
+        if not np.isfinite(state.width):
+            logger.warning("Franka Hand {} returned invalid width after {}", host, operation)
+            return False
+        width.value = float(state.width)
+        if bool(state.is_grasped) != want_grasp:
+            logger.warning("Franka Hand {} did not confirm {} (target {} m)", host, operation, target)
+            return False
+    except Exception as exc:  # noqa: BLE001 - a gripper fault must not stop the arm
+        logger.warning("Franka Hand {} {} failed (target {} m): {}", host, operation, target, exc)
+        return False
+    return True
+
+
+def _open_for_home(gripper: Any, width: Any, speed: float, deadline: float) -> str | None:
+    """Return a failure reason unless the hand confirms the requested opening."""
+    target = FR3_GRIPPER_WIDTH_RANGE_M[1]
+    if time.monotonic() >= deadline:
+        return "Gripper open request expired"
+    try:
+        if not gripper.move(target, speed):
+            return "Franka Hand rejected the open command"
+        measured = gripper.read_once()
+        if not np.isfinite(measured.width) or measured.width < 0:
+            return "Franka Hand did not open fully (invalid width feedback)"
+        width.value = float(measured.width)
+    except Exception as exc:  # noqa: BLE001 - send device errors back to the caller
+        return str(exc) or type(exc).__name__
+    if measured.is_grasped or width.value < target - _HOME_OPEN_TOLERANCE_M:
+        return f"Franka Hand did not open fully (width {width.value:.4f} m)"
+    return None
+
+
 def _gripper_process(
     host: str,
     commands: Any,
@@ -408,22 +585,32 @@ def _gripper_process(
     speed_m_s: float,
     force_n: float,
     *,
+    startup: Any = None,
+    home_results: Any = None,
     factory: Any = None,
 ) -> None:
     """Drive one Franka Hand in its own process (``pylibfranka`` blocks with the GIL held).
 
-    Commands are target widths in meters; ``None`` ends the process. Closing
-    grasps with ``force_n`` (anything between fully closed and open counts as
-    grasped, so an object is held), opening moves to the width.
+    Commands are target widths in meters, or (request ID, deadline) for a
+    confirmed home opening; ``None`` ends the process. A width
+    above ``FR3_GRIPPER_GRASP_BELOW_M`` moves the fingers there. One at or
+    below it grasps with ``force_n``, closing until the fingers meet an object
+    (anything between fully closed and open counts as grasped, so it is held);
+    the hand then holds until a command opens past
+    ``FR3_GRIPPER_RELEASE_ABOVE_M``. A command for the width the hand already
+    reports is skipped: a move would end the force hold of a grasp.
     """
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # the parent sends ``None`` to stop
     try:
         gripper = factory() if factory is not None else importlib.import_module("pylibfranka").Gripper(host)
-        width.value = float(gripper.read_once().width)
-    except Exception as exc:  # ruff: ignore[BLE001] - without a hand the arm keeps working
-        logger.warning("Franka Hand at {} unavailable ({}); continuing arm-only", host, exc)
+        grasping = _initial_hand_state(gripper, width)
+    except Exception as exc:
+        if startup is None:
+            raise
+        startup.put(f"{type(exc).__name__}: {exc}")
         return
-    open_m = FR3_GRIPPER_WIDTH_RANGE_M[1]
+    if startup is not None:
+        startup.put(None)
     while True:
         target = commands.get()
         with contextlib.suppress(queue.Empty):
@@ -433,17 +620,26 @@ def _gripper_process(
             with contextlib.suppress(Exception):
                 gripper.stop()
             return
-        try:
-            if target < float(width.value) - _GRIPPER_COMMAND_EPSILON_M:
-                gripper.grasp(target, speed_m_s, force_n, open_m, open_m)
-            else:
-                gripper.move(target, speed_m_s)
-            width.value = float(gripper.read_once().width)
-        except Exception as exc:  # ruff: ignore[BLE001] - a gripper fault must not stop the arm
-            logger.warning("Franka Hand {} command failed: {}", host, exc)
+        if isinstance(target, tuple):
+            request, deadline = target
+            error = _open_for_home(gripper, width, speed_m_s, deadline)
+            if error is None:
+                grasping = False
+            home_results.put((request, error))
+            continue
+        if grasping and target <= FR3_GRIPPER_RELEASE_ABOVE_M:
+            continue  # keep the grasp until the command clearly opens
+        measured = float(width.value)
+        if target in {float(np.float32(measured)), measured}:
+            continue  # Studio echoes the measured width as float32 when teleoperation stops.
+        want_grasp = target <= FR3_GRIPPER_GRASP_BELOW_M
+        if not grasping and not want_grasp and abs(target - measured) <= _GRIPPER_COMMAND_EPSILON_M:
+            continue
+        if _hand_confirmed(gripper, width, host, target, speed_m_s, force_n):
+            grasping = want_grasp
 
 
-@export_config(class_path="physicalai_franka_plugin.robot.FrankaFR3")
+@export_config(class_path="physicalai_franka_plugin.robot.FrankaFR3")  # noqa: PLR0904 - robot and Studio APIs
 class FrankaFR3:
     """Driver for the Franka Research 3 robot arm.
 
@@ -451,12 +647,14 @@ class FrankaFR3:
     loop in a separate process (and the Franka Hand in another), following the
     latest target through a jerk-limited tracker. Positions are exposed in
     degrees at the driver boundary; the Franka Hand gripper, when enabled, is
-    commanded by width in meters as an extra action element.
+    commanded by width in meters as an extra action element: the fingers move
+    to a width above 0.04 m, and grasp with force at or below it.
 
     Args:
         host: IP address or hostname of the robot controller.
         gripper_enabled: Whether a Franka Hand gripper is attached and the
-            action/observation vectors include a gripper element.
+            action/observation vectors include a gripper element. When enabled,
+            connection requires an initial hand measurement.
         realtime_config: ``"kEnforce"`` for real-time scheduling requirements
             (production) or ``"kIgnore"`` for testing/development.
         goal_time: Accepted for configuration compatibility. The timing now
@@ -469,11 +667,19 @@ class FrankaFR3:
             joint positions.
         dynamics_factor: Fraction of the FR3 velocity, acceleration and jerk
             limits the tracker may use, in ``(0, 1]``.
-        gripper_force_n: Grasp force in newtons when the gripper closes.
+        gripper_force_n: Grasp force in newtons when the gripper grasps.
         joint_limits: ``"hardware"`` (FR3 specification minus
             ``limit_margin_deg``), ``"suggested"`` or ``"urdf"``.
         limit_margin_deg: Margin inside the hardware limits, in degrees.
-        cpu: CPU core to pin the control process to (Linux), or ``None``.
+        home_pose_deg: Seven joint angles in degrees to report as the home
+            pose (see ``home_positions``), or ``None`` for no home pose.
+        auto_home: Whether an application that can send the arm home on its
+            own, such as Studio's Auto-home, should start with that switched
+            on. Requires a configured home pose when enabled. The driver only reports it.
+        open_gripper_on_home: Open the hand during manual and automatic homing.
+        cpu: CPU core to pin the control process to (Linux), a list of cores
+            it may run on, or ``None``. See :meth:`set_cpu` to change it while
+            connected.
         rt_priority: SCHED_FIFO priority of the control loop (Linux).
 
     Raises:
@@ -483,7 +689,7 @@ class FrankaFR3:
     JOINT_ORDER: ClassVar[list[str]] = list(FR3_JOINT_ORDER)
     NUM_JOINTS: ClassVar[int] = len(JOINT_ORDER)
 
-    def __init__(
+    def __init__(  # noqa: PLR0913, PLR0915 - retain the exported constructor schema and process handles.
         self,
         host: str,
         *,
@@ -493,11 +699,14 @@ class FrankaFR3:
         auto_recover_on_error: bool = True,
         gripper_speed_m_s: float = FR3_GRIPPER_DEFAULT_SPEED_M_S,
         control_mode: str = "impedance",
-        dynamics_factor: float = 0.3,
+        dynamics_factor: float = 0.7,
         gripper_force_n: float = FR3_GRIPPER_DEFAULT_FORCE_N,
         joint_limits: str = "hardware",
         limit_margin_deg: float = 5.0,
-        cpu: int | None = None,
+        home_pose_deg: list[float] | np.ndarray | None = None,
+        auto_home: bool = False,
+        open_gripper_on_home: bool = True,
+        cpu: int | list[int] | None = None,
         rt_priority: int = 80,
     ) -> None:
         """Initialize the Franka Research 3 driver.
@@ -520,8 +729,8 @@ class FrankaFR3:
         if control_mode not in VALID_CONTROL_MODES:
             msg = f"Invalid control_mode {control_mode!r}. Must be one of {sorted(VALID_CONTROL_MODES)}."
             raise ValueError(msg)
-        if not 0.0 < dynamics_factor <= 1.0:
-            msg = "dynamics_factor must be in (0, 1]."
+        if isinstance(dynamics_factor, bool) or not 0.0 < dynamics_factor <= 1.0:
+            msg = "dynamics_factor must be a number in (0, 1], not a boolean."
             raise ValueError(msg)
         if gripper_force_n <= 0.0:
             msg = "gripper_force_n must be positive."
@@ -537,7 +746,11 @@ class FrankaFR3:
         self._dynamics_factor = dynamics_factor
         self._gripper_force_n = gripper_force_n
         self._limits_deg = fr3_joint_limits_deg(joint_limits, limit_margin_deg)
-        self._cpu = cpu
+        self._home_pose_deg = None if home_pose_deg is None else fr3_home_pose_deg(home_pose_deg, self._limits_deg)
+        validate_auto_home(auto_home, has_pose=self._home_pose_deg is not None)
+        self._auto_home = auto_home
+        self._open_gripper_on_home = open_gripper_on_home
+        self._cpus = _cpu_cores(cpu)
         self._rt_priority = rt_priority
 
         # Overridable for tests (a "fork" context lets the children use injected fakes).
@@ -554,6 +767,7 @@ class FrankaFR3:
         self._prepared: Any = None
         self._go: Any = None
         self._gripper_queue: Any = None
+        self._home_results: Any = None
         self._gripper_width: Any = None
         self._last_gripper_command: float | None = None
         self._last_error: str | None = None
@@ -583,10 +797,151 @@ class FrankaFR3:
         """``"impedance"`` (torques) or ``"position"`` (joint positions)."""
         return self._control_mode
 
+    def _physicalai_normalize_captured_init_args(self, init_args: dict[str, object]) -> None:
+        """Keep the captured recipe in sync with verified CPU changes and snapshot the pose."""
+        self._export_args = init_args
+        if self._home_pose_deg is not None:
+            init_args["home_pose_deg"] = self._home_pose_deg.tolist()
+
     @property
     def limits_deg(self) -> np.ndarray:
         """Joint limits (7 x 2, degrees) that targets are clipped to."""
         return self._limits_deg.copy()
+
+    @property
+    def hold_command_mask(self) -> tuple[bool, ...]:
+        """Keep the hand's last command on hold, independent of home configuration."""
+        return (False,) * self.NUM_JOINTS + ((True,) if self._gripper_enabled else ())
+
+    @property
+    def home_positions(self) -> np.ndarray | None:
+        """The home pose in the order and units of ``joint_names``, or ``None`` when none is configured.
+
+        The arm trajectory preserves the open command issued by prepare_home.
+        """
+        if self._home_pose_deg is None:
+            return None
+        if self._gripper_enabled:
+            return np.append(self._home_pose_deg, np.nan)
+        return self._home_pose_deg.copy()
+
+    @property
+    def pre_home_positions(self) -> np.ndarray | None:
+        """Command the hand independently of the arm trajectory when homing starts."""
+        if not self._open_gripper_on_home or not self._gripper_enabled or self._home_pose_deg is None:
+            return None
+        return np.append(np.full(self.NUM_JOINTS, np.nan), FR3_GRIPPER_WIDTH_RANGE_M[1])
+
+    async def prepare_home(self) -> None:
+        """Require a fresh confirmation, even if the last cached width was fully open.
+
+        Raises:
+            ConnectionError: The arm or hand is disconnected.
+            RuntimeError: Opening failed or the measured width is insufficient.
+            TimeoutError: The hand did not respond in time.
+        """
+        if not self._open_gripper_on_home or not self._gripper_enabled:
+            return
+        if not self.is_connected() or self._gripper is None or not self._gripper.is_alive():
+            msg = "Cannot home: Franka arm or hand is disconnected"
+            raise ConnectionError(msg)
+        self._last_gripper_command = FR3_GRIPPER_WIDTH_RANGE_M[1]
+        request = time.monotonic_ns()
+        deadline = time.monotonic() + _HOME_OPEN_TIMEOUT_S
+        self._gripper_queue.put((request, deadline))
+        while time.monotonic() < deadline:
+            if not self._gripper.is_alive() or not self.is_connected():
+                msg = "Franka arm or hand disconnected while opening"
+                raise ConnectionError(msg)
+            try:
+                response, error = self._home_results.get_nowait()
+            except queue.Empty:
+                await asyncio.sleep(0.02)
+                continue
+            if response == request:
+                if error is not None:
+                    msg = f"Cannot open Franka Hand: {error}"
+                    raise RuntimeError(msg)
+                return
+        msg = "Timed out waiting for the Franka Hand to open"
+        raise TimeoutError(msg)
+
+    @property
+    def auto_home(self) -> bool:
+        """Whether going home automatically should start switched on; it needs ``home_positions``."""
+        return self._auto_home
+
+    @property
+    def cpus(self) -> tuple[int, ...] | None:
+        """CPU cores the control process is pinned to, in ascending order, or ``None`` when it is not pinned."""
+        return self._cpus
+
+    def set_cpu(self, cpu: int | Iterable[int] | None) -> None:
+        """Pin the control process to ``cpu``, or with ``None`` let it run on any CPU this process may use.
+
+        ``cpu`` is one core or several, as for the constructor. A running
+        control loop moves at once, which can make one of its cycles late, so
+        do it while the arm is at rest. Otherwise the next :meth:`connect`
+        starts the loop there. If the running control process cannot run on
+        ``cpu``, the update raises ``OSError`` and reports any rollback failure.
+        """
+        self._update_cpus([(self, _cpu_cores(cpu))])
+
+    @staticmethod
+    def _update_cpus(updates: list[tuple[FrankaFR3, tuple[int, ...] | None]]) -> None:
+        changes = []
+        for driver, cores in updates:
+            arm = driver._arm  # noqa: SLF001 - atomic update across instances of this class
+            if arm is not None and arm.is_alive() and (cores or driver.cpus):
+                changes.append((arm.pid, set(cores) if cores else os.sched_getaffinity(0)))
+        _pin_threads(changes)
+        for driver, cores in updates:
+            driver._cpus = cores  # noqa: SLF001
+            driver._export_args["cpu"] = list(cores) if cores else None  # noqa: SLF001
+
+    def apply_paired_cpus(self, other: FrankaFR3, left: int | list[int] | None, right: int | list[int] | None) -> bool:
+        """Apply disjoint masks together.
+
+        Returns:
+            False for a cyclic handoff requiring reconnect, otherwise True.
+
+        Raises:
+            ValueError: If the requested masks overlap or contain invalid IDs.
+        """
+        first, second = _cpu_cores(left), _cpu_cores(right)
+        if set(first or ()).intersection(second or ()):
+            msg = "left and right FR3 arms must pin their control loops to different CPUs."
+            raise ValueError(msg)
+        updates = [(self, first), (other, second)]
+        if set(first or ()).intersection(other.cpus or ()):
+            if set(second or ()).intersection(self.cpus or ()):
+                return False
+            updates.reverse()
+        self._update_cpus(updates)
+        return True
+
+    def can_apply_settings(self, config: Mapping[str, Any]) -> bool:
+        """Return whether :meth:`apply_settings` can take ``config`` without a reconnect."""
+        own = Config.from_instance(self)
+        ours = {name: value for name, value in own.init_args.items() if name != "cpu"}
+        theirs = {name: value for name, value in (config.get("init_args") or {}).items() if name != "cpu"}
+        return config.get("class_path") == own.class_path and ours == theirs
+
+    def apply_settings(self, config: Mapping[str, Any]) -> bool:
+        """Take the settings of a ``FrankaFR3`` configured as ``config``, if that needs no reconnect.
+
+        ``config`` is that driver's ``physicalai.config`` dict. Only ``cpu``
+        can change while connected (see :meth:`set_cpu`); an application calls
+        this when a robot's settings were saved while it is running.
+
+        Returns:
+            ``True`` if this driver now runs with those settings; ``False``,
+            with nothing changed, if it has to be reconnected to get them.
+        """
+        if not self.can_apply_settings(config):
+            return False
+        self.set_cpu((config.get("init_args") or {}).get("cpu"))
+        return True
 
     @property
     def joint_names(self) -> list[str]:
@@ -645,8 +1000,10 @@ class FrankaFR3:
         self._last_error = None
         if self._gripper_enabled:
             self._gripper_queue = ctx.Queue()
+            self._home_results = ctx.Queue()
             self._gripper_width = ctx.Value("d", float("nan"), lock=False)
             self._last_gripper_command = None
+            startup = ctx.Queue()
             self._gripper = ctx.Process(
                 target=_gripper_process,
                 args=(
@@ -656,11 +1013,22 @@ class FrankaFR3:
                     self._gripper_speed_m_s,
                     self._gripper_force_n,
                 ),
-                kwargs={"factory": self._gripper_factory},
+                kwargs={"factory": self._gripper_factory, "startup": startup, "home_results": self._home_results},
                 name=f"franka-gripper-{self._host}",
                 daemon=True,
             )
             self._gripper.start()
+            # Studio seeds its first hold command from the first observation.
+            try:
+                failure = startup.get(timeout=_ARM_READY_TIMEOUT_S)
+            except queue.Empty:
+                failure = "timed out waiting for initial hand feedback"
+            finally:
+                startup.close()
+            if failure is not None or not self._gripper.is_alive():
+                self._last_error = f"Franka Hand at {self._host}: {failure or 'worker exited during startup'}"
+                self.disconnect()
+                raise ConnectionError(self._last_error)
         self._arm = ctx.Process(
             target=_arm_process,
             args=(
@@ -678,7 +1046,7 @@ class FrankaFR3:
             kwargs={
                 "prepared": self._prepared,
                 "go": self._go,
-                "cpu": self._cpu,
+                "cpus": self._cpus,
                 "pylibfranka": self._pylibfranka,
                 "control_mode": self._control_mode,
             },
@@ -776,7 +1144,10 @@ class FrankaFR3:
         positions = np.degrees(values[_STATE_Q])
         if self._gripper_enabled:
             width = float(self._gripper_width.value) if self._gripper_width is not None else float("nan")
-            positions = np.append(positions, width if np.isfinite(width) else FR3_GRIPPER_WIDTH_RANGE_M[0])
+            if not np.isfinite(width):
+                msg = "Franka Hand width unavailable; cannot report an initial hold position."
+                raise ConnectionError(msg)
+            positions = np.append(positions, width)
         return FrankaFRObservation(
             joint_positions=positions.astype(np.float32),
             timestamp=time.monotonic(),
@@ -793,7 +1164,8 @@ class FrankaFR3:
         The arm joints are interpreted in degrees and clipped to the joint
         limits; the jerk-limited tracker moves there. When the gripper is
         enabled, an extra width element in meters commands the Franka Hand
-        whenever it changes materially (closing grasps with ``gripper_force_n``).
+        whenever it changes materially: the fingers move to a width above
+        0.04 m, and grasp with ``gripper_force_n`` at or below it.
 
         Args:
             action: Array of arm joint targets in degrees, plus the gripper
@@ -802,7 +1174,7 @@ class FrankaFR3:
 
         Raises:
             ConnectionError: If the control loop is not running.
-            ValueError: If the action shape does not match the joint layout.
+            ValueError: If the action shape does not match the joint layout or the gripper width is not finite.
         """
         if goal_time <= 0.0:
             msg = "goal_time must be positive."
@@ -815,11 +1187,17 @@ class FrankaFR3:
         if action.shape != expected_shape:
             msg = f"Expected action shape {expected_shape}, got {action.shape}"
             raise ValueError(msg)
+        if self._gripper_enabled and not np.isfinite(action[self.NUM_JOINTS]):
+            msg = "Gripper width must be finite."
+            raise ValueError(msg)
         arm_deg = np.clip(action[: self.NUM_JOINTS], self._limits_deg[:, 0], self._limits_deg[:, 1])
         self._target.write(np.radians(arm_deg))
         if self._gripper_enabled and self._gripper_queue is not None:
             width = float(np.clip(action[self.NUM_JOINTS], *FR3_GRIPPER_WIDTH_RANGE_M))
+            # The float32 representation of 48 mm is just above the release threshold.
+            if width == float(np.float32(FR3_GRIPPER_RELEASE_ABOVE_M)):  # noqa: RUF069 - exact float32 sentinel
+                width = FR3_GRIPPER_RELEASE_ABOVE_M
             last = self._last_gripper_command
-            if last is None or abs(width - last) > _GRIPPER_COMMAND_EPSILON_M:
-                self._last_gripper_command = width
+            if last is None or _gripper_command_changed(last, width):
                 self._gripper_queue.put(width)
+                self._last_gripper_command = width
