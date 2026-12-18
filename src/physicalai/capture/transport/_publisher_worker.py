@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from loguru import logger
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from types import FrameType
 
     from physicalai.capture.camera import Camera
@@ -194,6 +195,52 @@ def _read_live_frame(camera: Camera) -> Frame:
     """
     camera.read(timeout=1.0)
     return camera.read_latest()
+
+
+def _publishes_depth(camera: Camera) -> bool:
+    """Check whether *camera* streams depth that should travel with each colour frame.
+
+    Returns:
+        ``True`` for a depth camera whose depth stream is enabled.
+    """
+    from physicalai.capture.mixins.depth import DepthMixin  # noqa: PLC0415
+
+    return isinstance(camera, DepthMixin) and camera.depth_enabled
+
+
+def _expected_depth_nbytes(config: Mapping[str, object], first_frame: Frame) -> int:
+    """Estimate initial uint16 depth payload size from camera config or colour shape.
+
+    Returns:
+        Number of bytes for one ``uint16`` depth frame.
+    """
+    camera_cfg = config.get("camera")
+    init_args = camera_cfg.get("init_args") if isinstance(camera_cfg, dict) else None
+    if isinstance(init_args, dict):
+        aligned_w = init_args.get("aligned_depth_width")
+        aligned_h = init_args.get("aligned_depth_height")
+        if type(aligned_w) is int and type(aligned_h) is int and aligned_w > 0 and aligned_h > 0:
+            return aligned_w * aligned_h * 2
+    return first_frame.data.shape[0] * first_frame.data.shape[1] * 2
+
+
+def _read_live_frames(camera: Camera) -> tuple[Frame, Frame | None]:
+    """Read the next colour frame and, for a depth camera, the depth frame captured with it.
+
+    A depth camera is read through :meth:`~physicalai.capture.mixins.depth.DepthMixin.read_rgbd`
+    so colour and depth come from one hardware capture; draining with
+    ``read_latest`` afterwards would return colour without its depth, so
+    ``read_rgbd`` skips queued captures itself.
+
+    Returns:
+        ``(colour_frame, depth_frame)``; ``depth_frame`` is ``None`` without depth.
+    """
+    from physicalai.capture.mixins.depth import DepthMixin  # noqa: PLC0415
+
+    if isinstance(camera, DepthMixin) and camera.depth_enabled:
+        # Same 1 s wait as the colour path, so an unplugged camera ends the publisher as quickly.
+        return camera.read_rgbd(timeout=1.0)
+    return _read_live_frame(camera), None
 
 
 class _PublisherState:
@@ -411,6 +458,9 @@ def main() -> int:  # noqa: C901, PLR0912, PLR0914, PLR0915
 
         first_frame = camera.read_latest()
         max_slice_len = HEADER_SIZE + first_frame.data.nbytes
+        if _publishes_depth(camera):
+            # Depth is uint16, appended after the colour bytes.
+            max_slice_len += _expected_depth_nbytes(config, first_frame)
         publisher = (
             service
             .publisher_builder()
@@ -470,7 +520,7 @@ def main() -> int:  # noqa: C901, PLR0912, PLR0914, PLR0915
                 current_fps = state.camera_fps
 
             try:
-                frame = _read_live_frame(current_camera)
+                frame, depth_frame = _read_live_frames(current_camera)
             except CaptureError:
                 with state.lock:
                     if state.camera is not current_camera:
@@ -486,7 +536,9 @@ def main() -> int:  # noqa: C901, PLR0912, PLR0914, PLR0915
                 continue
             consecutive_failures = 0
 
-            header, payload_bytes = encode_frame(frame, current_camera.color_mode, fps=current_fps)
+            header, payload_bytes = encode_frame(
+                frame, current_camera.color_mode, depth_frame=depth_frame, fps=current_fps
+            )
             header_bytes = bytes(header)
             total_size = HEADER_SIZE + len(payload_bytes)
 
