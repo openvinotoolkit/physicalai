@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/openvinotoolkit/physicalai/compare/physicalai-openarm-plugin-v0.2.0...physicalai-openarm-plugin-v0.3.0) (2026-12-18)
+
+
+### ✨ Features
+
+* **openarm:** make the gripper's widest opening a Studio setting ([#555](https://github.com/openvinotoolkit/physicalai/issues/555)) ([79d1fbc](https://github.com/openvinotoolkit/physicalai/commit/79d1fbce1063ff21ae32e3ec8fa225ec4eaa93dd))
+
 ## 0.2.0 (2026-12-11)
 
 
