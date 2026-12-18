@@ -54,6 +54,22 @@ with connect(robot) as arm:
 All classes satisfy `isinstance(robot, Robot)` — no inheritance or registration
 required. Use with `physicalai.robot.connect` and `physicalai.robot.verify_robot`.
 
+## Dynamics factor
+
+In Studio's advanced FR3 settings, **Dynamics Factor** (`dynamics_factor`)
+scales the tracker's joint velocity, acceleration and jerk limits. Use a value
+greater than `0` and at most `1`. For a bimanual FR3, it applies to both arms.
+Increasing the default from `0.3` to `0.7` reduced the lag between the GELLO
+leader and the FR3 follower to a more acceptable level during teleoperation.
+
+**Upgrading:** Studio and the Python driver now use `0.7` whenever the field
+is omitted, including in previously saved configurations. The arm can move
+and accelerate faster than before. Review the setting before enabling motion.
+Set `0.3` explicitly to retain the previous limits. Explicit values are preserved.
+
+The standalone GELLO teleoperation example keeps a more conservative default
+of `0.3` for initial setup. Its `--dynamics-factor` option overrides that value.
+
 ## Run with the PhysicalAI CLI
 
 The [PhysicalAI CLI](https://github.com/openvinotoolkit/physicalai) `run`
@@ -70,11 +86,27 @@ workspace clear.
 
 ## Gello DUO teleoperation
 
+Studio checks Franka Desk reachability on port 443 for each control unit.
+Both must respond for a bimanual FR3 to appear online. This does not confirm
+FCI activation or motion readiness. GELLO Duo requires two distinct adapters;
+a serial alias and its device node count as one adapter.
+
 `GelloLeader` and `BimanualGelloLeader` are passive USB/serial drivers for the
 Franka seven-axis GELLO and GELLO Duo. Each arm uses IDs 1–7 for joints and ID
 8 for the trigger. The default calibration matches the preassembled Franka
 GELLO; custom values can be pasted as JSON in Studio’s advanced **Calibration**
 field.
+
+Studio's GELLO and GELLO Duo builders use the FR3's joint names so their
+teleoperation actions match the follower and recorded dataset. Standalone
+leaders retain `joint_0` through `joint_6` per arm by default; the
+optional `joint_names` argument changes labels only, not ordering or units.
+
+The last value of each arm is the trigger as a fraction: 1 released, 0 fully
+pressed. `gripper_open_width_m` turns it into a Franka Hand width command in
+meters, the unit `FrankaFR3` takes: the fraction times the given width.
+Studio's GELLO builders set it to 0.08 m, because Studio sends the leader's
+values to the follower unchanged.
 
 ### Teleoperating with the example script
 
@@ -120,6 +152,31 @@ HOST`, read only) or mirror the other, calibrated arm of a Duo
 
 The bundled GELLO visual assets are not collision-certified; verify the physical
 mounting and link geometry before using them for collision-sensitive setup.
+
+## Home pose
+
+The `hold_command_mask` tells Studio to retain the last hand command when
+control stops, even with no home pose. This requires the Web gripper-hold change.
+
+The plugin supplies the home pose and session default. The **Send To Home Pose**
+button and **Auto-home** switch require the companion Physical AI Studio Web
+changes on `feat/auto-home`. Installing the plugin alone does not add these controls.
+
+`FrankaFR3(home_pose_deg=[...])` takes seven joint angles in degrees and
+reports them as `home_positions`, in the order of `joint_names`. The gripper
+element is NaN: going home leaves the gripper as it is. The driver only
+reports the pose; it never moves there by itself.
+
+In Studio, the FR3's advanced **Home Pose** setting holds the angles separated
+by commas. It defaults to the FR3's standard home, `0, -45, 0, -135, 0, 90, 45`;
+disable **Auto-home by default** before clearing the pose. Studio's **Auto-home** switch moves the arm
+there when teleoperation is switched off. The move is a straight line in joint
+space with no collision checking, so choose a pose the arm can reach safely
+from anywhere in your workspace.
+
+The advanced **Auto-home by default** setting starts each session with the
+switch on. It is off by default and can be changed in the session. In Python,
+`auto_home` must be a boolean, and `auto_home=True` requires `home_pose_deg`.
 
 ## URDF Model
 

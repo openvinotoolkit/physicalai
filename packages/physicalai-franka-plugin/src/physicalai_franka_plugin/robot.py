@@ -56,7 +56,9 @@ from physicalai_franka_plugin.constants import (
     FR3_JOINT_ORDER,
     VALID_CONTROL_MODES,
     VALID_REALTIME_CONFIGS,
+    fr3_home_pose_deg,
     fr3_joint_limits_deg,
+    validate_auto_home,
 )
 
 if TYPE_CHECKING:
@@ -443,7 +445,7 @@ def _gripper_process(
             logger.warning("Franka Hand {} command failed: {}", host, exc)
 
 
-@export_config(class_path="physicalai_franka_plugin.robot.FrankaFR3")
+@export_config(class_path="physicalai_franka_plugin.robot.FrankaFR3")  # noqa: PLR0904 - robot and Studio APIs
 class FrankaFR3:
     """Driver for the Franka Research 3 robot arm.
 
@@ -473,6 +475,11 @@ class FrankaFR3:
         joint_limits: ``"hardware"`` (FR3 specification minus
             ``limit_margin_deg``), ``"suggested"`` or ``"urdf"``.
         limit_margin_deg: Margin inside the hardware limits, in degrees.
+        home_pose_deg: Seven joint angles in degrees to report as the home
+            pose (see ``home_positions``), or ``None`` for no home pose.
+        auto_home: Whether an application that can send the arm home on its
+            own, such as Studio's Auto-home, should start with that switched
+            on. Requires a configured home pose when enabled. The driver only reports it.
         cpu: CPU core to pin the control process to (Linux), or ``None``.
         rt_priority: SCHED_FIFO priority of the control loop (Linux).
 
@@ -483,7 +490,7 @@ class FrankaFR3:
     JOINT_ORDER: ClassVar[list[str]] = list(FR3_JOINT_ORDER)
     NUM_JOINTS: ClassVar[int] = len(JOINT_ORDER)
 
-    def __init__(
+    def __init__(  # noqa: PLR0915 - initialize all process handles before connection.
         self,
         host: str,
         *,
@@ -493,10 +500,12 @@ class FrankaFR3:
         auto_recover_on_error: bool = True,
         gripper_speed_m_s: float = FR3_GRIPPER_DEFAULT_SPEED_M_S,
         control_mode: str = "impedance",
-        dynamics_factor: float = 0.3,
+        dynamics_factor: float = 0.7,
         gripper_force_n: float = FR3_GRIPPER_DEFAULT_FORCE_N,
         joint_limits: str = "hardware",
         limit_margin_deg: float = 5.0,
+        home_pose_deg: list[float] | np.ndarray | None = None,
+        auto_home: bool = False,
         cpu: int | None = None,
         rt_priority: int = 80,
     ) -> None:
@@ -520,8 +529,8 @@ class FrankaFR3:
         if control_mode not in VALID_CONTROL_MODES:
             msg = f"Invalid control_mode {control_mode!r}. Must be one of {sorted(VALID_CONTROL_MODES)}."
             raise ValueError(msg)
-        if not 0.0 < dynamics_factor <= 1.0:
-            msg = "dynamics_factor must be in (0, 1]."
+        if isinstance(dynamics_factor, bool) or not 0.0 < dynamics_factor <= 1.0:
+            msg = "dynamics_factor must be a number in (0, 1], not a boolean."
             raise ValueError(msg)
         if gripper_force_n <= 0.0:
             msg = "gripper_force_n must be positive."
@@ -537,6 +546,9 @@ class FrankaFR3:
         self._dynamics_factor = dynamics_factor
         self._gripper_force_n = gripper_force_n
         self._limits_deg = fr3_joint_limits_deg(joint_limits, limit_margin_deg)
+        self._home_pose_deg = None if home_pose_deg is None else fr3_home_pose_deg(home_pose_deg, self._limits_deg)
+        validate_auto_home(auto_home, has_pose=self._home_pose_deg is not None)
+        self._auto_home = auto_home
         self._cpu = cpu
         self._rt_priority = rt_priority
 
@@ -583,10 +595,37 @@ class FrankaFR3:
         """``"impedance"`` (torques) or ``"position"`` (joint positions)."""
         return self._control_mode
 
+    def _physicalai_normalize_captured_init_args(self, init_args: dict[str, object]) -> None:
+        """Export the validated snapshot, not a caller-owned NumPy array."""
+        if self._home_pose_deg is not None:
+            init_args["home_pose_deg"] = self._home_pose_deg.tolist()
+
     @property
     def limits_deg(self) -> np.ndarray:
         """Joint limits (7 x 2, degrees) that targets are clipped to."""
         return self._limits_deg.copy()
+
+    @property
+    def hold_command_mask(self) -> tuple[bool, ...]:
+        """Keep the hand's last command on hold, independent of home configuration."""
+        return (False,) * self.NUM_JOINTS + ((True,) if self._gripper_enabled else ())
+
+    @property
+    def home_positions(self) -> np.ndarray | None:
+        """The home pose in the order and units of ``joint_names``, or ``None`` when none is configured.
+
+        The gripper element is NaN: going home leaves the gripper as it is.
+        """
+        if self._home_pose_deg is None:
+            return None
+        if self._gripper_enabled:
+            return np.append(self._home_pose_deg, np.nan)
+        return self._home_pose_deg.copy()
+
+    @property
+    def auto_home(self) -> bool:
+        """Whether going home automatically should start switched on; it needs ``home_positions``."""
+        return self._auto_home
 
     @property
     def joint_names(self) -> list[str]:
