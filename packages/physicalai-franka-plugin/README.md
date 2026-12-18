@@ -54,6 +54,22 @@ with connect(robot) as arm:
 All classes satisfy `isinstance(robot, Robot)` — no inheritance or registration
 required. Use with `physicalai.robot.connect` and `physicalai.robot.verify_robot`.
 
+## Dynamics factor
+
+In Studio's advanced FR3 settings, **Dynamics Factor** (`dynamics_factor`)
+scales the tracker's joint velocity, acceleration and jerk limits. Use a value
+greater than `0` and at most `1`. For a bimanual FR3, it applies to both arms.
+Increasing the default from `0.3` to `0.7` reduced the lag between the GELLO
+leader and the FR3 follower to a more acceptable level during teleoperation.
+
+**Upgrading:** Studio and the Python driver now use `0.7` whenever the field
+is omitted, including in previously saved configurations. The arm can move
+and accelerate faster than before. Review the setting before enabling motion.
+Set `0.3` explicitly to retain the previous limits. Explicit values are preserved.
+
+The standalone GELLO teleoperation example keeps a more conservative default
+of `0.3` for initial setup. Its `--dynamics-factor` option overrides that value.
+
 ## Run with the PhysicalAI CLI
 
 The [PhysicalAI CLI](https://github.com/openvinotoolkit/physicalai) `run`
@@ -70,11 +86,27 @@ workspace clear.
 
 ## Gello DUO teleoperation
 
+Studio checks Franka Desk reachability on port 443 for each control unit.
+Both must respond for a bimanual FR3 to appear online. This does not confirm
+FCI activation or motion readiness. GELLO Duo requires two distinct adapters;
+a serial alias and its device node count as one adapter.
+
 `GelloLeader` and `BimanualGelloLeader` are passive USB/serial drivers for the
 Franka seven-axis GELLO and GELLO Duo. Each arm uses IDs 1–7 for joints and ID
 8 for the trigger. The default calibration matches the preassembled Franka
 GELLO; custom values can be pasted as JSON in Studio’s advanced **Calibration**
 field.
+
+Studio's GELLO and GELLO Duo builders use the FR3's joint names so their
+teleoperation actions match the follower and recorded dataset. Standalone
+leaders retain `joint_0` through `joint_6` per arm by default; the
+optional `joint_names` argument changes labels only, not ordering or units.
+
+The last value of each arm is the trigger as a fraction: 1 released, 0 fully
+pressed. `gripper_open_width_m` turns it into a Franka Hand width command in
+meters, the unit `FrankaFR3` takes: the fraction times the given width.
+Studio's GELLO builders set it to 0.08 m, because Studio sends the leader's
+values to the follower unchanged.
 
 ### Teleoperating with the example script
 

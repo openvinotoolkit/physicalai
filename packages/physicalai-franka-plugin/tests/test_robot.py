@@ -76,6 +76,7 @@ class TestFrankaFR3Construction:
             ({"goal_time": 0.0}, "goal_time must be positive"),
             ({"control_mode": "velocity"}, "Invalid control_mode"),
             ({"dynamics_factor": 0.0}, "dynamics_factor"),
+            ({"dynamics_factor": True}, "dynamics_factor"),
             ({"gripper_force_n": 0.0}, "gripper_force_n"),
             ({"joint_limits": "nope"}, "joint limits"),
         ],

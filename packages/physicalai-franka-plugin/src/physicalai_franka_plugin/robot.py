@@ -493,7 +493,7 @@ class FrankaFR3:
         auto_recover_on_error: bool = True,
         gripper_speed_m_s: float = FR3_GRIPPER_DEFAULT_SPEED_M_S,
         control_mode: str = "impedance",
-        dynamics_factor: float = 0.3,
+        dynamics_factor: float = 0.7,
         gripper_force_n: float = FR3_GRIPPER_DEFAULT_FORCE_N,
         joint_limits: str = "hardware",
         limit_margin_deg: float = 5.0,
@@ -520,8 +520,8 @@ class FrankaFR3:
         if control_mode not in VALID_CONTROL_MODES:
             msg = f"Invalid control_mode {control_mode!r}. Must be one of {sorted(VALID_CONTROL_MODES)}."
             raise ValueError(msg)
-        if not 0.0 < dynamics_factor <= 1.0:
-            msg = "dynamics_factor must be in (0, 1]."
+        if isinstance(dynamics_factor, bool) or not 0.0 < dynamics_factor <= 1.0:
+            msg = "dynamics_factor must be a number in (0, 1], not a boolean."
             raise ValueError(msg)
         if gripper_force_n <= 0.0:
             msg = "gripper_force_n must be positive."
