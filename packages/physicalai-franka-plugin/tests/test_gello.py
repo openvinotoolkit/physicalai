@@ -108,6 +108,12 @@ def test_bimanual_gello_requires_distinct_ports() -> None:
         )
 
 
+@pytest.mark.parametrize("names", [["joint"] * 8, [""] + [str(index) for index in range(7)], ["joint"]])
+def test_gello_rejects_ambiguous_joint_labels(names: list[str]) -> None:
+    with pytest.raises(ValueError, match="eight distinct non-empty"):
+        GelloLeader("/dev/ttyUSB0", joint_names=names)
+
+
 def test_present_position_is_signed_int32() -> None:
     assert present_position_counts(914) == 914
     assert present_position_counts((1 << 32) - 921) == -921
@@ -155,6 +161,24 @@ def test_trigger_wraps_whole_turns_into_the_calibrated_window(fake_dynamixel: ob
         leader.connect()
         trigger = leader.get_observation().joint_positions[7]
     assert trigger > 0.95
+
+
+def test_width_command_is_proportional_to_the_trigger(fake_dynamixel: object) -> None:
+    _ = fake_dynamixel
+    closed, opened = GelloCalibration.default().gripper_range_rad
+    counts = [2048] * 8
+    with patch.object(
+        _FakePacketHandler, "read4ByteTxRx", lambda self, port, motor_id, address: (counts[motor_id - 1], 0, 0)
+    ):
+        leader = GelloLeader("/dev/ttyUSB0", gripper_open_width_m=0.08)
+        leader.connect()
+        widths = []
+        for trigger in (1.0, 0.75, 0.5, 0.2, 0.0):
+            counts[7] = round((closed + trigger * (opened - closed)) * 4095 / (2 * np.pi))
+            widths.append(float(leader.get_observation().joint_positions[7]))
+    assert widths == pytest.approx([0.08, 0.06, 0.04, 0.016, 0.0], abs=2e-4)  # one encoder count is 0.1 mm
+    with pytest.raises(ValueError, match="gripper_open_width_m"):
+        GelloLeader("/dev/ttyUSB0", gripper_open_width_m=0.0)
 
 
 def test_no_drift_after_passing_a_joint_limit(fake_dynamixel: object) -> None:

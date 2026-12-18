@@ -54,6 +54,22 @@ with connect(robot) as arm:
 All classes satisfy `isinstance(robot, Robot)` — no inheritance or registration
 required. Use with `physicalai.robot.connect` and `physicalai.robot.verify_robot`.
 
+## Dynamics factor
+
+In Studio's advanced FR3 settings, **Dynamics Factor** (`dynamics_factor`)
+scales the tracker's joint velocity, acceleration and jerk limits. Use a value
+greater than `0` and at most `1`. For a bimanual FR3, it applies to both arms.
+Increasing the default from `0.3` to `0.7` reduced the lag between the GELLO
+leader and the FR3 follower to a more acceptable level during teleoperation.
+
+**Upgrading:** Studio and the Python driver now use `0.7` whenever the field
+is omitted, including in previously saved configurations. The arm can move
+and accelerate faster than before. Review the setting before enabling motion.
+Set `0.3` explicitly to retain the previous limits. Explicit values are preserved.
+
+The standalone GELLO teleoperation example keeps a more conservative default
+of `0.3` for initial setup. Its `--dynamics-factor` option overrides that value.
+
 ## Run with the PhysicalAI CLI
 
 The [PhysicalAI CLI](https://github.com/openvinotoolkit/physicalai) `run`
@@ -70,11 +86,39 @@ workspace clear.
 
 ## Gello DUO teleoperation
 
+Studio checks Franka Desk reachability on port 443 for each control unit.
+Both must respond for a bimanual FR3 to appear online. This does not confirm
+FCI activation or motion readiness. GELLO Duo requires two distinct adapters;
+a serial alias and its device node count as one adapter.
+
 `GelloLeader` and `BimanualGelloLeader` are passive USB/serial drivers for the
 Franka seven-axis GELLO and GELLO Duo. Each arm uses IDs 1–7 for joints and ID
 8 for the trigger. The default calibration matches the preassembled Franka
 GELLO; custom values can be pasted as JSON in Studio’s advanced **Calibration**
 field.
+
+Studio's GELLO and GELLO Duo builders use the FR3's joint names so their
+teleoperation actions match the follower and recorded dataset. Standalone
+leaders retain `joint_0` through `joint_6` per arm by default; the
+optional `joint_names` argument changes labels only, not ordering or units.
+
+The last value of each arm is the trigger as a fraction: 1 released, 0 fully
+pressed. `gripper_open_width_m` turns it into a Franka Hand width command in
+meters, the unit `FrankaFR3` takes: the fraction times the given width.
+Studio's GELLO builders set it to 0.08 m, because Studio sends the leader's
+values to the follower unchanged.
+
+`FrankaFR3` moves the fingers to a commanded width above 0.04 m, so the hand
+follows the first half of the trigger. At or below 0.04 m it grasps with
+`gripper_force_n`, closing until the fingers meet an object, and holds until
+the command opens strictly past 0.048 m. Exactly 0.048 m retains the grasp.
+Crossing either threshold takes precedence over the 0.5 mm positioning
+deadband. Commands matching the measured width preserve the current hold.
+
+On connection, the driver reads the hand's grasp status. A rejected command,
+communication failure or unconfirmed change is logged and leaves the last
+confirmed grasp state in effect. Repeating the same target does not retry it;
+send a changed command to request another operation. Gripper widths must be finite.
 
 ### Teleoperating with the example script
 
@@ -120,6 +164,64 @@ HOST`, read only) or mirror the other, calibrated arm of a Duo
 
 The bundled GELLO visual assets are not collision-certified; verify the physical
 mounting and link geometry before using them for collision-sensitive setup.
+
+## Home pose
+
+The `hold_command_mask` tells Studio to retain the last hand command when
+control stops, even with no home pose. This requires the Web gripper-hold change.
+
+With the gripper enabled, connection waits up to 15 seconds for the first
+hand measurement before starting arm control. Missing or invalid feedback
+fails the connection instead of treating an unknown width as closed.
+For arm-only operation, explicitly disable the gripper (`gripper_enabled=False`).
+
+The plugin supplies the home pose and session default. The **Send To Home Pose**
+button and **Auto-home** switch require the companion Physical AI Studio Web
+changes on `feat/auto-home`. Installing the plugin alone does not add these controls.
+
+`FrankaFR3(home_pose_deg=[...])` takes seven joint angles in degrees and
+reports them as `home_positions`, in the order of `joint_names`. The gripper
+element is NaN: going home leaves the gripper as it is. The driver only
+reports the pose; it never moves there by itself.
+
+In Studio, the FR3's advanced **Home Pose** setting holds the angles separated
+by commas. It defaults to the FR3's standard home, `0, -45, 0, -135, 0, 90, 45`;
+disable **Auto-home by default** before clearing the pose. Studio's **Auto-home** switch moves the arm
+there when teleoperation is switched off. The move is a straight line in joint
+space with no collision checking, so choose a pose the arm can reach safely
+from anywhere in your workspace.
+
+The advanced **Auto-home by default** setting starts each session with the
+switch on. It is off by default and can be changed in the session. In Python,
+`auto_home` must be a boolean, and `auto_home=True` requires `home_pose_deg`.
+
+## Control CPU
+
+`FrankaFR3(cpu=24)` pins the process that runs the 1 kHz control loop to one
+CPU core, such as a core isolated from the scheduler with `isolcpus`.
+`cpu=[5, 6, 7, 8]` lets it run on any of several cores instead; the scheduler
+may then move it between them, and each move can make a cycle late. Without
+`cpu` the loop inherits the parent's allowed cores. Explicit pinning requires
+Linux affinity support. Python accepts integer core IDs from 0 through 8191,
+not strings, booleans or floats. `set_cpu` moves a running loop; that can
+make one cycle late, so do it while the arm is at rest. The Franka Hand's
+process is not pinned.
+
+In Studio, the FR3's advanced **Control CPU** setting holds one core, a list
+such as `5,6,7,8`, a range such as `5-8`, or a mix such as `2,5-8`. The
+bimanual FR3 has one setting per arm, and the arms must not share a core.
+Studio checks all requested cores when building the driver. The driver verifies
+the effective affinity at startup and after live changes. If an update fails,
+it attempts to restore each affected thread's previous mask on both arms and
+reports any rollback failure. A successful change is included in exported
+driver configurations. Swapping cores between arms requires a reconnect so
+neither arm has to share a pinned core during the change.
+
+Applying a saved change to an idle, connected follower via `apply_settings`
+requires the Studio Web companion `feat/apply-saved-robot-settings`. Without
+it, reconnect the driver to use the saved settings. The separate Web branch
+`feat/avoid-isolated-cpus` keeps Studio background work off isolated cores;
+it is not required for driver pinning.
 
 ## URDF Model
 
