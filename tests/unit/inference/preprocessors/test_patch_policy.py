@@ -195,3 +195,15 @@ def test_preserves_non_image_inputs_without_processing_actions() -> None:
     assert result["action"] is actions  # ruff: ignore[assert]
     assert result["extra.action_is_pad"] is padding  # ruff: ignore[assert]
     assert result["images.front.is_pad"] is padding  # ruff: ignore[assert]
+
+
+def test_prefers_named_camera_over_bare_image_and_supports_observation_prefix() -> None:
+    """Named cameras take precedence over bare images and observation.* keys work."""
+    processor = PatchPolicyPreprocessor(["front"])
+    bare = np.zeros((1, 3, 2, 2), dtype=np.uint8)
+    named = np.full((1, 3, 2, 2), 255, dtype=np.uint8)
+    mixed = processor({"images": bare, "images.front": named})
+    np.testing.assert_allclose(mixed["images.front"], 255)
+
+    prefixed = processor({"observation.images.front": named})
+    np.testing.assert_allclose(prefixed["images.front"], 255)

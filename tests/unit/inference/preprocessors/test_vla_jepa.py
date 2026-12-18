@@ -82,6 +82,17 @@ def test_camera_layouts_match(preprocessor: VLAJEPAPreprocessor) -> None:
         atol=1e-6,
     )
 
+    prefixed = {
+        **inputs,
+        "observation.images.wrist": images["wrist"],
+        "observation.images.front": images["front"],
+    }
+    np.testing.assert_allclose(
+        preprocessor(nested)["pixel_values"],
+        preprocessor(prefixed)["pixel_values"],
+        atol=1e-6,
+    )
+
 
 def test_resize_weights() -> None:
     """Area pooling averages whole bins and both resizes preserve constant images."""

@@ -27,6 +27,7 @@ from physicalai.inference.postprocessors.base import Postprocessor
 from physicalai.inference.preprocessors.base import Preprocessor
 from physicalai.inference.runners import get_runner
 from physicalai.inference.utils._hub import download_from_hub  # noqa: PLC2701
+from physicalai.inference.utils.observation import extract_images
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -600,10 +601,7 @@ class InferenceModel:
         """
         if not self._camera_order:
             return inputs
-        nested = inputs.get(IMAGES)
-        prefix = "" if isinstance(nested, dict) else f"{IMAGES}."
-        images = nested if isinstance(nested, dict) else inputs
-        names = [key.removeprefix(prefix) for key in images if key.startswith(prefix) and "is_pad" not in key]
+        names = list(extract_images(inputs).keys())
         if names == self._camera_order:
             return inputs
         if set(names) != set(self._camera_order):
@@ -615,8 +613,27 @@ class InferenceModel:
                 )
                 self._warned_camera_mismatch = True
             return inputs
-        ordered = _with_keys_in_order(images, [f"{prefix}{name}" for name in self._camera_order])
-        return {**inputs, IMAGES: ordered} if isinstance(nested, dict) else ordered
+        nested = inputs.get(IMAGES)
+        if isinstance(nested, dict) and not any(
+            key.startswith((f"{IMAGES}.", f"observation.{IMAGES}.")) for key in inputs if key != IMAGES
+        ):
+            key_by_name = {
+                key.removeprefix(f"observation.{IMAGES}.").removeprefix(f"{IMAGES}."): key
+                for key in nested
+                if "is_pad" not in key
+            }
+            return {**inputs, IMAGES: _with_keys_in_order(nested, [key_by_name[name] for name in self._camera_order])}
+        top_key_by_name: dict[str, str] = {}
+        for key in inputs:
+            if "is_pad" in key:
+                continue
+            if key.startswith(f"observation.{IMAGES}."):
+                top_key_by_name[key.removeprefix(f"observation.{IMAGES}.")] = key
+            elif key.startswith(f"{IMAGES}."):
+                top_key_by_name[key.removeprefix(f"{IMAGES}.")] = key
+        if set(top_key_by_name) == set(self._camera_order):
+            return _with_keys_in_order(inputs, [top_key_by_name[name] for name in self._camera_order])
+        return inputs
 
     def _prepare_inputs(self, inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         """Flatten and filter input dict for the adapter.
