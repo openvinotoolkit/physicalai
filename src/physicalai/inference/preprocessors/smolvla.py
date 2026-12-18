@@ -216,9 +216,12 @@ class ResizeSmolVLA(Preprocessor):
             Mapping of image key to image array, in input order.
         """
         obs = NormalizedObservation.from_dict(inputs, strict_conflicts=False)
+        collected: dict[str, np.ndarray] = {}
         if isinstance(obs.bare_image, np.ndarray):
-            return {IMAGES: obs.bare_image}
-        return {ResizeSmolVLA._normalize_image_key(name): img for name, img in obs.images.items()}
+            collected[IMAGES] = obs.bare_image
+        for name, img in obs.images.items():
+            collected[ResizeSmolVLA._normalize_image_key(name)] = img
+        return collected
 
     def _camera_slot_layout(self, image_keys: list[str]) -> list[str | None]:
         """Resolve the camera slot layout for a set of image keys.

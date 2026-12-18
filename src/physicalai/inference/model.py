@@ -614,11 +614,26 @@ class InferenceModel:
                 self._warned_camera_mismatch = True
             return inputs
         nested = inputs.get(IMAGES)
-        if isinstance(nested, dict):
-            return {**inputs, IMAGES: _with_keys_in_order(nested, self._camera_order)}
-        obs_prefix = f"observation.{IMAGES}."
-        prefix = obs_prefix if any(key.startswith(obs_prefix) for key in inputs) else f"{IMAGES}."
-        return _with_keys_in_order(inputs, [f"{prefix}{name}" for name in self._camera_order])
+        if isinstance(nested, dict) and not any(
+            key.startswith((f"{IMAGES}.", f"observation.{IMAGES}.")) for key in inputs if key != IMAGES
+        ):
+            key_by_name = {
+                key.removeprefix(f"observation.{IMAGES}.").removeprefix(f"{IMAGES}."): key
+                for key in nested
+                if "is_pad" not in key
+            }
+            return {**inputs, IMAGES: _with_keys_in_order(nested, [key_by_name[name] for name in self._camera_order])}
+        top_key_by_name: dict[str, str] = {}
+        for key in inputs:
+            if "is_pad" in key:
+                continue
+            if key.startswith(f"observation.{IMAGES}."):
+                top_key_by_name[key.removeprefix(f"observation.{IMAGES}.")] = key
+            elif key.startswith(f"{IMAGES}."):
+                top_key_by_name[key.removeprefix(f"{IMAGES}.")] = key
+        if set(top_key_by_name) == set(self._camera_order):
+            return _with_keys_in_order(inputs, [top_key_by_name[name] for name in self._camera_order])
+        return inputs
 
     def _prepare_inputs(self, inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         """Flatten and filter input dict for the adapter.

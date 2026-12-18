@@ -92,7 +92,9 @@ class NormalizedObservation:
         Raises:
             TypeError: If *inputs* is not a mapping.
             ValueError: When *strict_conflicts* is True and conflicting keys are provided
-                (e.g., both ``state`` and ``observation.state``, or duplicate camera keys).
+                (e.g., both ``state`` and ``observation.state``, both ``task`` and
+                ``observation.task``, duplicate camera keys across nested/dotted forms, or
+                mixing a bare ``images`` array with named camera keys).
         """
         if not isinstance(inputs, Mapping):
             msg = f"Expected observation mapping, got {type(inputs).__name__}."
@@ -100,6 +102,7 @@ class NormalizedObservation:
 
         images: dict[str, Any] = {}
         bare_image: Any | None = None
+        has_bare_image = False
         state: Any | None = None
         has_state = False
         task: Any | None = None
@@ -108,7 +111,7 @@ class NormalizedObservation:
         extras: dict[str, Any] = {}
 
         def _record_image(camera: str, value: Any) -> None:
-            if strict_conflicts and (camera in images or bare_image is not None):
+            if strict_conflicts and (camera in images or has_bare_image):
                 msg = f"Conflicting image keys for camera {camera!r}."
                 raise ValueError(msg)
             images[camera] = value
@@ -124,6 +127,7 @@ class NormalizedObservation:
                 if camera:
                     _record_image(camera, value)
         elif nested is not None:
+            has_bare_image = True
             if default_camera is not None:
                 images[default_camera] = nested
             else:
@@ -173,11 +177,10 @@ class NormalizedObservation:
     def to_flat_dict(self) -> dict[str, Any]:
         """Return a flat observation dictionary with canonical dotted image keys."""
         result: dict[str, Any] = {}
-        if self.images:
-            for camera, image in self.images.items():
-                result[f"{_IMAGES_PREFIX}{camera}"] = image
-        elif self.bare_image is not None:
+        if self.bare_image is not None:
             result[IMAGES] = self.bare_image
+        for camera, image in self.images.items():
+            result[f"{_IMAGES_PREFIX}{camera}"] = image
         if self.state is not None:
             result[STATE] = self.state
         if self.task is not None:
@@ -193,7 +196,13 @@ def normalize_observation(
     default_camera: str | None = None,
     strict_conflicts: bool = True,
 ) -> NormalizedObservation:
-    """Normalize an observation mapping into a :class:`NormalizedObservation`."""
+    """Normalize an observation mapping into a :class:`NormalizedObservation`.
+
+    When *strict_conflicts* is ``True`` (default), conflicting representations
+    raise ``ValueError``. When ``False``, later dotted/prefixed keys override
+    earlier nested entries for the same camera while preserving any unmapped
+    ``bare_image`` alongside named ``images``.
+    """
     return NormalizedObservation.from_dict(
         inputs,
         default_camera=default_camera,

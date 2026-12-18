@@ -227,7 +227,18 @@ def test_normalize_observation_bare_image_and_conflicts() -> None:
         normalize_observation({"images": {"top": img}, "images.top": img})
     with pytest.raises(ValueError, match="Conflicting image keys"):
         normalize_observation({"images": img, "images.top": img})
+    with pytest.raises(ValueError, match="Conflicting image keys"):
+        normalize_observation({"images": img, "images.top": img}, default_camera="main")
     with pytest.raises(ValueError, match="Conflicting state keys"):
         normalize_observation({"state": [1.0], "observation.state": [2.0]})
     with pytest.raises(ValueError, match="Conflicting task keys"):
         normalize_observation({"task": "a", "observation.task": "b"})
+
+    mixed_non_strict = normalize_observation({"images": img, "images.top": img}, strict_conflicts=False)
+    assert mixed_non_strict.bare_image is img
+    assert mixed_non_strict.images == {"top": img}
+    assert mixed_non_strict.to_flat_dict() == {"images": img, "images.top": img}
+
+    merged_nested_and_dotted = normalize_observation({"images": {"top": "TOP"}, "images.wrist": "WRIST"})
+    assert merged_nested_and_dotted.images == {"top": "TOP", "wrist": "WRIST"}
+    assert merged_nested_and_dotted.to_flat_dict() == {"images.top": "TOP", "images.wrist": "WRIST"}

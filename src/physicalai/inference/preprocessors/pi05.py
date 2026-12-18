@@ -136,9 +136,10 @@ class Pi05Preprocessor(Preprocessor):
             - ``masks``: list of ``(B,)`` bool arrays (all ``True`` for real cameras).
         """
         obs = NormalizedObservation.from_dict(inputs, strict_conflicts=False)
-        input_images: list[np.ndarray] = (
-            [obs.bare_image] if isinstance(obs.bare_image, np.ndarray) else list(obs.images.values())
-        )
+        input_images: list[np.ndarray] = []
+        if isinstance(obs.bare_image, np.ndarray):
+            input_images.append(obs.bare_image)
+        input_images.extend(obs.images.values())
 
         images: list[np.ndarray] = []
         masks: list[np.ndarray] = []

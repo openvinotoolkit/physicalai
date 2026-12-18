@@ -645,6 +645,22 @@ class TestCameraOrder:
         assert stacked[0].max() == -1  # wrist (0.0) normalized to [-1, 1]
         assert stacked[1].min() == 1  # overview (1.0)
 
+    def test_mixed_prefixed_flat_cameras_follow_manifest_order(self, tmp_path: Path) -> None:
+        record = _RecordInputs()
+        model = InferenceModel(_make_camera_export_dir(tmp_path, ["wrist", "overview"]), preprocessors=[record])
+
+        model({"observation.images.overview": self._image(1), "images.wrist": self._image(0)})
+
+        assert list(record.seen) == ["images.wrist", "observation.images.overview"]
+
+    def test_nested_prefixed_cameras_follow_manifest_order(self, tmp_path: Path) -> None:
+        record = _RecordInputs()
+        model = InferenceModel(_make_camera_export_dir(tmp_path, ["wrist", "overview"]), preprocessors=[record])
+
+        model({"images": {"images.overview": self._image(1), "images.wrist": self._image(0)}})
+
+        assert list(record.seen["images"]) == ["images.wrist", "images.overview"]
+
 
 def _state_feature(shape: list[int], name: str = "state") -> dict:
     return {
