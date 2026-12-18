@@ -27,7 +27,11 @@ from pydantic import BaseModel, Field, model_validator
 
 from physicalai_openarm_plugin import get_urdf_path
 from physicalai_openarm_plugin.bimanual import BimanualOpenArmFollower, BimanualOpenArmLeader
-from physicalai_openarm_plugin.constants import DEFAULT_GRIPPER_POSITION_KP, OPENARM_JOINT_ORDER
+from physicalai_openarm_plugin.constants import (
+    DEFAULT_GRIPPER_POSITION_KP,
+    GRIPPER_MAX_OPENING_DEG,
+    OPENARM_JOINT_ORDER,
+)
 from physicalai_openarm_plugin.openarm import OpenArmFollower, OpenArmLeader
 
 if TYPE_CHECKING:
@@ -125,6 +129,13 @@ class OpenArmPayload(BaseModel):
         description="Follower gripper position gain; higher grips harder and heats the gripper motor more.",
         json_schema_extra=robot_field_ui({"advanced_configuration": True}),
     )
+    gripper_max_opening_deg: float = Field(  # pyrefly: ignore [no-matching-overload]
+        default=GRIPPER_MAX_OPENING_DEG,
+        gt=0.0,
+        le=GRIPPER_MAX_OPENING_DEG,
+        description="Widest follower gripper opening in degrees (65 = full range); wider targets are clipped.",
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
 
     @model_validator(mode="after")
     def _validate_follower_configuration(self) -> Self:
@@ -171,6 +182,13 @@ class BimanualOpenArmPayload(BaseModel):
         default=DEFAULT_GRIPPER_POSITION_KP,
         ge=0.0,
         description="Gripper position gain of both arms; higher grips harder and heats the gripper motors more.",
+        json_schema_extra=robot_field_ui({"advanced_configuration": True}),
+    )
+    gripper_max_opening_deg: float = Field(  # pyrefly: ignore [no-matching-overload]
+        default=GRIPPER_MAX_OPENING_DEG,
+        gt=0.0,
+        le=GRIPPER_MAX_OPENING_DEG,
+        description="Widest gripper opening of both arms in degrees (65 = full range); wider targets are clipped.",
         json_schema_extra=robot_field_ui({"advanced_configuration": True}),
     )
 
@@ -255,6 +273,7 @@ async def _build_single(
         disable_torque_on_disconnect=payload.disable_torque_on_disconnect,
         max_relative_target=payload.max_relative_target,
         gripper_position_kp=payload.gripper_position_kp,
+        gripper_max_opening_deg=payload.gripper_max_opening_deg,
         **shared,
     )
 
@@ -287,6 +306,7 @@ async def _build_bimanual_follower(
             disable_torque_on_disconnect=payload.disable_torque_on_disconnect,
             max_relative_target=payload.max_relative_target,
             gripper_position_kp=payload.gripper_position_kp,
+            gripper_max_opening_deg=payload.gripper_max_opening_deg,
             **shared,
         ),
         OpenArmFollower(
@@ -295,6 +315,7 @@ async def _build_bimanual_follower(
             disable_torque_on_disconnect=payload.disable_torque_on_disconnect,
             max_relative_target=payload.max_relative_target,
             gripper_position_kp=payload.gripper_position_kp,
+            gripper_max_opening_deg=payload.gripper_max_opening_deg,
             **shared,
         ),
     )
