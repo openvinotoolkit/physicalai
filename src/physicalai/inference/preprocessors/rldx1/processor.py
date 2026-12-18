@@ -26,7 +26,7 @@ import re
 import cv2
 import numpy as np
 
-from physicalai.inference.constants import IMAGES, STATE, TASK
+from physicalai.inference.constants import IMAGES, NOISE, STATE, TASK
 from physicalai.inference.preprocessors.base import Preprocessor
 
 # RLDX-1-VLM (Qwen3-VL) vision tiler constants. These must match the values
@@ -81,12 +81,20 @@ class Rldx1Preprocessor(Preprocessor):
             on the trailing feature axis after coercion to ``(B, 1, D)``.
         embodiment_id: Per-embodiment projector slot in the MSAT action head.
         image_max_area: Optional Stage-3 area budget from Studio export.
-            When set, runtime applies area-budget resizing before cropping.
+            When set, runtime reproduces Studio's ``AspectAreaResizeAndCrop``:
+            aspect-preserving resize to the area budget, then a center crop to
+            ``image_resolution``.
         image_min_area: Optional Stage-3 minimum area floor from Studio export.
-        image_resize_m: Optional Stage-3 alignment multiple from Studio export.
+        image_resize_m: Stage-3 alignment multiple from Studio export. Accepted
+            for manifest compatibility; the crop size is ``image_resolution``.
         patch_size: Qwen3-VL vision tower patch size.
         temporal_patch_size: Qwen3-VL temporal patch size.
         merge_size: Qwen3-VL spatial merge size.
+        noise_shape: Per-sample ``(action_horizon, max_action_dim)`` of the
+            flow-matching start noise, drawn ``N(0, 1)`` fresh on every call
+            (OpenVINO's GPU plugin repeats in-graph random values). ``None``
+            for exports that sample the noise inside the graph.
+        seed: Seed for the noise generator. ``None`` draws a fresh seed.
     """
 
     def __init__(
@@ -103,6 +111,8 @@ class Rldx1Preprocessor(Preprocessor):
         image_max_area: int | None = None,
         image_min_area: int | None = None,
         image_resize_m: int | None = None,
+        noise_shape: tuple[int, int] | None = None,
+        seed: int | None = None,
     ) -> None:
         """Precompute the frozen patch grid, image_grid_thw, and prompt template.
 
@@ -130,7 +140,7 @@ class Rldx1Preprocessor(Preprocessor):
         # directly to the frozen export resolution.
         self._image_max_area = image_max_area
         self._image_min_area = image_min_area
-        self._image_resize_m = int(image_resize_m or align)
+        del image_resize_m
         self._patch_size = patch_size
         self._temporal_patch_size = temporal_patch_size
         self._merge_size = merge_size
@@ -143,6 +153,8 @@ class Rldx1Preprocessor(Preprocessor):
         # still image (temporal duplication happens inside _patchify, not by
         # treating the window as a single multi-frame video clip).
         self._image_grid_thw_row = np.array([1, self._grid_h, self._grid_w], dtype=np.int64)
+        self._noise_shape = tuple(noise_shape) if noise_shape is not None else None
+        self._rng = np.random.default_rng(seed)
 
     def __call__(self, inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         """Build pixel_values/image_grid_thw and normalized task text.
@@ -159,7 +171,9 @@ class Rldx1Preprocessor(Preprocessor):
             single-sample inference path, or ``(B, num_images * grid_h * grid_w,
             C * temporal_patch_size * patch_size**2)`` for batched inputs,
             ``image_grid_thw`` ``(B, num_images, 3)``, ``task`` (normalized
-            natural-language strings), and optionally ``state``.
+            natural-language strings), optionally ``state``, and ``noise``
+            ``(B, *noise_shape)`` float32 when ``noise_shape`` is set and the
+            inputs carry no noise.
         """
         inputs = dict(inputs)
         batch_frames = self._collect_frame_major_frames(inputs)
@@ -185,6 +199,9 @@ class Rldx1Preprocessor(Preprocessor):
                 state_arr = state_arr[:, -1:, :]
             state_arr = _pad_last_dim(state_arr, self._max_state_dim)
             inputs[STATE] = state_arr
+
+        if self._noise_shape is not None and NOISE not in inputs:
+            inputs[NOISE] = self._rng.standard_normal((batch_size, *self._noise_shape), dtype=np.float32)
 
         return inputs
 
@@ -229,7 +246,8 @@ class Rldx1Preprocessor(Preprocessor):
     def _resize_frame(self, frame: np.ndarray) -> np.ndarray:
         """Resize/crop one ``(H, W, C)`` frame to frozen export resolution.
 
-        Uses Stage-3-style area-budget resizing when ``image_max_area`` or
+        Reproduces Studio's training geometry (``AspectAreaResizeAndCrop``:
+        area-budget resize, then center crop) when ``image_max_area`` or
         ``image_min_area`` is provided by the manifest; otherwise uses an
         aspect-preserving fit+center-crop fallback for compatibility with
         older exports that only carry ``image_resolution``.
@@ -244,7 +262,10 @@ class Rldx1Preprocessor(Preprocessor):
 
         resized_h, resized_w = self._compute_resize_shape(current_h, current_w)
         if (resized_h, resized_w) != (current_h, current_w):
-            frame = cv2.resize(frame, (resized_w, resized_h), interpolation=cv2.INTER_LINEAR)
+            # INTER_AREA is the closest cv2 match to Studio's antialiased torchvision downscale.
+            shrink = resized_h * resized_w < current_h * current_w
+            interpolation = cv2.INTER_AREA if shrink else cv2.INTER_LINEAR
+            frame = cv2.resize(frame, (resized_w, resized_h), interpolation=interpolation)
 
         frame = self._center_crop_or_pad(frame, target_h=target_h, target_w=target_w)
         if frame.shape[0] != target_h or frame.shape[1] != target_w:
@@ -264,15 +285,8 @@ class Rldx1Preprocessor(Preprocessor):
                 scale = math.sqrt(self._image_min_area / area)
             elif self._image_max_area is not None and area > self._image_max_area:
                 scale = math.sqrt(self._image_max_area / area)
-
-            resized_h = max(1, round(height * scale))
-            resized_w = max(1, round(width * scale))
-            m = self._image_resize_m
-            if m > 1:
-                round_fn = math.ceil if self._image_min_area is not None and area < self._image_min_area else math.floor
-                resized_h = max(1, round_fn(resized_h / m) * m)
-                resized_w = max(1, round_fn(resized_w / m) * m)
-            return resized_h, resized_w
+            # Studio resizes without snapping to the alignment multiple; the center crop aligns.
+            return max(1, round(height * scale)), max(1, round(width * scale))
 
         target_h, target_w = self._image_resolution
         # Backward-compatible fallback for older manifests: preserve aspect
@@ -302,8 +316,9 @@ class Rldx1Preprocessor(Preprocessor):
             frame = np.pad(frame, ((0, 0), (pad_left, pad_right), (0, 0)), mode="constant")
             width = frame.shape[1]
 
-        start_h = max(0, (height - target_h) // 2)
-        start_w = max(0, (width - target_w) // 2)
+        # Same anchor rounding as torchvision's center_crop (Studio training).
+        start_h = max(0, round((height - target_h) / 2))
+        start_w = max(0, round((width - target_w) / 2))
         return frame[start_h : start_h + target_h, start_w : start_w + target_w]
 
     @staticmethod

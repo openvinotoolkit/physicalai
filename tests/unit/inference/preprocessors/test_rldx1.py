@@ -5,10 +5,11 @@
 
 from __future__ import annotations
 
+import cv2
 import numpy as np
 import pytest
 
-from physicalai.inference.constants import TASK
+from physicalai.inference.constants import NOISE, TASK
 from physicalai.inference.preprocessors.rldx1 import IMAGE_GRID_THW, PIXEL_VALUES, Rldx1Preprocessor
 
 
@@ -103,6 +104,45 @@ def test_runtime_stage3_params_resize_shape_matches_export_geometry() -> None:
     assert outputs[PIXEL_VALUES].shape == (8 * 12 * 18, 1536)
     np.testing.assert_array_equal(outputs[IMAGE_GRID_THW], np.array([[[1, 12, 18]] * 8], dtype=np.int64))
 
+
+def test_runtime_stage3_resize_then_center_crops_like_studio() -> None:
+    """640x480 resizes to 296x222 (area 65536) and center-crops to 288x192, without squashing."""
+    preprocessor = Rldx1Preprocessor(
+        image_resolution=(192, 288),
+        num_views=1,
+        num_frames=1,
+        image_max_area=65536,
+        image_resize_m=32,
+    )
+    frame = np.random.default_rng(0).integers(0, 256, size=(480, 640, 3), dtype=np.uint8)
+
+    expected = cv2.resize(frame, (296, 222), interpolation=cv2.INTER_AREA)[15:207, 4:292]
+
+    np.testing.assert_array_equal(preprocessor._resize_frame(frame), expected)  # noqa: SLF001
+
+def test_noise_is_drawn_fresh_per_call_when_configured() -> None:
+    """With ``noise_shape`` set, every call gets new ``N(0, 1)`` noise; caller-provided noise is kept."""
+    preprocessor = Rldx1Preprocessor(image_resolution=(32, 32), num_views=1, num_frames=1, noise_shape=(16, 8), seed=0)
+    images = np.zeros((2, 1, 32, 32, 3), dtype=np.uint8)
+
+    first = preprocessor({"images": images, "task": ["a", "b"]})[NOISE]
+    second = preprocessor({"images": images, "task": ["a", "b"]})[NOISE]
+    given = np.ones((2, 16, 8), dtype=np.float32)
+    kept = preprocessor({"images": images, "task": ["a", "b"], NOISE: given})[NOISE]
+
+    assert first.shape == (2, 16, 8)
+    assert first.dtype == np.float32
+    assert not np.array_equal(first, second)
+    assert kept is given
+
+
+def test_no_noise_without_noise_shape() -> None:
+    """Exports that sample noise in the graph get no ``noise`` input."""
+    preprocessor = Rldx1Preprocessor(image_resolution=(32, 32), num_views=1, num_frames=1)
+
+    outputs = preprocessor({"images": np.zeros((1, 1, 32, 32, 3), dtype=np.uint8), "task": "a"})
+
+    assert NOISE not in outputs
 
 @pytest.mark.parametrize(
     "shape",
