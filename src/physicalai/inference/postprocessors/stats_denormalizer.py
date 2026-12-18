@@ -12,6 +12,9 @@ Supports two denormalization modes:
 - **mean_std**: ``x * std + mean``
 - **min_max**: ``(x + 1) / 2 * (max - min) + min``
 - **quantiles**: ``(x + 1) / 2 * (q99 - q01) + q01``
+
+For the bounded modes (``min_max``, ``quantiles``), ``clip=True`` clamps the
+normalized input to ``[-1, 1]`` before the inverse transform.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from typing_extensions import override
 from physicalai.inference.postprocessors.base import Postprocessor
 
 _EPS = 1e-8
+_BOUNDED_MODES = {"min_max", "quantiles"}
 
 
 class StatsDenormalizer(Postprocessor):
@@ -72,6 +76,7 @@ class StatsDenormalizer(Postprocessor):
         *,
         artifact: str | None = None,
         stats: dict[str, dict[str, Any]] | None = None,
+        clip: bool = False,
     ) -> None:
         """Initialize with stats file path and denormalization config.
 
@@ -87,14 +92,20 @@ class StatsDenormalizer(Postprocessor):
             stats: Optional pre-loaded stats dict.  If provided, skips
                 lazy loading from file.  Leaf values may be lists, scalars,
                 or numpy arrays; they are coerced to ``np.ndarray``.
+            clip: Clamp the normalized input to ``[-1, 1]`` before the
+                inverse transform (bounded modes only).
 
         Raises:
-            ValueError: If *mode* is not a recognized normalization mode
-                or neither *stats_path* nor *artifact* is provided.
+            ValueError: If *mode* is not a recognized normalization mode,
+                *clip* is set for an unbounded mode, or neither
+                *stats_path* nor *artifact* is provided.
         """
         valid_modes = {"mean_std", "min_max", "quantiles", "identity"}
         if mode not in valid_modes:
             msg = f"Unknown normalization mode {mode!r}. Expected one of {sorted(valid_modes)}"
+            raise ValueError(msg)
+        if clip and mode not in _BOUNDED_MODES:
+            msg = f"clip=True requires a bounded mode {sorted(_BOUNDED_MODES)}, got {mode!r}"
             raise ValueError(msg)
 
         resolved_path = stats_path or artifact
@@ -104,6 +115,7 @@ class StatsDenormalizer(Postprocessor):
 
         self._stats_path = resolved_path
         self._mode = mode
+        self._clip = clip
         self._features: set[str] = set(features) if features else set()
         self._stats: dict[str, dict[str, np.ndarray]] | None = self._enforce_numpy(stats) if stats else None
 
@@ -148,7 +160,7 @@ class StatsDenormalizer(Postprocessor):
         for key in target_keys:
             if key not in result or key not in self._stats:
                 continue
-            result[key] = _denormalize(result[key], self._stats[key], self._mode)
+            result[key] = _denormalize(result[key], self._stats[key], self._mode, clip=self._clip)
 
         return result
 
@@ -180,12 +192,15 @@ def _denormalize(
     tensor: np.ndarray,
     stats: dict[str, np.ndarray],
     mode: str,
+    *,
+    clip: bool = False,
 ) -> np.ndarray:
     """Apply inverse normalization to a single tensor.
 
     Returns:
         Denormalized array.
     """
+    source = np.clip(tensor, -1.0, 1.0) if clip and mode in _BOUNDED_MODES else tensor
     transformed = tensor
     if mode == "mean_std":
         mean = stats["mean"]
@@ -195,14 +210,14 @@ def _denormalize(
     elif mode == "min_max":
         min_val = stats["min"]
         max_val = stats["max"]
-        transformed = (tensor + 1.0) / 2.0 * (max_val - min_val) + min_val
+        transformed = (source + 1.0) / 2.0 * (max_val - min_val) + min_val
 
     elif mode == "quantiles":
         q01 = stats["q01"]
         q99 = stats["q99"]
         denom = q99 - q01
         denom = np.where(denom == 0, _EPS, denom)
-        transformed = (tensor + 1.0) * denom / 2.0 + q01
+        transformed = (source + 1.0) * denom / 2.0 + q01
 
     mask = stats.get("mask")
     return np.where(mask.astype(np.bool_), transformed, tensor) if mask is not None else transformed

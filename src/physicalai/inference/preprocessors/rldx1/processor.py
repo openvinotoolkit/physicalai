@@ -26,7 +26,7 @@ import re
 import cv2
 import numpy as np
 
-from physicalai.inference.constants import IMAGES, STATE, TASK
+from physicalai.inference.constants import IMAGES, NOISE, STATE, TASK
 from physicalai.inference.preprocessors.base import Preprocessor
 
 # RLDX-1-VLM (Qwen3-VL) vision tiler constants. These must match the values
@@ -87,6 +87,11 @@ class Rldx1Preprocessor(Preprocessor):
         patch_size: Qwen3-VL vision tower patch size.
         temporal_patch_size: Qwen3-VL temporal patch size.
         merge_size: Qwen3-VL spatial merge size.
+        noise_shape: Per-sample ``(action_horizon, max_action_dim)`` of the
+            flow-matching start noise, drawn ``N(0, 1)`` fresh on every call
+            (OpenVINO's GPU plugin repeats in-graph random values). ``None``
+            for exports that sample the noise inside the graph.
+        seed: Seed for the noise generator. ``None`` draws a fresh seed.
     """
 
     def __init__(
@@ -103,6 +108,8 @@ class Rldx1Preprocessor(Preprocessor):
         image_max_area: int | None = None,
         image_min_area: int | None = None,
         image_resize_m: int | None = None,
+        noise_shape: tuple[int, int] | None = None,
+        seed: int | None = None,
     ) -> None:
         """Precompute the frozen patch grid, image_grid_thw, and prompt template.
 
@@ -143,6 +150,8 @@ class Rldx1Preprocessor(Preprocessor):
         # still image (temporal duplication happens inside _patchify, not by
         # treating the window as a single multi-frame video clip).
         self._image_grid_thw_row = np.array([1, self._grid_h, self._grid_w], dtype=np.int64)
+        self._noise_shape = tuple(noise_shape) if noise_shape is not None else None
+        self._rng = np.random.default_rng(seed)
 
     def __call__(self, inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         """Build pixel_values/image_grid_thw and normalized task text.
@@ -159,7 +168,9 @@ class Rldx1Preprocessor(Preprocessor):
             single-sample inference path, or ``(B, num_images * grid_h * grid_w,
             C * temporal_patch_size * patch_size**2)`` for batched inputs,
             ``image_grid_thw`` ``(B, num_images, 3)``, ``task`` (normalized
-            natural-language strings), and optionally ``state``.
+            natural-language strings), optionally ``state``, and ``noise``
+            ``(B, *noise_shape)`` float32 when ``noise_shape`` is set and the
+            inputs carry no noise.
         """
         inputs = dict(inputs)
         batch_frames = self._collect_frame_major_frames(inputs)
@@ -185,6 +196,9 @@ class Rldx1Preprocessor(Preprocessor):
                 state_arr = state_arr[:, -1:, :]
             state_arr = _pad_last_dim(state_arr, self._max_state_dim)
             inputs[STATE] = state_arr
+
+        if self._noise_shape is not None and NOISE not in inputs:
+            inputs[NOISE] = self._rng.standard_normal((batch_size, *self._noise_shape), dtype=np.float32)
 
         return inputs
 
