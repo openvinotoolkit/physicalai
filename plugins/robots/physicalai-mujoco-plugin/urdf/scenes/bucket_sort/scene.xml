@@ -1,8 +1,10 @@
 <?xml version="1.0"?>
 <!--
-  bucket_sort: a Franka FR3 on a table with three buckets (black, blue, red) and three objects
+  bucket_sort: a robot-neutral table with three buckets (black, blue, red) and three objects
   (resistor, 9 V battery, CPU). Each episode names one object and one bucket
   ("put the CPU in the red bucket"); bucket_sort.py randomizes the layout and checks success.
+  The dimensions below suit the Franka arms. SceneConfig composes smaller props and a closer
+  randomized workspace for the SO-101, reusing these same meshes without changing the robot.
 
   Layout (world frame, metres; the robot base sits at the origin facing +x):
     - Table top at z = 0, 1.8 m wide (y, from -0.9 to 0.9) and 1.0 m deep (x, from -0.17 to 0.83); the floor is

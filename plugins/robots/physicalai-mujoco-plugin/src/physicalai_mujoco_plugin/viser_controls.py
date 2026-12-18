@@ -525,10 +525,11 @@ def _episode_markdown(episode: Mapping[str, Any]) -> str:
     if _is_conveyor(episode):
         return _conveyor_markdown(episode)
     bucket_sort = episode.get("kind") == "bucket_sort"
+    color_match = episode.get("kind") == "multiple_pick_place"
     if not episode.get("active", True):
         phase = "paused"
     elif episode.get("phase") == "success_hold" and episode.get("countdown_s") is not None:
-        restart = "next episode" if bucket_sort else "respawning"
+        restart = "next episode" if bucket_sort or color_match else "respawning"
         phase = f"success, {restart} in {float(episode['countdown_s']):.1f} s"
     else:
         phase = "waiting for success"
@@ -537,6 +538,8 @@ def _episode_markdown(episode: Mapping[str, Any]) -> str:
         instruction = episode.get("instruction") or {}
         slots = ", ".join(str(slot.get("color", "")) for slot in episode.get("slots", []))
         lines[:0] = [f"**Instruction:** {instruction.get('text', '-')}", f"**Buckets, left to right:** {slots}"]
+    elif color_match:
+        lines.insert(0, f"**Instruction:** {(episode.get('instruction') or {}).get('text', '-')}")
     return "  \n".join(lines)
 
 
@@ -898,6 +901,8 @@ class SimControlPanel:
                 hint=(
                     "Start a new episode after the named object rests in the named bucket"
                     if episode.get("kind") == "bucket_sort"
+                    else "Start a new episode after the cube rests on its matching circle"
+                    if episode.get("kind") == "multiple_pick_place"
                     else "Respawn the cube after it rests on the target"
                 ),
             )

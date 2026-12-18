@@ -143,7 +143,10 @@ def test_every_arm_count_has_a_layout(scene_id: str) -> None:
         assert arms != scene.written_arms and len(poses) == arms
 
 
-@pytest.mark.parametrize(("scene_id", "arms"), [(scene_id, arms) for scene_id in list_scenes_for(SO101_PROFILE) for arms in (1, 2)])
+@pytest.mark.parametrize(
+    ("scene_id", "arms"),
+    [(scene_id, arms) for scene_id, scene in list_scenes_for(SO101_PROFILE).items() for arms in scene.arm_counts_for("so101")],
+)
 def test_scenes_attach_the_arms_at_their_layout(scene_id: str, arms: int) -> None:
     """P1: each arm's base sits where the layout puts its mount, with the prefixes of its arm count."""
     scene = get_scene(scene_id)
@@ -151,7 +154,7 @@ def test_scenes_attach_the_arms_at_their_layout(scene_id: str, arms: int) -> Non
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
     layout = scene.layout_for(SO101_PROFILE, arms)
-    if layout is None:  # the file's own mount frames
+    if layout is None or layout.mounts is None:  # the file's own mount frames
         spec = mujoco.MjSpec.from_file(str(scene.scene_xml_path))  # keeps the frames alive
         frames = {frame.name: frame for frame in spec.frames}
         poses = [(prefix, frames[f"{prefix}{ROBOT_MOUNT_FRAME}"]) for prefix in arm_prefixes(arms)]
@@ -573,7 +576,8 @@ def test_front_overview_frames_its_subject_and_aim_point(scene_id: str, name: st
         if mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, joint) >= 0:
             data.joint(joint).qpos[0] = value
     mujoco.mj_forward(model, data)
-    aim = np.asarray(scene.front_view.aim or (*scene.for_profile(profile, arms).spawn_center, 0.0))  # type: ignore[union-attr]
+    view = scene.front_view_for(profile)
+    aim = np.asarray(view.aim or (*scene.for_profile(profile, arms).spawn_center, 0.0))  # type: ignore[union-attr]
 
     subjects = _robot_bodies(model, scene.scene_xml_path)
     if scene_id == "bucket_sort":
@@ -600,7 +604,7 @@ def test_front_overview_faces_the_robots_from_45_degrees_up(scene_id: str, name:
     camera = model.camera("overview").id
     forward = -data.cam_xmat[camera].reshape(3, 3)[:, 2]
     right = data.cam_xmat[camera].reshape(3, 3)[:, 0]
-    view = scene.front_view
+    view = scene.front_view_for(profile)
     scale = scene.layout_scale(profile)
     aim = np.asarray(view.aim) * scale if view.aim else np.array([*scene.for_profile(profile, arms).spawn_center, 0.0])  # type: ignore[union-attr]
     mounts = [pose.pos for _, pose in layout.mounts] if layout.mounts else [(0.0, 0.0, 0.0)]  # type: ignore[union-attr]
@@ -611,7 +615,7 @@ def test_front_overview_faces_the_robots_from_45_degrees_up(scene_id: str, name:
     away = aim[:2] - np.mean(mounts, axis=0)[:2]
     assert np.dot(data.cam_xpos[camera][:2] - aim[:2], away) > 0, "the camera stands across the aim point from the arms"
     override = dict(scene.profile_front_overrides).get(name)
-    distance = override.distance if override is not None else view.distance * scale  # type: ignore[union-attr]
+    distance = override.distance if override is not None and override.distance is not None else view.distance * scale  # type: ignore[union-attr]
     np.testing.assert_allclose(np.linalg.norm(to_aim), distance, atol=1e-9)
 
 
