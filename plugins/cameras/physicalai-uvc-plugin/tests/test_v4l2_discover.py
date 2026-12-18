@@ -11,8 +11,8 @@ from unittest import mock
 
 import pytest
 
-from physicalai.capture.cameras.uvc.v4l2._discover import discover_v4l2
-from physicalai.capture.cameras.uvc.v4l2._ioctl import (
+from physicalai_uvc_plugin.v4l2._discover import discover_v4l2
+from physicalai_uvc_plugin.v4l2._ioctl import (
     V4L2_CAP_DEVICE_CAPS,
     V4L2_CAP_META_CAPTURE,
     V4L2_CAP_STREAMING,
@@ -69,7 +69,7 @@ def _make_ioctl_side_effect(
 
 def test_discover_returns_empty_when_no_sysfs() -> None:
     """discover_v4l2() returns [] when /sys/class/video4linux does not exist."""
-    with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
+    with mock.patch("physicalai_uvc_plugin.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
         mock_sysfs.exists.return_value = False
         result = discover_v4l2()
 
@@ -78,7 +78,7 @@ def test_discover_returns_empty_when_no_sysfs() -> None:
 
 def test_discover_returns_empty_when_sysfs_iterdir_raises() -> None:
     """discover_v4l2() returns [] when iterdir() raises FileNotFoundError."""
-    with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
+    with mock.patch("physicalai_uvc_plugin.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
         mock_sysfs.exists.return_value = True
         mock_sysfs.iterdir.side_effect = FileNotFoundError("gone")
         result = discover_v4l2()
@@ -90,25 +90,25 @@ def test_discover_single_capture_device() -> None:
     """discover_v4l2() returns one DeviceInfo for a single capture-capable device."""
     entry0 = _make_sysfs_entry("video0", "Test Cam")
 
-    with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
+    with mock.patch("physicalai_uvc_plugin.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
         mock_sysfs.exists.return_value = True
         mock_sysfs.iterdir.return_value = [entry0]
 
-        with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover.os.open", return_value=5):
-            with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover.os.close"):
+        with mock.patch("physicalai_uvc_plugin.v4l2._discover.os.open", return_value=5):
+            with mock.patch("physicalai_uvc_plugin.v4l2._discover.os.close"):
                 with mock.patch(
-                    "physicalai.capture.cameras.uvc.v4l2._discover.xioctl",
+                    "physicalai_uvc_plugin.v4l2._discover.xioctl",
                     side_effect=_make_ioctl_side_effect(
                         card="Test Cam",
                         bus_info="usb-0000:00:14.0-1",
                     ),
                 ):
                     with mock.patch(
-                        "physicalai.capture.cameras.uvc.v4l2._discover._find_usb_parent",
+                        "physicalai_uvc_plugin.v4l2._discover._find_usb_parent",
                         return_value=None,
                     ):
                         with mock.patch(
-                            "physicalai.capture.cameras.uvc.v4l2._discover._find_symlink",
+                            "physicalai_uvc_plugin.v4l2._discover._find_symlink",
                             return_value="",
                         ):
                             result = discover_v4l2()
@@ -132,14 +132,14 @@ def test_discover_skips_non_capture_device() -> None:
     entry0 = _make_sysfs_entry("video0", "Radio Device")
 
     # device_caps without VIDEO_CAPTURE (e.g., metadata-only node)
-    with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
+    with mock.patch("physicalai_uvc_plugin.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
         mock_sysfs.exists.return_value = True
         mock_sysfs.iterdir.return_value = [entry0]
 
-        with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover.os.open", return_value=5):
-            with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover.os.close"):
+        with mock.patch("physicalai_uvc_plugin.v4l2._discover.os.open", return_value=5):
+            with mock.patch("physicalai_uvc_plugin.v4l2._discover.os.close"):
                 with mock.patch(
-                    "physicalai.capture.cameras.uvc.v4l2._discover.xioctl",
+                    "physicalai_uvc_plugin.v4l2._discover.xioctl",
                     side_effect=_make_ioctl_side_effect(
                         capabilities=V4L2_CAP_STREAMING | V4L2_CAP_DEVICE_CAPS,
                         device_caps=V4L2_CAP_STREAMING,
@@ -154,12 +154,12 @@ def test_discover_skips_device_on_permission_error() -> None:
     """discover_v4l2() silently skips devices that raise PermissionError on open."""
     entry0 = _make_sysfs_entry("video0", "Locked Cam")
 
-    with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
+    with mock.patch("physicalai_uvc_plugin.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
         mock_sysfs.exists.return_value = True
         mock_sysfs.iterdir.return_value = [entry0]
 
         with mock.patch(
-            "physicalai.capture.cameras.uvc.v4l2._discover.os.open",
+            "physicalai_uvc_plugin.v4l2._discover.os.open",
             side_effect=PermissionError("access denied"),
         ):
             result = discover_v4l2()
@@ -204,22 +204,22 @@ def test_discover_multiple_devices_one_non_capture() -> None:
         arg.device_caps = dev_caps
         return 0
 
-    with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
+    with mock.patch("physicalai_uvc_plugin.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
         mock_sysfs.exists.return_value = True
         mock_sysfs.iterdir.return_value = [entry0, entry1, entry2]
 
-        with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover.os.open", side_effect=_fake_open):
-            with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover.os.close"):
+        with mock.patch("physicalai_uvc_plugin.v4l2._discover.os.open", side_effect=_fake_open):
+            with mock.patch("physicalai_uvc_plugin.v4l2._discover.os.close"):
                 with mock.patch(
-                    "physicalai.capture.cameras.uvc.v4l2._discover.xioctl",
+                    "physicalai_uvc_plugin.v4l2._discover.xioctl",
                     side_effect=_multi_ioctl,
                 ):
                     with mock.patch(
-                        "physicalai.capture.cameras.uvc.v4l2._discover._find_usb_parent",
+                        "physicalai_uvc_plugin.v4l2._discover._find_usb_parent",
                         return_value=None,
                     ):
                         with mock.patch(
-                            "physicalai.capture.cameras.uvc.v4l2._discover._find_symlink",
+                            "physicalai_uvc_plugin.v4l2._discover._find_symlink",
                             return_value="",
                         ):
                             result = discover_v4l2()
@@ -268,22 +268,22 @@ def test_discover_filters_metadata_node_via_device_caps() -> None:
         arg.device_caps = dev_caps
         return 0
 
-    with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
+    with mock.patch("physicalai_uvc_plugin.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
         mock_sysfs.exists.return_value = True
         mock_sysfs.iterdir.return_value = [entry0, entry1]
 
-        with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover.os.open", side_effect=_fake_open):
-            with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover.os.close"):
+        with mock.patch("physicalai_uvc_plugin.v4l2._discover.os.open", side_effect=_fake_open):
+            with mock.patch("physicalai_uvc_plugin.v4l2._discover.os.close"):
                 with mock.patch(
-                    "physicalai.capture.cameras.uvc.v4l2._discover.xioctl",
+                    "physicalai_uvc_plugin.v4l2._discover.xioctl",
                     side_effect=_meta_ioctl,
                 ):
                     with mock.patch(
-                        "physicalai.capture.cameras.uvc.v4l2._discover._find_usb_parent",
+                        "physicalai_uvc_plugin.v4l2._discover._find_usb_parent",
                         return_value=None,
                     ):
                         with mock.patch(
-                            "physicalai.capture.cameras.uvc.v4l2._discover._find_symlink",
+                            "physicalai_uvc_plugin.v4l2._discover._find_symlink",
                             return_value="",
                         ):
                             result = discover_v4l2()
@@ -296,18 +296,18 @@ def test_discover_enriches_with_by_id_symlink() -> None:
     """discover_v4l2() uses the by-id symlink as hardware_payload["path"] when available."""
     entry0 = _make_sysfs_entry("video0", "USB Cam")
 
-    with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
+    with mock.patch("physicalai_uvc_plugin.v4l2._discover._SYSFS_V4L2") as mock_sysfs:
         mock_sysfs.exists.return_value = True
         mock_sysfs.iterdir.return_value = [entry0]
 
-        with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover.os.open", return_value=5):
-            with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover.os.close"):
+        with mock.patch("physicalai_uvc_plugin.v4l2._discover.os.open", return_value=5):
+            with mock.patch("physicalai_uvc_plugin.v4l2._discover.os.close"):
                 with mock.patch(
-                    "physicalai.capture.cameras.uvc.v4l2._discover.xioctl",
+                    "physicalai_uvc_plugin.v4l2._discover.xioctl",
                     side_effect=_make_ioctl_side_effect(),
                 ):
                     with mock.patch(
-                        "physicalai.capture.cameras.uvc.v4l2._discover._find_usb_parent",
+                        "physicalai_uvc_plugin.v4l2._discover._find_usb_parent",
                         return_value=None,
                     ):
                         # Simulate by-id returning a stable symlink name
@@ -317,7 +317,7 @@ def test_discover_enriches_with_by_id_symlink() -> None:
                             return ""
 
                         with mock.patch(
-                            "physicalai.capture.cameras.uvc.v4l2._discover._find_symlink",
+                            "physicalai_uvc_plugin.v4l2._discover._find_symlink",
                             side_effect=_symlink,
                         ):
                             result = discover_v4l2()

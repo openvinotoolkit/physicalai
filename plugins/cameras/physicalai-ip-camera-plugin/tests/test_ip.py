@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from physicalai.capture.camera import ColorMode
-from physicalai.capture.cameras.ip import IPCamera
+from physicalai_ip_camera_plugin import IPCamera
 from physicalai.capture.errors import CaptureError, CaptureTimeoutError, NotConnectedError
 from physicalai.capture.frame import Frame
 
@@ -40,7 +40,7 @@ def mock_cap() -> Iterator[mock.MagicMock]:
         return True, _bgr_frame()
 
     cap.read.side_effect = read
-    with mock.patch("physicalai.capture.cameras.ip._camera.cv2.VideoCapture", return_value=cap) as constructor:
+    with mock.patch("physicalai_ip_camera_plugin._camera.cv2.VideoCapture", return_value=cap) as constructor:
         cap.video_capture_mock = constructor
         yield cap
 
@@ -158,7 +158,7 @@ def test_conversion_failure_releases_and_joins(mock_cap: mock.MagicMock, monkeyp
 
 def test_connect_uses_remaining_deadline(mock_cap: mock.MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
     times = iter([0.0, 10.0])
-    monkeypatch.setattr("physicalai.capture.cameras.ip._camera.time.monotonic", lambda: next(times, 10.0))
+    monkeypatch.setattr("physicalai_ip_camera_plugin._camera.time.monotonic", lambda: next(times, 10.0))
     with pytest.raises(CaptureTimeoutError):
         IPCamera(url=URL).connect(timeout=5.0)
 
@@ -172,7 +172,7 @@ def test_first_frame_deadline_uses_first_acquisition_not_latest(
     camera._first_timestamp = first_timestamp
     # The reader overwrote the slot before the waiter resumed.
     camera._latest_frame = Frame(_bgr_frame(), timestamp=1.02, sequence=1)
-    monkeypatch.setattr("physicalai.capture.cameras.ip._camera.time.monotonic", lambda: 1.03)
+    monkeypatch.setattr("physicalai_ip_camera_plugin._camera.time.monotonic", lambda: 1.03)
     if first_timestamp <= 1.0:
         camera._wait_first_frame(deadline=1.0)
     else:
