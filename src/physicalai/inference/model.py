@@ -27,6 +27,7 @@ from physicalai.inference.postprocessors.base import Postprocessor
 from physicalai.inference.preprocessors.base import Preprocessor
 from physicalai.inference.runners import get_runner
 from physicalai.inference.utils._hub import download_from_hub  # noqa: PLC2701
+from physicalai.inference.utils.observation import extract_images
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -600,10 +601,7 @@ class InferenceModel:
         """
         if not self._camera_order:
             return inputs
-        nested = inputs.get(IMAGES)
-        prefix = "" if isinstance(nested, dict) else f"{IMAGES}."
-        images = nested if isinstance(nested, dict) else inputs
-        names = [key.removeprefix(prefix) for key in images if key.startswith(prefix) and "is_pad" not in key]
+        names = list(extract_images(inputs).keys())
         if names == self._camera_order:
             return inputs
         if set(names) != set(self._camera_order):
@@ -615,8 +613,12 @@ class InferenceModel:
                 )
                 self._warned_camera_mismatch = True
             return inputs
-        ordered = _with_keys_in_order(images, [f"{prefix}{name}" for name in self._camera_order])
-        return {**inputs, IMAGES: ordered} if isinstance(nested, dict) else ordered
+        nested = inputs.get(IMAGES)
+        if isinstance(nested, dict):
+            return {**inputs, IMAGES: _with_keys_in_order(nested, self._camera_order)}
+        obs_prefix = f"observation.{IMAGES}."
+        prefix = obs_prefix if any(key.startswith(obs_prefix) for key in inputs) else f"{IMAGES}."
+        return _with_keys_in_order(inputs, [f"{prefix}{name}" for name in self._camera_order])
 
     def _prepare_inputs(self, inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         """Flatten and filter input dict for the adapter.
