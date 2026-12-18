@@ -330,10 +330,27 @@ class TestSO101Lifecycle:
         """Public set_torque forwards to internal torque implementation."""
         robot = _create_robot(mock_sdk)
         robot.connect()
-        robot._set_torque = MagicMock()  # noqa: SLF001
+
+
+        def fake_set_torque(*, enabled: bool) -> None:
+            robot._torque_enabled = enabled  # noqa: SLF001
+
+        robot._set_torque = MagicMock(side_effect=fake_set_torque)  # noqa: SLF001
 
         robot.set_torque(enabled=True)
         robot._set_torque.assert_called_once_with(enabled=True)  # noqa: SLF001
+
+    def test_set_torque_raises_when_write_fails(self, mock_sdk: MagicMock) -> None:
+        """A failed torque write is reported, and a release still refuses further actions."""
+        robot = _create_robot(mock_sdk)
+        robot.connect()
+        mock_sdk.sync_writes[TORQUE_ADDR].txPacket.side_effect = lambda: -6
+
+        with pytest.raises(ConnectionError, match="torque off"):
+            robot.set_torque(enabled=False)
+        assert not robot.torque_enabled
+        with pytest.raises(RuntimeError, match="torque off"):
+            robot.send_action(np.zeros(6, dtype=np.float32))
 
 
 # ---------------------------------------------------------------------------
@@ -511,7 +528,7 @@ class TestSO101Action:
         robot = _create_robot(mock_sdk)
         robot.connect()
         for _ in range(2):
-            robot.set_torque(enabled=False)
+            robot._torque_enabled = None  # noqa: SLF001 - as after a failed torque write
             goal = mock_sdk.sync_writes[GOAL_ADDR]
             torque = mock_sdk.sync_writes[TORQUE_ADDR]
             order: list[str] = []
@@ -527,11 +544,60 @@ class TestSO101Action:
         mock_sdk.GroupSyncWrite.assert_not_called()
 
     def test_send_action_leader_raises(self, mock_sdk: MagicMock) -> None:
-        """Leader raises RuntimeError on send_action()."""
+        """A leader, free by default, raises RuntimeError on send_action()."""
         robot = _create_robot(mock_sdk, role="leader")
         robot.connect()
 
-        with pytest.raises(RuntimeError, match="Cannot send actions to a leader arm"):
+        with pytest.raises(RuntimeError, match="torque off"):
+            robot.send_action(np.zeros(6, dtype=np.float32))
+
+    def test_leader_with_torque_on_accepts_actions_and_is_freed_on_disconnect(self, mock_sdk: MagicMock) -> None:
+        """set_torque(enabled=True) lets a leader be driven; disconnect leaves it free again."""
+        robot = _create_robot(mock_sdk, role="leader")
+        robot.connect()
+        robot.set_torque(enabled=True)
+        goal = mock_sdk.sync_writes[GOAL_ADDR]
+        goal.txPacket.reset_mock()
+        robot.send_action(np.zeros(6, dtype=np.float32))
+        goal.txPacket.assert_called()
+
+        mock_sdk.call_order.clear()
+        robot.disconnect()
+        torque_values = {c[3] for c in mock_sdk.call_order if c[0] == "sync_add" and c[1] == TORQUE_ADDR}
+        assert torque_values == {(0,)}
+
+    def test_follower_with_torque_off_raises(self, mock_sdk: MagicMock) -> None:
+        """A follower released with set_torque(enabled=False) refuses actions instead of re-enabling torque."""
+        robot = _create_robot(mock_sdk, role="follower")
+        robot.connect()
+        robot.set_torque(enabled=False)
+        goal = mock_sdk.sync_writes[GOAL_ADDR]
+        goal.txPacket.reset_mock()
+
+        with pytest.raises(RuntimeError, match="torque off"):
+            robot.send_action(np.zeros(6, dtype=np.float32))
+        goal.txPacket.assert_not_called()
+
+        robot.set_torque(enabled=True)
+        robot.send_action(np.zeros(6, dtype=np.float32))
+
+    def test_disconnect_releases_torque_in_unknown_state(self, mock_sdk: MagicMock) -> None:
+        """A leader whose torque state is unknown after a failed write is released on disconnect."""
+        robot = _create_robot(mock_sdk, role="leader")
+        robot.connect()
+        robot._torque_enabled = None  # noqa: SLF001 - as after a failed torque write
+        mock_sdk.call_order.clear()
+        robot.disconnect()
+        torque_values = {c[3] for c in mock_sdk.call_order if c[0] == "sync_add" and c[1] == TORQUE_ADDR}
+        assert torque_values == {(0,)}
+
+    def test_leader_freed_again_raises(self, mock_sdk: MagicMock) -> None:
+        """A leader whose torque was switched off again refuses actions until it is back on."""
+        robot = _create_robot(mock_sdk, role="leader")
+        robot.connect()
+        robot.set_torque(enabled=True)
+        robot.set_torque(enabled=False)
+        with pytest.raises(RuntimeError, match="torque off"):
             robot.send_action(np.zeros(6, dtype=np.float32))
 
     def test_send_action_wrong_shape_raises(self, mock_sdk: MagicMock) -> None:
