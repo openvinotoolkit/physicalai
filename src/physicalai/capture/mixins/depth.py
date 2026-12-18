@@ -20,6 +20,16 @@ class DepthMixin:
     :meth:`read`).
     """
 
+    @property
+    def depth_enabled(self) -> bool:
+        """Whether this camera currently streams depth.
+
+        Returns:
+            ``True`` by default. Subclasses that make depth optional
+            override this so callers can skip :meth:`read_rgbd`.
+        """
+        return True
+
     @abstractmethod
     def read_depth(self) -> Frame:
         """Read a depth frame.

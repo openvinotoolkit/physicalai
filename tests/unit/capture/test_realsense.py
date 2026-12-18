@@ -227,6 +227,13 @@ def test_disconnect_stops_pipeline(realsense_cls: tuple) -> None:
 
 
 @pytest.mark.parametrize("enable_depth", [False, True])
+def test_depth_enabled_reflects_constructor(realsense_cls: tuple, enable_depth: bool) -> None:
+    """depth_enabled tells callers such as the publisher whether read_rgbd is usable."""
+    camera_cls, _ = realsense_cls
+    assert camera_cls(serial_number="123", enable_depth=enable_depth).depth_enabled is enable_depth
+
+
+@pytest.mark.parametrize("enable_depth", [False, True])
 def test_read_returns_frame_with_correct_shape_and_dtype(realsense_cls: tuple, enable_depth: bool) -> None:
     """read() returns uint8 RGB frame with expected shape."""
     camera_cls, native = realsense_cls

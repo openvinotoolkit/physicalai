@@ -27,9 +27,10 @@ from loguru import logger
 
 from physicalai.capture.camera import Camera, ColorMode
 from physicalai.capture.errors import CaptureError, CaptureTimeoutError, NotConnectedError
+from physicalai.capture.mixins.depth import DepthMixin
 from physicalai.config import Config, export_config
 
-from ._header import FrameHeader, decode_header, decode_rgb
+from ._header import FrameHeader, decode_depth, decode_header, decode_rgb
 from ._spec import derive_service_name, normalize_camera_config, validate_reconfigure_request
 
 if TYPE_CHECKING:
@@ -86,12 +87,16 @@ def _probe_with_retry(service_name: str, timeout: float, interval: float = 0.1) 
 
 
 @export_config(class_path="physicalai.capture.SharedCamera", config_args=("camera",))
-class SharedCamera(Camera):
+class SharedCamera(DepthMixin, Camera):
     """Camera subscriber that reads frames from shared memory via iceoryx2.
 
     Connects to a publisher process that owns the physical camera device.
     Multiple SharedCamera instances can subscribe to the same publisher
     for zero-copy fan-out.
+
+    When the published camera streams depth, :meth:`read_depth` and
+    :meth:`read_rgbd` return the aligned depth sent with each color frame.
+    Depth frames are always copies, also with ``zero_copy=True``.
 
     Prefer :meth:`from_config` when sharing; never keep a direct camera open
     while sharing. The constructor takes ``camera: Config`` to spawn,
@@ -167,6 +172,7 @@ class SharedCamera(Camera):
         self._publisher: CameraPublisher | None = None
         self._connected = False
         self._latest: Frame | None = None
+        self._latest_depth: Frame | None = None
         self._last_header: FrameHeader | None = None
         self._config_warned = False
         self._held_sample: Any = None
@@ -378,11 +384,43 @@ class SharedCamera(Camera):
 
         return self._latest
 
+    def read_depth(self, timeout: float = 2.0) -> Frame:
+        """Read the depth frame sent with the next color frame.
+
+        Args:
+            timeout: Seconds to wait for the next frame.
+
+        Returns:
+            Depth frame with ``data`` as ``(H, W)`` uint16 in millimeters.
+        """
+        return self.read_rgbd(timeout=timeout)[1]
+
+    def read_rgbd(self, timeout: float = 2.0) -> tuple[Frame, Frame]:
+        """Read the next color frame and the depth frame sent with it.
+
+        Args:
+            timeout: Seconds to wait for the next frame.
+
+        Returns:
+            ``(color_frame, depth_frame)`` from the same published sample.
+
+        Raises:
+            CaptureError: If the publisher sends no depth, for example because
+                its camera was built without depth enabled.
+        """
+        color = self.read(timeout=timeout)
+        if self._latest_depth is None:
+            msg = f"no depth in shared camera stream {self._service_name}; publish a camera with depth enabled"
+            raise CaptureError(msg)
+        return color, self._latest_depth
+
     def _decode_sample(self, sample: Any) -> tuple[FrameHeader, Frame]:  # noqa: ANN401
         slc = sample.payload()
         buf = (ctypes.c_uint8 * slc.number_of_elements).from_address(slc.data_ptr)
         payload = memoryview(buf).toreadonly()
         header = decode_header(payload)
+        # decode_depth copies, so the depth frame outlives the sample.
+        self._latest_depth = decode_depth(header, payload) if header.depth_offset else None
         if self._zero_copy:
             from ._header import decode_rgb_view  # noqa: PLC0415
 
@@ -406,6 +444,7 @@ class SharedCamera(Camera):
         self._node = None
         self._connected = False
         self._latest = None
+        self._latest_depth = None
         self._last_header = None
 
     def _build_reconfigure_request(self) -> dict[str, object]:
@@ -618,6 +657,15 @@ class SharedCamera(Camera):
     @property
     def is_connected(self) -> bool:
         return self._connected
+
+    @property
+    def depth_enabled(self) -> bool:
+        """Whether the last received frame carried depth.
+
+        Returns:
+            ``True`` once a frame with depth has been received.
+        """
+        return self._latest_depth is not None
 
     @property
     def actual_width(self) -> int | None:
