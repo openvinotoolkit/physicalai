@@ -9,6 +9,7 @@ for the ``physicalai.studio.catalog_plugins`` group.
 
 from __future__ import annotations
 
+import asyncio
 import socket
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Self
@@ -36,6 +37,8 @@ from physicalai_franka_plugin import (
     GelloLeader,
     get_urdf_path,
 )
+from physicalai_franka_plugin.constants import FR3_GRIPPER_WIDTH_RANGE_M, FR3_JOINT_ORDER
+from physicalai_franka_plugin.gello import validate_gello_ports
 
 if TYPE_CHECKING:
     from typing import Protocol
@@ -46,7 +49,9 @@ if TYPE_CHECKING:
         def register_robot(self, definition: RobotCatalogDefinition) -> None: ...
 
 
-_FCI_PORT = 50000
+# The control unit's web interface (Desk). FCI listens on TCP 1337, but a status
+# check polled by the UI should not open connections on the robot's control port.
+_DESK_PORT = 443
 
 _FRANKA_FR3_TO_URDF: dict[str, list[str]] = {
     "fr3_joint1.pos": ["fr3_joint1"],
@@ -99,9 +104,9 @@ _BIMANUAL_FRANKA_FR3_ASSET = RobotAsset(
 )
 
 _BIMANUAL_GELLO_TO_URDF: dict[str, list[str]] = {
-    **{f"left_joint_{index}.pos": [f"left_joint_{index}"] for index in range(7)},
+    **{f"left_{name}.pos": [f"left_joint_{index}"] for index, name in enumerate(FR3_JOINT_ORDER)},
     "left_gripper.pos": ["left_gripper"],
-    **{f"right_joint_{index}.pos": [f"right_joint_{index}"] for index in range(7)},
+    **{f"right_{name}.pos": [f"right_joint_{index}"] for index, name in enumerate(FR3_JOINT_ORDER)},
     "right_gripper.pos": ["right_gripper"],
 }
 
@@ -113,7 +118,7 @@ _BIMANUAL_GELLO_ASSET = RobotAsset(
 )
 
 _GELLO_TO_URDF: dict[str, list[str]] = {
-    **{f"joint_{index}.pos": [f"joint_{index}"] for index in range(7)},
+    **{f"{name}.pos": [f"joint_{index}"] for index, name in enumerate(FR3_JOINT_ORDER)},
     "gripper.pos": ["gripper"],
 }
 
@@ -277,9 +282,7 @@ class BimanualGelloPayload(BaseModel):
 
     @model_validator(mode="after")
     def _require_distinct_ports(self) -> Self:
-        if not self.left_port or not self.right_port or self.left_port == self.right_port:
-            msg = "left_port and right_port must be distinct non-empty serial paths"
-            raise ValueError(msg)
+        validate_gello_ports(self.left_port, self.right_port)
         return self
 
 
@@ -310,8 +313,18 @@ class GelloPayload(BaseModel):
     )
 
 
-class FrankaFR3Probe(RobotProbe[FrankaFR3Payload]):
-    """Probe implementation for Franka Research 3 control units over the FCI."""
+def _desk_reachable(host: str) -> bool:
+    if not host:
+        return False
+    try:
+        with socket.create_connection((host, _DESK_PORT), timeout=2.0):
+            return True
+    except OSError:
+        return False
+
+
+class FrankaFR3Probe(RobotProbe[FrankaFR3Payload | BimanualFrankaFR3Payload]):
+    """Check network reachability of single or paired Franka control units."""
 
     async def discover(self, manager: PortScanner) -> list[SerialPortInfo]:
         """Report no discoverable devices; the FCI is addressed by hostname.
@@ -324,38 +337,53 @@ class FrankaFR3Probe(RobotProbe[FrankaFR3Payload]):
 
     async def identify(
         self,
-        payload: FrankaFR3Payload,
+        payload: FrankaFR3Payload | BimanualFrankaFR3Payload,
         manager: PortScanner | None = None,
         joint: str | None = None,
     ) -> None:
         """No visual identify action is supported for the FR3."""
         _ = self, payload, manager, joint
 
-    async def is_online(self, payload: FrankaFR3Payload, manager: PortScanner | None = None) -> bool:
-        """Best-effort reachability check against the FCI port of the host.
+    async def is_online(
+        self, payload: FrankaFR3Payload | BimanualFrankaFR3Payload, manager: PortScanner | None = None
+    ) -> bool:
+        """Report whether all configured control units are reachable on the network.
 
-        The FCI command interface is UDP-based, so a TCP connect may report the
-        robot offline even when it is reachable. This is only a hint.
+        This checks the control unit's web interface, not FCI: it does not tell
+        whether FCI is activated or the joints are unlocked.
 
         Returns:
-            ``True`` if the host accepts a TCP connection on the FCI port.
+            ``True`` if every host accepts a TCP connection on its web interface port.
         """
         _ = self, manager
-        host = payload.connection_string
-        if not host:
-            return False
-        try:
-            with socket.create_connection((host, _FCI_PORT), timeout=2.0):
-                return True
-        except OSError:
-            return False
+        hosts = (
+            (payload.left_host, payload.right_host)
+            if isinstance(payload, BimanualFrankaFR3Payload)
+            else (payload.connection_string,)
+        )
+        return all(await asyncio.gather(*(asyncio.to_thread(_desk_reachable, host) for host in hosts)))
 
 
 _FRANKA_FR3_PROBE = FrankaFR3Probe()
 
 
-class BimanualGelloProbe(RobotProbe[BimanualGelloPayload]):
-    """Serial-port probe for GELLO DUO USB Dynamixel adapters."""
+def _gello_ports(payload: BimanualGelloPayload | GelloPayload) -> tuple[str, ...]:
+    if isinstance(payload, GelloPayload):
+        return (payload.port,)
+    return (payload.left_port, payload.right_port)
+
+
+def _device_node(path: str) -> str:
+    """Resolve a ``/dev/serial/by-id`` alias to the device node the scanner lists.
+
+    Returns:
+        The path with symbolic links resolved.
+    """
+    return str(Path(path).resolve())
+
+
+class BimanualGelloProbe(RobotProbe[BimanualGelloPayload | GelloPayload]):
+    """Serial-port probe for GELLO and GELLO DUO USB Dynamixel adapters."""
 
     async def discover(self, manager: PortScanner) -> list[SerialPortInfo]:  # ruff: ignore[PLR6301]
         """Refresh and return available serial adapters.
@@ -368,7 +396,7 @@ class BimanualGelloProbe(RobotProbe[BimanualGelloPayload]):
 
     async def identify(
         self,
-        payload: BimanualGelloPayload,
+        payload: BimanualGelloPayload | GelloPayload,
         manager: PortScanner | None = None,
         joint: str | None = None,
     ) -> None:
@@ -376,17 +404,19 @@ class BimanualGelloProbe(RobotProbe[BimanualGelloPayload]):
         _ = self, payload, manager, joint
 
     async def is_online(  # ruff: ignore[PLR6301]
-        self, payload: BimanualGelloPayload, manager: PortScanner | None = None
+        self, payload: BimanualGelloPayload | GelloPayload, manager: PortScanner | None = None
     ) -> bool:
-        """Report whether both configured serial paths are in the current scan.
+        """Report whether every configured serial path is in the current scan.
 
         Returns:
-            ``True`` when both paths are present in the scanner result.
+            ``True`` when every configured path is present in the scanner result.
         """
         if manager is None:
             return False
-        ports = {port.connection_string for port in manager.robots}
-        return payload.left_port in ports and payload.right_port in ports
+        ports = {_device_node(port.connection_string) for port in manager.robots if port.connection_string}
+        configured = _gello_ports(payload)
+        devices = {_device_node(port) for port in configured}
+        return len(devices) == len(configured) and devices <= ports
 
 
 _GELLO_DUO_PROBE = BimanualGelloProbe()
@@ -453,6 +483,8 @@ async def _build_bimanual_gello_driver(
         left_calibration=validated.left_calibration,
         right_calibration=validated.right_calibration,
         smoothing=validated.smoothing,
+        joint_names=[*FR3_JOINT_ORDER, "gripper"],
+        gripper_open_width_m=FR3_GRIPPER_WIDTH_RANGE_M[1],
     )
 
 
@@ -460,7 +492,14 @@ async def _build_gello_driver(robot: PayloadContainer[GelloPayload], factory: Ca
     raw = robot.payload
     validated = raw if isinstance(raw, GelloPayload) else GelloPayload.model_validate(raw)
     port = await factory.find_port(SerialPortInfo(connection_string=validated.port, serial_number=None))
-    return GelloLeader(port=port or validated.port, calibration=validated.calibration, smoothing=validated.smoothing)
+    return GelloLeader(
+        port=port or validated.port,
+        calibration=validated.calibration,
+        smoothing=validated.smoothing,
+        joint_names=[*FR3_JOINT_ORDER, "gripper"],
+        # Studio sends the leader's values to the follower unchanged, and FrankaFR3 takes a width.
+        gripper_open_width_m=FR3_GRIPPER_WIDTH_RANGE_M[1],
+    )
 
 
 def _definitions() -> list[RobotCatalogDefinition]:
