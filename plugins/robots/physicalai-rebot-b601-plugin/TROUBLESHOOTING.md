@@ -53,26 +53,42 @@ The SocketCAN interface has not been brought up.
 sudo ip link set can0 up type can bitrate 1000000
 ```
 
-To make it persistent, add to `/etc/network/interfaces` or use a systemd
-service:
+To keep its name and bring it up after a replug, see the next section.
+
+---
+
+### Keep the CAN name and bring it up after a replug
+
+Find the adapter's serial (`udevadm info /sys/class/net/can0 | grep ID_SERIAL=`),
+use `canrebot` as the robot's `port`, and create
+`/etc/systemd/network/70-rebot-can.link`:
 
 ```ini
-# /etc/systemd/network/80-can.link
 [Match]
-Type=can
+Property=ID_SERIAL=bytewerk_candleLight_USB_to_CAN_adapter_001900354B46570220393239
 
 [Link]
-Name=can0
+Name=canrebot
 ```
 
-```ini
-# /etc/systemd/network/80-can.network
-[Match]
-Name=can0
+Create `/etc/udev/rules.d/90-rebot-can.rules` (one line, after
+`75-net-description.rules` which imports `ID_SERIAL`):
 
-[CAN]
-BitRate=1M
+```text
+ACTION=="add", SUBSYSTEM=="net", ENV{ID_SERIAL}=="bytewerk_candleLight_USB_to_CAN_adapter_001900354B46570220393239", RUN+="/bin/sh -c '/sbin/ip link set canrebot type can bitrate 1000000 restart-ms 0 && /sbin/ip link set canrebot up'"
 ```
+
+Reload udev, replug the adapter, and check for the `UP` flag (operational
+`state` may read `UNKNOWN`), `can state ERROR-ACTIVE` (arm powered),
+`bitrate 1000000`, and `restart-ms 0`:
+
+```bash
+sudo udevadm control --reload
+ip -details link show canrebot
+```
+
+`restart-ms 0` keeps automatic bus-off restart off so wiring or bit-rate faults
+surface in the driver instead of looping and sending stale queued frames.
 
 ---
 
