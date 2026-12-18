@@ -601,7 +601,15 @@ def main() -> None:
     parser.add_argument("--limit-margin-deg", type=float, default=5.0, help="Margin inside the hardware limits")
     parser.add_argument("--gripper-force-n", type=float, default=30.0, help="Grasp force in newtons")
     parser.add_argument("--fps", type=float, default=25.0, help="GELLO read / action rate (Franka uses 25 Hz)")
-    parser.add_argument("--dynamics-factor", type=float, default=0.3, help="Fraction of FR3 vel/acc/jerk limits")
+    parser.add_argument(
+        "--dynamics-factor",
+        type=float,
+        default=0.3,
+        help=(
+            "Fraction of FR3 velocity, acceleration and jerk limits "
+            "(conservative example default: %(default)s; Studio: 0.7)"
+        ),
+    )
     parser.add_argument("--catch-up-deg-s", type=float, default=10.0, help="Joint speed while moving to the GELLO pose")
     parser.add_argument(
         "--max-offset-deg",
