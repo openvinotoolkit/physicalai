@@ -628,7 +628,7 @@ class TestSimulationLaunch:
         assert launches.pop("MuJoCo_Virtual_Leader") is None
         so101 = ["single_pick_place", "yahtzee", "conveyor_sort"]
         expected = {
-            "MuJoCo_SO101_Follower": so101,
+            "MuJoCo_SO101_Follower": ["single_pick_place", "multiple_pick_place", "yahtzee", "conveyor_sort", "bucket_sort"],
             "MuJoCo_SO101_Bimanual_Follower": so101,
             "MuJoCo_WidowXAI_Follower": ["single_pick_place", "bucket_sort"],
             "MuJoCo_WidowXAI_Bimanual_Follower": ["single_pick_place", "bucket_sort"],
@@ -656,7 +656,7 @@ class TestSimulationLaunch:
         launch = SO101_ENTRY.simulation_launch()
         assert launch is not None
         conveyor = get_scene("conveyor_sort")
-        assert launch.scenes[2] == SimulationScene(
+        assert next(scene for scene in launch.scenes if scene.id == "conveyor_sort") == SimulationScene(
             id="conveyor_sort", display_name=conveyor.display_name, description=conveyor.description
         )
 

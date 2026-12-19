@@ -209,16 +209,30 @@ class UVCCamera(Camera):
 
         The path comes from the backend's own device selection, so it also
         honours ``backend_options``. While connected it is the device that is
-        open; otherwise the selector is resolved again.
+        open; otherwise the selector is resolved again. An identity dict that
+        matches no single camera falls back to its stored ``index``.
+
+        Raises:
+            CaptureError: If the identity matches no single camera and has no
+                ``index`` to fall back to.
         """
         if self._backend == "v4l2":
             inner = cast("V4L2Camera", self._inner)
             if self._v4l2_identity is None or inner.is_connected:
                 return inner.device_path
 
+            from physicalai.capture.errors import CaptureError  # noqa: PLC0415
+
             from .v4l2 import find_v4l2_device  # noqa: PLC0415
 
-            return find_v4l2_device(self._v4l2_identity)
+            try:
+                return find_v4l2_device(self._v4l2_identity)
+            except CaptureError:
+                # Fall back to the last known node when the identity carries one.
+                index = self._v4l2_identity.get("index") if isinstance(self._v4l2_identity, dict) else None
+                if index is None:
+                    raise
+                return f"/dev/video{index}"
 
         return f"/dev/video{cast('OmniCamera', self._inner).video_index()}"
 

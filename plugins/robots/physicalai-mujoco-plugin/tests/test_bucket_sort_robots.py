@@ -86,13 +86,15 @@ class TestScene:
         assert "bucket_sort" in list_scenes_naming(profile)
 
     def test_studio_lists_bucket_sort_for_the_franka_followers(self) -> None:
-        offered = {entry.profile.name: entry.simulation_launch() for entry in list_catalog_entries()}
+        offered = {
+            entry.profile.name: entry.simulation_launch() for entry in list_catalog_entries() if len(entry.prefixes) == 1
+        }
         for profile in ("franka_fr3", *NEW_PROFILES):
             assert "bucket_sort" in [scene.id for scene in offered[profile].scenes], profile
-        assert "bucket_sort" not in [scene.id for scene in offered["so101"].scenes]
+        assert "bucket_sort" in [scene.id for scene in offered["so101"].scenes]
 
-    def test_the_so101_is_not_offered(self) -> None:
-        assert not get_scene("bucket_sort").supports(get_profile("so101"))
+    def test_the_so101_is_offered(self) -> None:
+        assert get_scene("bucket_sort").supports(get_profile("so101"))
 
     def test_a_reset_puts_every_arm_at_its_home_fingers_down_and_open(self, scene: MuJoCoRobot) -> None:
         model, data = scene._sim.model, scene._sim.data

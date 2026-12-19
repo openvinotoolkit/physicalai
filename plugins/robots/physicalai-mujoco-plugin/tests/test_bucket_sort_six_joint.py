@@ -95,7 +95,8 @@ class TestScene:
         for profile, bimanual in SETUPS:
             assert "bucket_sort" in offered[profile, 2 if bimanual else 1], profile
         assert "bucket_sort" not in offered["rebot_b601", 2]
-        assert "bucket_sort" not in offered["so101", 1]
+        assert "bucket_sort" in offered["so101", 1]
+        assert "bucket_sort" not in offered["so101", 2]
 
     def test_the_layout_moves_closer_in_but_keeps_the_sizes(self, scene: MuJoCoRobot) -> None:
         task = scene._sim.on_reset

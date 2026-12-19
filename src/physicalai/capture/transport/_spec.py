@@ -17,6 +17,7 @@ originate from network-received or control-channel data.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -195,7 +196,8 @@ def derive_service_name(
     if isinstance(device_id, str) and device_id.startswith("/dev/"):
         device_id = Path(device_id).resolve().name
     elif isinstance(device_id, dict):
-        device_id = device_id.get("index", device_id.get("uuid", device_id))
+        # The whole fingerprint: any single field (stale index, empty bus) can collide across cameras.
+        device_id = hashlib.sha256(json.dumps(device_id, sort_keys=True, default=str).encode()).hexdigest()[:12]
     elif "serial_number" not in init_args:
         logger.warning(
             "It is advised to use descriptive argument for SharedCamera, "
