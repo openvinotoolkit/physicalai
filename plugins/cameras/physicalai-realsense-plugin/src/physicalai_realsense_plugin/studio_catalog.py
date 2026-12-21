@@ -167,7 +167,7 @@ def build_realsense_camera(camera: CatalogCamera[RealSenseCameraPayload]) -> Cam
 
 _REALSENSE_DEFINITION = CameraCatalogDefinition(
     type="realsense",
-    display_name="Realsense",
+    display_name="RealSense",
     camera_payload=RealSenseCameraPayload,
     camera_builder=build_realsense_camera,
     probe=RealSenseCameraProbe(),

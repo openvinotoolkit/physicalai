@@ -36,7 +36,7 @@ def test_registers_realsense_camera_definition() -> None:
     assert len(registry.definitions) == 1
     definition = registry.definitions[0]
     assert definition.type == "realsense"
-    assert definition.display_name == "Realsense"
+    assert definition.display_name == "RealSense"
 
 
 def test_payload_has_rgb_defaults_and_camera_controls() -> None:
