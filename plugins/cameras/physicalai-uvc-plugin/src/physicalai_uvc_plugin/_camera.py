@@ -83,33 +83,18 @@ class UVCCamera(Camera):
         self._device = device
         self._backend = backend
         opts = dict(backend_options or {})
-
-        # Resolve device path for V4L2 controls (used on Linux regardless of backend).
-        if isinstance(device, int) or (isinstance(device, str) and device.isdecimal()):
-            self._device_path: str = f"/dev/video{device}"
-        elif isinstance(device, str):
-            self._device_path = device
-        elif isinstance(device, dict):
-            self._device_path = f"/dev/video{_current_index(device)}"
-        else:
-            self._device_path = f"/dev/video{device}"
+        self._device_path: str | None = None
 
         self._inner: V4L2Camera | OmniCamera
 
         if backend == "v4l2":
             from .v4l2 import V4L2Camera  # noqa: PLC0415
 
-            device_path: str
-            if isinstance(device, int) or (isinstance(device, str) and device.isdecimal()):
-                device_path = f"/dev/video{device}"
-            elif isinstance(device, dict):
-                device_path = self._device_path
-            else:
-                device_path = device
+            self._device_path = self._resolve_device_path()
 
             # Forward V4L2-specific overrides (e.g. num_buffers, pixel_format).
             # The facade's ``device`` maps to V4L2's ``device_path``.
-            opts.setdefault("device_path", device_path)
+            opts.setdefault("device_path", self._device_path)
             self._inner = V4L2Camera(
                 width=width,
                 height=height,
@@ -182,6 +167,13 @@ class UVCCamera(Camera):
         return discover_uvc(only_usable=only_usable)
 
     @classmethod
+    def is_online(cls, device_id: int | str | dict) -> bool:
+        """Return whether *device_id* currently resolves to an attached camera."""
+        from ._omnicamera import OmniCamera  # noqa: PLC0415
+
+        return OmniCamera.is_online(device_id)
+
+    @classmethod
     def query_formats(cls, device_id: str) -> list[tuple[int, int, int]]:
         """Query supported formats without opening a stream.
 
@@ -199,6 +191,17 @@ class UVCCamera(Camera):
     # Camera Settings
     # ------------------------------------------------------------------
 
+    def _resolve_device_path(self) -> str:
+        """Return the Linux V4L2 device node path for ``self._device``."""
+        device = self._device
+        if isinstance(device, int) or (isinstance(device, str) and device.isdecimal()):
+            return f"/dev/video{device}"
+        if isinstance(device, str):
+            return device
+        if isinstance(device, dict):
+            return f"/dev/video{_current_index(device)}"
+        return f"/dev/video{device}"
+
     def _get_v4l2_controls(self) -> V4L2CameraControls | None:
         """Return a V4L2CameraControls instance on Linux, None otherwise.
 
@@ -211,6 +214,8 @@ class UVCCamera(Camera):
 
         from .v4l2 import V4L2CameraControls  # noqa: PLC0415
 
+        if self._device_path is None:
+            self._device_path = self._resolve_device_path()
         return V4L2CameraControls(self._device_path)
 
     def get_settings(self) -> list[CameraSetting]:

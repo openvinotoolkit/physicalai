@@ -21,7 +21,11 @@ def test_payload_preserves_studio_defaults_and_bounds() -> None:
         USBCameraPayload(width=1, height=480, fps=30)
 
 
-def test_builder_is_unconnected_and_configurable() -> None:
+def test_builder_is_unconnected_and_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    from physicalai_uvc_plugin._omnicamera import omni_camera
+
+    query = Mock(side_effect=AssertionError("builder must not probe hardware"))
+    monkeypatch.setattr(omni_camera, "query", query)
     camera = build_camera(
         SimpleNamespace(fingerprint={"serial": "usb-test"}, payload=USBCameraPayload(width=640, height=480, fps=30))
     )
@@ -29,8 +33,10 @@ def test_builder_is_unconnected_and_configurable() -> None:
     recipe = Config.from_instance(camera)
     assert recipe.to_dict()["class_path"] == "physicalai.capture.UVCCamera"
     assert not instantiate(recipe).is_connected
+    query.assert_not_called()
 
 
+@pytest.mark.asyncio
 async def test_discovery_preserves_only_usable_and_repairs_off_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     from physicalai.capture import DeviceInfo
 
@@ -46,3 +52,36 @@ async def test_discovery_preserves_only_usable_and_repairs_off_loop(monkeypatch:
     assert devices[0].fingerprint == {"id": "usb"}
     discover.assert_called_once_with(only_usable=False)
     assert len(threads) == 2 and loop_thread not in threads
+
+
+@pytest.mark.asyncio
+async def test_query_formats_returns_live_profiles(monkeypatch: pytest.MonkeyPatch) -> None:
+    from physicalai_studio_plugin import CameraFormat
+    from physicalai_uvc_plugin._omnicamera import OmniCamera
+
+    responses = iter([[], [(640, 480, 30)]])
+    query = Mock(side_effect=lambda _fp: next(responses))
+    monkeypatch.setattr(OmniCamera, "query_formats", query)
+
+    probe = UVCCameraProbe()
+    fingerprint = {"serial": "transient-test"}
+    assert await probe.query_formats(fingerprint) == []
+    assert await probe.query_formats(fingerprint) == [CameraFormat(640, 480, 30)]
+    assert query.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_is_online_uses_ambiguity_safe_resolver_off_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    from physicalai.capture.errors import CaptureError
+    from physicalai_uvc_plugin._omnicamera import OmniCamera, omni_camera
+
+    query = Mock(side_effect=AssertionError("dict fingerprint resolution should not call omni_camera.query"))
+    monkeypatch.setattr(omni_camera, "query", query)
+    resolve = Mock(side_effect=[SimpleNamespace(index=2), CaptureError("not found")])
+    monkeypatch.setattr(OmniCamera, "_resolve_open_target", resolve)
+
+    probe = UVCCameraProbe()
+    payload = USBCameraPayload(width=640, height=480, fps=30)
+    assert await probe.is_online({"serial": "moved-usb", "index": 0}, payload) is True
+    assert await probe.is_online({"serial": "missing-usb", "index": 0}, payload) is False
+    query.assert_not_called()

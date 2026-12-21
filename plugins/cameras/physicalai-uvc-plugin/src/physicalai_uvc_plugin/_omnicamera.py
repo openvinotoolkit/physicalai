@@ -600,6 +600,16 @@ class OmniCamera(Camera):
         ]
 
     @classmethod
+    def is_online(cls, device_id: int | str | dict) -> bool:
+        """Return whether *device_id* currently resolves to an attached camera."""
+        infos = [] if isinstance(device_id, dict) else omni_camera.query(only_usable=False)
+        try:
+            cls._resolve_open_target(infos, device_id)
+        except CaptureError:
+            return False
+        return True
+
+    @classmethod
     def query_formats(cls, device_id: str | int | dict) -> list[tuple[int, int, int]]:
         """Query supported formats for a device without opening a stream.
 

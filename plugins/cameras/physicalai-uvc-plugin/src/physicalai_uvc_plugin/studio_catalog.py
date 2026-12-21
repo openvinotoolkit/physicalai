@@ -6,8 +6,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
-from functools import cache
 from itertools import starmap
 from typing import TYPE_CHECKING, Any, override
 
@@ -45,14 +43,6 @@ class USBCameraPayload(BaseModel):
     )
 
 
-@cache
-def _query_formats(fingerprint: str) -> list[CameraFormat]:
-    from ._camera import UVCCamera  # noqa: PLC0415 - keep the capture backend lazy.
-
-    # Repeated native format queries can block an active camera on macOS.
-    return list(starmap(CameraFormat, UVCCamera.query_formats(json.loads(fingerprint))))
-
-
 class UVCCameraProbe(CameraProbe[USBCameraPayload]):
     """Adapt Runtime's discovery and profiles without starting a capture stream."""
 
@@ -80,24 +70,28 @@ class UVCCameraProbe(CameraProbe[USBCameraPayload]):
     async def query_formats(
         self, fingerprint: dict[str, Any], payload: USBCameraPayload | None = None
     ) -> list[CameraFormat]:
-        """Query cached formats using the stable discovered fingerprint.
+        """Query available formats using the stable discovered fingerprint.
 
         Returns:
             Available width, height and frame-rate combinations.
         """
         _ = payload
-        key = json.dumps(fingerprint, sort_keys=True, separators=(",", ":"))
-        return await asyncio.to_thread(_query_formats, key)
+        from ._camera import UVCCamera  # noqa: PLC0415 - keep the capture backend lazy.
+
+        profiles = await asyncio.to_thread(UVCCamera.query_formats, fingerprint)
+        return list(starmap(CameraFormat, profiles))
 
     @override
     async def is_online(self, fingerprint: dict[str, Any], payload: USBCameraPayload) -> bool:
-        """Check identity without hiding a device that is already in use.
+        """Check whether the saved identity resolves to an attached device.
 
         Returns:
-            Whether discovery contains the selected fingerprint.
+            Whether the driver's ambiguity-safe resolver matches an attached device.
         """
         _ = payload
-        return any(device.fingerprint == fingerprint for device in await self.discover(only_usable=False))
+        from ._camera import UVCCamera  # noqa: PLC0415 - keep the capture backend lazy.
+
+        return await asyncio.to_thread(UVCCamera.is_online, fingerprint)
 
 
 def build_camera(camera: CatalogCamera[USBCameraPayload]) -> Camera:
