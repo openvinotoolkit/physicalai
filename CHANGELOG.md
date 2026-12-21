@@ -21,6 +21,13 @@
 ## [0.5.0](https://github.com/openvinotoolkit/physicalai/compare/v0.4.0...v0.5.0) (2026-12-21)
 
 
+> This release publishes only the `physicalai` Runtime. The following changes
+> are not included in the listed plugin releases:
+>
+> - `physicalai-mujoco-plugin` 0.6.1: the new SO-101 scenes and reBot simulation tuning.
+> - `physicalai-openarm-plugin` 0.2.0: the Studio setting for maximum gripper opening.
+> - `physicalai-so101-plugin` 0.3.0: reduced bus traffic for SO-101 writes.
+
 ### ✨ Features
 
 * Add `physicalai doctor` command ([#467](https://github.com/openvinotoolkit/physicalai/issues/467)) ([7eefefa](https://github.com/openvinotoolkit/physicalai/commit/7eefefac17ae90a86d8c0a70ab8d3dfa597b42de))
@@ -52,7 +59,7 @@
 
 * Camera recapture bug ending in infinite failure of camera capturing ([#534](https://github.com/openvinotoolkit/physicalai/issues/534)) ([ed97f39](https://github.com/openvinotoolkit/physicalai/commit/ed97f395d43d9d7bc52efc8cddfb126be4e8f43f))
 * **capture:** handle timeouts properly in read_cameras and support empty cameras ([#458](https://github.com/openvinotoolkit/physicalai/issues/458)) ([493edb8](https://github.com/openvinotoolkit/physicalai/commit/493edb87223e8dd505d0fa1f58065b3aaa52e82d))
-* **capture:** make RealSense depth streaming opt-in ([#488](https://github.com/openvinotoolkit/physicalai/issues/488)) ([92ebb85](https://github.com/openvinotoolkit/physicalai/commit/92ebb85ab135baca95e80ddfbdda460c200fff16))
+* **capture:** RealSense depth streaming is now off by default. Set `enable_depth=True` on `RealSenseCamera` (`enable_depth: true` in YAML `init_args`) if you use `read_depth()` or `read_rgbd()` ([#488](https://github.com/openvinotoolkit/physicalai/issues/488)) ([92ebb85](https://github.com/openvinotoolkit/physicalai/commit/92ebb85ab135baca95e80ddfbdda460c200fff16))
 * **capture:** open a USB camera that moved to another port (SPS 2026) ([#549](https://github.com/openvinotoolkit/physicalai/issues/549)) ([004d7c4](https://github.com/openvinotoolkit/physicalai/commit/004d7c437a0c8e8a76d7db82f239ae6c108e2c5e))
 * **capture:** set _layout_ = "ms" on packed FrameHeader for Python 3.14 ([#503](https://github.com/openvinotoolkit/physicalai/issues/503)) ([cfb01d2](https://github.com/openvinotoolkit/physicalai/commit/cfb01d2edb9ec504c53e51b09de56b05fa17dd81))
 * **inference:** accept a single camera in MolmoAct2 and reject a missing one ([#450](https://github.com/openvinotoolkit/physicalai/issues/450)) ([c116787](https://github.com/openvinotoolkit/physicalai/commit/c116787bc79c1a1214c03539c217ffe726419663))
@@ -62,11 +69,11 @@
 * **mujoco:** match the reBot twin's gravity, damping and friction to the real arm (SPS 2026) ([#574](https://github.com/openvinotoolkit/physicalai/issues/574)) ([b66ab0d](https://github.com/openvinotoolkit/physicalai/commit/b66ab0dd21cf39920caf51d4d2cba5edf529601c))
 * **rebot-b601:** time the RS gripper's stall checks instead of counting commands ([#454](https://github.com/openvinotoolkit/physicalai/issues/454)) ([dceb16b](https://github.com/openvinotoolkit/physicalai/commit/dceb16bbcc88ad5b494b0727e69e3b4ec1fd5bf8))
 * **rldx1:** don't scale the caller's float images in place ([#528](https://github.com/openvinotoolkit/physicalai/issues/528)) ([1d18c15](https://github.com/openvinotoolkit/physicalai/commit/1d18c151387fbbc5b5a017687993105f43292c07))
-* **runtime:** consume the full action chunk by default in SyncExecution ([#546](https://github.com/openvinotoolkit/physicalai/issues/546)) ([5377375](https://github.com/openvinotoolkit/physicalai/commit/5377375d4a4813e2f1d0fd560a252c13726e26f0))
+* **runtime:** `SyncExecution` now defaults to `request_threshold=0.0` and consumes the full action chunk before replanning. Set `request_threshold: 0.5` in existing recipes to retain the old default ([#546](https://github.com/openvinotoolkit/physicalai/issues/546)) ([5377375](https://github.com/openvinotoolkit/physicalai/commit/5377375d4a4813e2f1d0fd560a252c13726e26f0))
 * **runtime:** don't stall the control loop when no Rerun viewer is running (SPS 2026) ([#501](https://github.com/openvinotoolkit/physicalai/issues/501)) ([e094e4b](https://github.com/openvinotoolkit/physicalai/commit/e094e4b80c5ab163e38debe7b3cf5ce3ed27a763))
 * **runtime:** keep Async running at threshold 0 and warn on a dry queue ([#465](https://github.com/openvinotoolkit/physicalai/issues/465)) ([6a720a3](https://github.com/openvinotoolkit/physicalai/commit/6a720a3f12dd4765dd00fa900cb5e48747711788))
 * **runtime:** keep the control loop on a fixed 30 Hz schedule on macOS (SPS 2026) ([#498](https://github.com/openvinotoolkit/physicalai/issues/498)) ([41da49c](https://github.com/openvinotoolkit/physicalai/commit/41da49c0f2348bc3a8eed3c9b6b0bec54528f0e8))
-* **runtime:** refuse an export that does not match the execution mode (SPS 2026) ([#497](https://github.com/openvinotoolkit/physicalai/issues/497)) ([341fae1](https://github.com/openvinotoolkit/physicalai/commit/341fae10e32e951a79d6145a9eb05813ed91ff51))
+* **runtime:** reject mismatches between an export's declared real-time chunking (RTC) inputs and the execution mode at startup (`ExecutionModeError`). Use `RTCExecution` for exports with RTC and `SyncExecution` or `AsyncExecution` for exports without it, or re-export the policy for the desired mode ([#497](https://github.com/openvinotoolkit/physicalai/issues/497)) ([341fae1](https://github.com/openvinotoolkit/physicalai/commit/341fae10e32e951a79d6145a9eb05813ed91ff51))
 * **runtime:** remove RTC jumps at chunk switches ([#524](https://github.com/openvinotoolkit/physicalai/issues/524)) ([b399fb7](https://github.com/openvinotoolkit/physicalai/commit/b399fb72f67b2fa74fe7dba459d01bb05b938f07))
 * **runtime:** report every RTC worker error as WorkerDiedError ([#448](https://github.com/openvinotoolkit/physicalai/issues/448)) ([6461af1](https://github.com/openvinotoolkit/physicalai/commit/6461af18b131541459351fd9433e3883838e2d41))
 * **transport:** accept NumPy bool scalars in msgpack payloads and predict requests ([#537](https://github.com/openvinotoolkit/physicalai/issues/537)) ([17625bb](https://github.com/openvinotoolkit/physicalai/commit/17625bb0eb3001dcd70c2b80d92c6b02536fe9e8))
@@ -81,7 +88,7 @@
 ### ♻️ Code Refactoring
 
 * move observations history back to model level ([#535](https://github.com/openvinotoolkit/physicalai/issues/535)) ([975c5ff](https://github.com/openvinotoolkit/physicalai/commit/975c5ff47445a48680391dfa22cd4f9d386f58df))
-* **runtime:** remove unused Zenoh observer scaffolding ([#463](https://github.com/openvinotoolkit/physicalai/issues/463)) ([37a940c](https://github.com/openvinotoolkit/physicalai/commit/37a940c3b0c43ca9746f260e6e47a83651558db5))
+* **runtime (breaking):** remove `physicalai.runtime.observer` and its `python -m physicalai.runtime.observer` command. Use `ConsoleCallback` or `JsonlCallback`; update JSONL consumers to read `type` instead of `topic` ([#463](https://github.com/openvinotoolkit/physicalai/issues/463)) ([37a940c](https://github.com/openvinotoolkit/physicalai/commit/37a940c3b0c43ca9746f260e6e47a83651558db5))
 
 
 ### 📚 Documentation
