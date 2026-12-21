@@ -20,14 +20,6 @@
 
 ## [0.5.0](https://github.com/openvinotoolkit/physicalai/compare/v0.4.0...v0.5.0) (2026-12-21)
 
-
-> This release publishes only the `physicalai` Runtime. The following changes
-> are not included in the listed plugin releases:
->
-> - `physicalai-mujoco-plugin` 0.6.1: the new SO-101 scenes and reBot simulation tuning.
-> - `physicalai-openarm-plugin` 0.2.0: the Studio setting for maximum gripper opening.
-> - `physicalai-so101-plugin` 0.3.0: reduced bus traffic for SO-101 writes.
-
 ### ✨ Features
 
 * Add `physicalai doctor` command ([#467](https://github.com/openvinotoolkit/physicalai/issues/467)) ([7eefefa](https://github.com/openvinotoolkit/physicalai/commit/7eefefac17ae90a86d8c0a70ab8d3dfa597b42de))
