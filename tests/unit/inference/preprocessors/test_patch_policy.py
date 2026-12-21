@@ -205,5 +205,11 @@ def test_prefers_named_camera_over_bare_image_and_supports_observation_prefix() 
     mixed = processor({"images": bare, "images.front": named})
     np.testing.assert_allclose(mixed["images.front"], 255)
 
+    unprefixed_mixed = processor({"images": bare, "front": named})
+    np.testing.assert_allclose(unprefixed_mixed["images.front"], 255)
+
+    bare_only = processor({"images": bare})
+    np.testing.assert_allclose(bare_only["images.front"], 0)
+
     prefixed = processor({"observation.images.front": named})
     np.testing.assert_allclose(prefixed["images.front"], 255)

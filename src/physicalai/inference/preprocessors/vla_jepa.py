@@ -11,9 +11,9 @@ import numpy as np
 from typing_extensions import override
 
 from physicalai.inference.constants import IMAGES, STATE, TASK
-from physicalai.inference.utils.observation import extract_images
 from physicalai.inference.preprocessors.base import Preprocessor
 from physicalai.inference.preprocessors.xr0 import _patchify_pixel_grid  # noqa: PLC2701
+from physicalai.inference.utils.observation import extract_images
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

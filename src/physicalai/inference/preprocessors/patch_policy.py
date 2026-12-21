@@ -81,12 +81,14 @@ class PatchPolicyPreprocessor(Preprocessor):
         return outputs
 
     def _resolve_view(self, inputs: Mapping[str, Any], camera_name: str) -> np.ndarray:
-        default_camera = self._camera_names[0] if len(self._camera_names) == 1 else None
-        extracted = extract_images(inputs, default_camera=default_camera)
+        extracted = extract_images(inputs)
         if camera_name in extracted:
             return np.asarray(extracted[camera_name])
         if camera_name in inputs:
             return np.asarray(inputs[camera_name])
+        images = inputs.get(IMAGES)
+        if len(self._camera_names) == 1 and images is not None and not isinstance(images, Mapping):
+            return np.asarray(images)
         msg = f"Missing Patch Policy camera {camera_name!r}."
         raise KeyError(msg)
 

@@ -33,7 +33,11 @@ _UINT8_MAX = 255.0
 
 
 def _strip_camera_prefix(key: str) -> str:
-    """Normalize a nested or dotted camera key to its bare camera name."""
+    """Normalize a nested or dotted camera key to its bare camera name.
+
+    Returns:
+        Bare camera name without ``images.`` or ``observation.images.`` prefix.
+    """
     if key.startswith(_OBSERVATION_IMAGES_PREFIX):
         return key.removeprefix(_OBSERVATION_IMAGES_PREFIX)
     if key.startswith(_IMAGES_PREFIX):
@@ -43,7 +47,88 @@ def _strip_camera_prefix(key: str) -> str:
 
 def _is_pad_key(key: str) -> bool:
     """Return True if *key* represents a padding mask rather than image data."""
-    return key == _IS_PAD_SUFFIX or key.endswith(f"_{_IS_PAD_SUFFIX}") or key.endswith(f".{_IS_PAD_SUFFIX}")
+    return key == _IS_PAD_SUFFIX or key.endswith((f"_{_IS_PAD_SUFFIX}", f".{_IS_PAD_SUFFIX}"))
+
+
+@dataclass
+class _ParseState:
+    """Mutable accumulator used while normalizing an observation mapping."""
+
+    images: dict[str, Any] = field(default_factory=dict)
+    bare_image: Any | None = None
+    has_bare_image: bool = False
+    state: Any | None = None
+    has_state: bool = False
+    task: Any | None = None
+    has_task: bool = False
+    is_pad: dict[str, Any] = field(default_factory=dict)
+    extras: dict[str, Any] = field(default_factory=dict)
+
+
+def _record_image(parsed: _ParseState, camera: str, value: object, *, strict_conflicts: bool) -> None:
+    if strict_conflicts and (camera in parsed.images or parsed.has_bare_image):
+        msg = f"Conflicting image keys for camera {camera!r}."
+        raise ValueError(msg)
+    parsed.images[camera] = value
+
+
+def _record_nested_images(
+    parsed: _ParseState,
+    inputs: Mapping[str, Any],
+    *,
+    default_camera: str | None,
+    strict_conflicts: bool,
+) -> None:
+    nested = inputs.get(IMAGES)
+    if isinstance(nested, Mapping):
+        for raw_camera, value in nested.items():
+            cam_key = str(raw_camera)
+            if _is_pad_key(cam_key):
+                parsed.is_pad[cam_key] = value
+                continue
+            camera = _strip_camera_prefix(cam_key)
+            if camera:
+                _record_image(parsed, camera, value, strict_conflicts=strict_conflicts)
+    elif nested is not None:
+        parsed.has_bare_image = True
+        if default_camera is not None:
+            parsed.images[default_camera] = nested
+        else:
+            parsed.bare_image = nested
+
+
+def _record_top_level_entry(
+    parsed: _ParseState,
+    key: str,
+    value: object,
+    *,
+    strict_conflicts: bool,
+) -> None:
+    if key == IMAGES:
+        return
+    if _is_pad_key(key):
+        parsed.is_pad[key] = value
+        return
+    if key.startswith((_IMAGES_PREFIX, _OBSERVATION_IMAGES_PREFIX)):
+        camera = _strip_camera_prefix(key)
+        if camera:
+            _record_image(parsed, camera, value, strict_conflicts=strict_conflicts)
+        return
+    if key in {STATE, _OBSERVATION_STATE}:
+        if strict_conflicts and parsed.has_state:
+            msg = f"Conflicting state keys: both {STATE!r} and {_OBSERVATION_STATE!r} provided."
+            raise ValueError(msg)
+        parsed.state = value
+        parsed.has_state = True
+        return
+    if key in {TASK, _OBSERVATION_TASK}:
+        if strict_conflicts and parsed.has_task:
+            msg = f"Conflicting task keys: both {TASK!r} and {_OBSERVATION_TASK!r} provided."
+            raise ValueError(msg)
+        parsed.task = value
+        parsed.has_task = True
+        return
+    parsed.extras[key] = value
 
 
 @dataclass(frozen=True)
@@ -89,89 +174,33 @@ class NormalizedObservation:
             - ``task`` or ``observation.task``
             - ``is_pad`` / ``*_is_pad`` flags and extra keys preserved without mutation
 
+        Returns:
+            Canonical :class:`NormalizedObservation` instance.
+
         Raises:
             TypeError: If *inputs* is not a mapping.
-            ValueError: When *strict_conflicts* is True and conflicting keys are provided
-                (e.g., both ``state`` and ``observation.state``, both ``task`` and
-                ``observation.task``, duplicate camera keys across nested/dotted forms, or
-                mixing a bare ``images`` array with named camera keys).
         """
         if not isinstance(inputs, Mapping):
             msg = f"Expected observation mapping, got {type(inputs).__name__}."
             raise TypeError(msg)
 
-        images: dict[str, Any] = {}
-        bare_image: Any | None = None
-        has_bare_image = False
-        state: Any | None = None
-        has_state = False
-        task: Any | None = None
-        has_task = False
-        is_pad: dict[str, Any] = {}
-        extras: dict[str, Any] = {}
-
-        def _record_image(camera: str, value: Any) -> None:
-            if strict_conflicts and (camera in images or has_bare_image):
-                msg = f"Conflicting image keys for camera {camera!r}."
-                raise ValueError(msg)
-            images[camera] = value
-
-        nested = inputs.get(IMAGES)
-        if isinstance(nested, Mapping):
-            for raw_camera, value in nested.items():
-                cam_key = str(raw_camera)
-                if _is_pad_key(cam_key):
-                    is_pad[cam_key] = value
-                    continue
-                camera = _strip_camera_prefix(cam_key)
-                if camera:
-                    _record_image(camera, value)
-        elif nested is not None:
-            has_bare_image = True
-            if default_camera is not None:
-                images[default_camera] = nested
-            else:
-                bare_image = nested
-
+        parsed = _ParseState()
+        _record_nested_images(
+            parsed,
+            inputs,
+            default_camera=default_camera,
+            strict_conflicts=strict_conflicts,
+        )
         for key, value in inputs.items():
-            if key == IMAGES:
-                continue
-            if _is_pad_key(key):
-                is_pad[key] = value
-                continue
-            if key.startswith(_IMAGES_PREFIX):
-                camera = key.removeprefix(_IMAGES_PREFIX)
-                if camera:
-                    _record_image(camera, value)
-                continue
-            if key.startswith(_OBSERVATION_IMAGES_PREFIX):
-                camera = key.removeprefix(_OBSERVATION_IMAGES_PREFIX)
-                if camera:
-                    _record_image(camera, value)
-                continue
-            if key in {STATE, _OBSERVATION_STATE}:
-                if strict_conflicts and has_state:
-                    msg = f"Conflicting state keys: both {STATE!r} and {_OBSERVATION_STATE!r} provided."
-                    raise ValueError(msg)
-                state = value
-                has_state = True
-                continue
-            if key in {TASK, _OBSERVATION_TASK}:
-                if strict_conflicts and has_task:
-                    msg = f"Conflicting task keys: both {TASK!r} and {_OBSERVATION_TASK!r} provided."
-                    raise ValueError(msg)
-                task = value
-                has_task = True
-                continue
-            extras[key] = value
+            _record_top_level_entry(parsed, key, value, strict_conflicts=strict_conflicts)
 
         return cls(
-            images=images,
-            bare_image=bare_image,
-            state=state,
-            task=task,
-            is_pad=is_pad,
-            extras=extras,
+            images=parsed.images,
+            bare_image=parsed.bare_image,
+            state=parsed.state,
+            task=parsed.task,
+            is_pad=parsed.is_pad,
+            extras=parsed.extras,
         )
 
     def to_flat_dict(self) -> dict[str, Any]:
@@ -202,6 +231,9 @@ def normalize_observation(
     raise ``ValueError``. When ``False``, later dotted/prefixed keys override
     earlier nested entries for the same camera while preserving any unmapped
     ``bare_image`` alongside named ``images``.
+
+    Returns:
+        Canonical :class:`NormalizedObservation` instance.
     """
     return NormalizedObservation.from_dict(
         inputs,

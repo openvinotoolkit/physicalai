@@ -27,7 +27,7 @@ from physicalai.inference.postprocessors.base import Postprocessor
 from physicalai.inference.preprocessors.base import Preprocessor
 from physicalai.inference.runners import get_runner
 from physicalai.inference.utils._hub import download_from_hub  # noqa: PLC2701
-from physicalai.inference.utils.observation import extract_images
+from physicalai.inference.utils.observation import NormalizedObservation
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -166,6 +166,37 @@ def _with_keys_in_order(mapping: dict[str, Any], keys: list[str]) -> dict[str, A
     in_order = iter(keys)
     slots = [next(in_order) if key in wanted else key for key in mapping]
     return {key: mapping[key] for key in slots}
+
+
+def _strip_image_key_prefix(key: str) -> str:
+    return key.removeprefix(f"observation.{IMAGES}.").removeprefix(f"{IMAGES}.")
+
+
+def _reorder_camera_inputs(
+    inputs: dict[str, Any],
+    obs: NormalizedObservation,
+    camera_order: list[str],
+) -> dict[str, Any]:
+    nested = inputs.get(IMAGES)
+    top_key_by_name = {
+        _strip_image_key_prefix(key): key
+        for key in inputs
+        if key not in obs.is_pad and key.startswith((f"{IMAGES}.", f"observation.{IMAGES}."))
+    }
+    if isinstance(nested, dict) and not top_key_by_name:
+        key_by_name = {_strip_image_key_prefix(key): key for key in nested if key not in obs.is_pad}
+        return {**inputs, IMAGES: _with_keys_in_order(nested, [key_by_name[name] for name in camera_order])}
+    if not isinstance(nested, dict) and set(top_key_by_name) == set(camera_order):
+        return _with_keys_in_order(inputs, [top_key_by_name[name] for name in camera_order])
+
+    ordered: dict[str, Any] = {
+        key: value for key, value in inputs.items() if key != IMAGES and key not in top_key_by_name.values()
+    }
+    if isinstance(nested, dict):
+        ordered.update({key: value for key, value in nested.items() if key in obs.is_pad})
+    for name in camera_order:
+        ordered[f"{IMAGES}.{name}"] = obs.images[name]
+    return ordered
 
 
 @export_config(class_path="physicalai.inference.InferenceModel", scalar_var_kwargs=True)
@@ -601,7 +632,8 @@ class InferenceModel:
         """
         if not self._camera_order:
             return inputs
-        names = list(extract_images(inputs).keys())
+        obs = NormalizedObservation.from_dict(inputs, strict_conflicts=False)
+        names = list(obs.images.keys())
         if names == self._camera_order:
             return inputs
         if set(names) != set(self._camera_order):
@@ -613,27 +645,7 @@ class InferenceModel:
                 )
                 self._warned_camera_mismatch = True
             return inputs
-        nested = inputs.get(IMAGES)
-        if isinstance(nested, dict) and not any(
-            key.startswith((f"{IMAGES}.", f"observation.{IMAGES}.")) for key in inputs if key != IMAGES
-        ):
-            key_by_name = {
-                key.removeprefix(f"observation.{IMAGES}.").removeprefix(f"{IMAGES}."): key
-                for key in nested
-                if "is_pad" not in key
-            }
-            return {**inputs, IMAGES: _with_keys_in_order(nested, [key_by_name[name] for name in self._camera_order])}
-        top_key_by_name: dict[str, str] = {}
-        for key in inputs:
-            if "is_pad" in key:
-                continue
-            if key.startswith(f"observation.{IMAGES}."):
-                top_key_by_name[key.removeprefix(f"observation.{IMAGES}.")] = key
-            elif key.startswith(f"{IMAGES}."):
-                top_key_by_name[key.removeprefix(f"{IMAGES}.")] = key
-        if set(top_key_by_name) == set(self._camera_order):
-            return _with_keys_in_order(inputs, [top_key_by_name[name] for name in self._camera_order])
-        return inputs
+        return _reorder_camera_inputs(inputs, obs, self._camera_order)
 
     def _prepare_inputs(self, inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         """Flatten and filter input dict for the adapter.

@@ -661,6 +661,35 @@ class TestCameraOrder:
 
         assert list(record.seen["images"]) == ["images.wrist", "images.overview"]
 
+    def test_nested_cameras_with_top_level_padding_follow_manifest_order(self, tmp_path: Path) -> None:
+        record = _RecordInputs()
+        model = InferenceModel(_make_camera_export_dir(tmp_path, ["wrist", "overview"]), preprocessors=[record])
+        pad = np.array([False], dtype=bool)
+
+        model({"images": {"overview": self._image(1), "wrist": self._image(0)}, "images.overview_is_pad": pad})
+
+        assert list(record.seen["images"]) == ["wrist", "overview"]
+        assert record.seen["images.overview_is_pad"] is pad
+
+    def test_mixed_nested_and_dotted_cameras_follow_manifest_order(self, tmp_path: Path) -> None:
+        record = _RecordInputs()
+        model = InferenceModel(_make_camera_export_dir(tmp_path, ["wrist", "overview"]), preprocessors=[record])
+        pad = np.array([True], dtype=bool)
+        state = np.zeros((1, 2), dtype=np.float32)
+
+        model({
+            "images": {"overview": self._image(1)},
+            "images.wrist": self._image(0),
+            "images.overview_is_pad": pad,
+            "state": state,
+        })
+
+        assert list(record.seen) == ["images.overview_is_pad", "state", "images.wrist", "images.overview"]
+        assert record.seen["images.wrist"].max() == 0
+        assert record.seen["images.overview"].min() == 1
+        assert record.seen["images.overview_is_pad"] is pad
+        assert record.seen["state"] is state
+
 
 def _state_feature(shape: list[int], name: str = "state") -> dict:
     return {

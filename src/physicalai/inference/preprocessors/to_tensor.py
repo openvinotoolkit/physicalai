@@ -52,9 +52,7 @@ class ToFloatTensorPreprocessor(Preprocessor):
 
         if isinstance(images_value, dict):
             outputs[IMAGES] = {
-                key: self._convert(value)
-                if str(key) not in obs.is_pad and isinstance(value, np.ndarray)
-                else value
+                key: self._convert(value) if str(key) not in obs.is_pad and isinstance(value, np.ndarray) else value
                 for key, value in images_value.items()
             }
         elif isinstance(obs.bare_image, np.ndarray):
@@ -62,7 +60,7 @@ class ToFloatTensorPreprocessor(Preprocessor):
 
         for key, value in list(outputs.items()):
             if (
-                (key.startswith(f"{IMAGES}.") or key.startswith(f"observation.{IMAGES}."))
+                key.startswith((f"{IMAGES}.", f"observation.{IMAGES}."))
                 and key not in obs.is_pad
                 and isinstance(value, np.ndarray)
             ):
