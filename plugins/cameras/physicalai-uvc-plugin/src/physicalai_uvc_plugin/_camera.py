@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from physicalai.capture.camera import Camera, ColorMode
 from physicalai.config import export_config
 from physicalai_uvc_plugin._camera_setting import CameraSetting
+from physicalai_uvc_plugin.frame_interval import fix_zero_frame_intervals
 
 if TYPE_CHECKING:
     from physicalai.capture.frame import Frame
@@ -141,6 +142,8 @@ class UVCCamera(Camera):
     # ------------------------------------------------------------------
 
     def connect(self, timeout: float = 5.0) -> None:
+        # A replugged UVC camera may report a 1/0 frame interval on Linux, which fails the open.
+        fix_zero_frame_intervals()
         self._inner.connect(timeout=timeout)
 
     def _do_disconnect(self) -> None:
