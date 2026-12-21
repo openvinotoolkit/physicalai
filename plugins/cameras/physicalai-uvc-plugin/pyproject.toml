@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 dependencies = [
-    "physicalai>=0.5.0,<1.0",
+    "physicalai>=0.5.1.dev0,<1.0",
     "pynokhwa==0.1.4",
     # Target PyTurboJPEG 1.x for libjpeg-turbo 2.x compatibility.
     "PyTurboJPEG<2; sys_platform == 'linux'",

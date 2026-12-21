@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 dependencies = [
-    "physicalai>=0.5.0,<1.0",
+    "physicalai>=0.5.1.dev0,<1.0",
     "pyrealsense2>=2.58.4.10922; sys_platform != 'darwin'",
     "pyrealsense2-macosx; sys_platform == 'darwin'",
     "loguru>=0.7",
