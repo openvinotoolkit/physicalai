@@ -95,6 +95,18 @@ assume that transport decoding or an adapter's shape check validates numeric typ
 limits, timing, or all-or-nothing writes. Review and test each driver's guarantees before using it with
 hardware.
 
+`ActionLimitsCallback` (see [Add Runtime Callbacks](../how-to/runtime/add-runtime-callbacks.md#limit-outgoing-actions))
+adds an opt-in, driver-independent check for finite values, joint limits, and per-tick change. It is an
+in-process software guardrail, not a functional safety mechanism:
+
+- It runs in the same process as the policy and the other callbacks, and is disabled by removing it from the
+  `callbacks` list in the runtime config.
+- It only covers actions sent by the `RobotRuntime` control loop. Commands sent outside that loop, such as
+  `return_to_initial_state` during shutdown, are not checked.
+- Callbacks listed after it can change the action without being checked, so it must be listed last.
+
+Keep hardware limits, emergency stops, and driver-side checks in place.
+
 ## SharedCamera assumes trusted local processes
 
 `SharedCamera` uses iceoryx2 shared memory to distribute camera frames between local processes. It is distinct
@@ -108,8 +120,9 @@ or vulnerable.
 
 Callbacks registered with `RobotRuntime` (see
 [Add Runtime Callbacks](../how-to/runtime/add-runtime-callbacks.md)) can inspect and modify the
-action sent to the robot on every control tick. Currently, the runtime does not validate a callback's output before
-sending it to hardware.
+action sent to the robot on every control tick. The runtime does not validate a callback's output before
+sending it to hardware unless you add `ActionLimitsCallback` as the last callback, and even then it checks only
+finite values, joint limits, and per-tick change.
 
 Only register callbacks you wrote or have reviewed, especially any callback that can transform the outgoing
 action.
