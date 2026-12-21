@@ -26,7 +26,10 @@ from physicalai.robot.interface import Robot
 from physicalai_mujoco_plugin.compose import fetch_profile, load_scene_model
 from physicalai_mujoco_plugin.profiles import get_profile, validate_profile
 from physicalai_mujoco_plugin.profiles.rebot_b601 import (
+    REBOT_B601_GRAVITY_COMPENSATION,
     REBOT_B601_GRIPPER_SCALE,
+    REBOT_B601_JOINT_DAMPING,
+    REBOT_B601_JOINT_FRICTION_NM,
     REBOT_B601_MIT_KD,
     REBOT_B601_MIT_KP,
     REBOT_B601_PROFILE,
@@ -335,8 +338,22 @@ def test_rebot_holds_a_stretched_out_pose_like_the_real_arm() -> None:
         robot.send_action(target)
         for _ in range(150):
             observation = robot.get_observation()
-        # Gravity compensation: only friction is left to the servos (the real arm sags under 1 degree).
+        # 93 % gravity compensation: friction and a little sag are left to the servos, under 1 degree.
         np.testing.assert_allclose(observation.joint_positions[:6], target[:6], atol=1.0)
+    finally:
+        robot.disconnect()
+
+
+@pytest.mark.requires_download
+def test_rebot_joints_have_the_fitted_damping_friction_and_gravity_share() -> None:
+    robot = MuJoCoRobot("rebot_b601", scene="single_pick_place", cameras=[])
+    robot.connect()
+    try:
+        model = robot._sim.model  # noqa: SLF001
+        joints = [model.joint(f"joint{index}") for index in range(1, 7)]
+        np.testing.assert_allclose([model.dof_damping[j.dofadr[0]] for j in joints], REBOT_B601_JOINT_DAMPING)
+        np.testing.assert_allclose([model.dof_frictionloss[j.dofadr[0]] for j in joints], REBOT_B601_JOINT_FRICTION_NM)
+        assert model.body_gravcomp[model.body(joints[1].bodyid[0]).id] == pytest.approx(REBOT_B601_GRAVITY_COMPENSATION)
     finally:
         robot.disconnect()
 

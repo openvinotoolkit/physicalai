@@ -5,10 +5,11 @@
 
 The frame is the B601 driver's (every RS direction -1, the gripper -270 open to 0 closed, in
 degrees), confirmed on a real B601-RS. The arm responds like that driver: each joint's servo runs its
-MIT law ``kp * (target - q) - kd * qdot`` with the driver's default gains, plus full gravity
-compensation within the motor's torque limit, and the joints have the friction and damping fitted
-to real RS teleoperation (``prateeks-iu/rebot_b601_rs_sugar``). The driver's 0.3 velocity
-feedforward is not modelled, so the twin lags a moving target a little more than the real arm.
+MIT law ``kp * (target - q) - kd * qdot`` with the driver's default gains, plus 93 % gravity
+compensation within the motor's torque limit, and the joints have the damping and friction fitted
+by replaying recorded B601-RS sessions through the twin: its fingertips then stay 3-4.5 mm (median)
+from the real arm's while moving. The driver's 0.3 velocity feedforward is
+not modelled, so the twin lags a moving target a little more than the real arm.
 
 How the mapping is derived:
 
@@ -74,12 +75,19 @@ REBOT_B601_MIT_KP = dict(zip(_ARM, (50.0, 150.0, 150.0, 50.0, 50.0, 50.0), stric
 REBOT_B601_MIT_KD = dict(zip(_ARM, (3.0, 10.0, 10.0, 5.0, 4.0, 4.0), strict=True))
 """The RS driver's default MIT damping per arm joint (N·m·s/rad) (``REBOT_B601_RS_MIT_KD``)."""
 
-REBOT_B601_JOINT_FRICTION_NM = (0.2, 0.5, 0.5, 0.3, 0.2, 0.2)
-"""Coulomb friction per arm joint (N·m), fitted to real RS teleoperation; joint damping is 0.05 N·m·s/rad."""
+REBOT_B601_GRAVITY_COMPENSATION = 0.93
+"""Share of gravity the arm's actuators cancel. The real arm hangs 1.2-2.5 mm lower than at 100 %, as if
+its feedforward fell a little short; 93 % brings the twin's fingertips within 0.3 mm of it in height."""
+
+REBOT_B601_JOINT_DAMPING = (1.9, 3.0, 3.0, 1.0, 1.0, 1.0)
+"""Passive damping per arm joint (N·m·s/rad), fitted to how fast the real joints follow a command."""
+
+REBOT_B601_JOINT_FRICTION_NM = (0.3, 0.2, 0.2, 0.2, 0.2, 0.2)
+"""Coulomb friction per arm joint (N·m): the real pan stops 0.15-0.35 deg short of a slow command."""
 
 
 def customize_rebot_b601(spec: mujoco.MjSpec) -> None:
-    """Make the arm respond like the RS driver: its gains, gravity compensation, the real joints' friction.
+    """Make the arm respond like the RS driver: its gains, gravity compensation, the real joints' damping and friction.
 
     Menagerie's servos (kp 900 on the large joints) become the driver's MIT gains and keep their
     torque limits (36 and 14 N·m, as the RS-06 and RS-00). Every body is gravity-compensated through
@@ -88,16 +96,17 @@ def customize_rebot_b601(spec: mujoco.MjSpec) -> None:
     """
     for body in spec.bodies:
         if body.name != "world":
-            body.gravcomp = 1.0
-    for index, (name, friction) in enumerate(zip(_ARM, REBOT_B601_JOINT_FRICTION_NM, strict=True), start=1):
+            body.gravcomp = REBOT_B601_GRAVITY_COMPENSATION
+    joints = zip(_ARM, REBOT_B601_JOINT_DAMPING, REBOT_B601_JOINT_FRICTION_NM, strict=True)
+    for index, (name, damping, friction) in enumerate(joints, start=1):
         spec.actuator(f"joint{index}").set_to_position(kp=REBOT_B601_MIT_KP[name], kv=REBOT_B601_MIT_KD[name])
         joint = spec.joint(f"joint{index}")
         joint.actgravcomp = True
         joint.frictionloss = friction
         try:
-            joint.damping = 0.05
+            joint.damping = damping
         except TypeError:  # MuJoCo >= 3.4: [linear, polynomial terms]
-            joint.damping = [0.05, 0.0, 0.0]
+            joint.damping = [damping, 0.0, 0.0]
 
 
 REBOT_B601_WRIST_CAMERA = CameraSpec(
@@ -148,7 +157,9 @@ REBOT_B601_PROFILE = RobotProfile(
 )
 
 __all__ = [
+    "REBOT_B601_GRAVITY_COMPENSATION",
     "REBOT_B601_GRIPPER_SCALE",
+    "REBOT_B601_JOINT_DAMPING",
     "REBOT_B601_JOINT_FRICTION_NM",
     "REBOT_B601_JOINT_RANGES_DEG",
     "REBOT_B601_MIT_KD",
