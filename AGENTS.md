@@ -25,7 +25,7 @@ Physical AI Runtime is the deployment-side repo for the Physical AI workflow: lo
 ## Build, Test, Lint
 
 - Run tests with `uv run pytest` from the repo root.
-- Run repo hooks on staged changes with `prek run`, explicit paths with `prek run --files <paths>`, or committed branch changes with `prek run --from-ref origin/main`. Reserve `--all-files` for CI or explicit repo-wide sweeps so autofixers (`ruff-check --unsafe-fixes`, `ruff-format`, `prettier`) do not dirty untouched files.
+- Run repo hooks on staged changes with `prek run`, explicit paths with `prek run --files <paths>`, or committed branch changes with `prek run --from-ref origin/main --to-ref HEAD`. Reserve `--all-files` for CI or explicit repo-wide sweeps so autofixers (`ruff-check --unsafe-fixes`, `ruff-format`, `prettier`) do not dirty untouched files.
 - Type-check with `pyrefly check` (also run via pre-commit).
 
 ## Cross-Repo Rules
