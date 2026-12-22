@@ -82,23 +82,23 @@ def realsense_cls():  # noqa: ANN201
     mock_context.query_devices.return_value = [mock_device]
 
     sys.modules["pyrealsense2"] = mock_rs
-    sys.modules.pop("physicalai.capture.cameras.realsense._camera", None)
-    sys.modules.pop("physicalai.capture.cameras.realsense._discover", None)
+    sys.modules.pop("physicalai_realsense_plugin._camera", None)
+    sys.modules.pop("physicalai_realsense_plugin._discover", None)
 
-    module = importlib.import_module("physicalai.capture.cameras.realsense._camera")
+    module = importlib.import_module("physicalai_realsense_plugin._camera")
     camera_cls = module.RealSenseCamera
 
     yield camera_cls, mock_rs
 
     sys.modules.pop("pyrealsense2", None)
-    sys.modules.pop("physicalai.capture.cameras.realsense._camera", None)
-    sys.modules.pop("physicalai.capture.cameras.realsense._discover", None)
+    sys.modules.pop("physicalai_realsense_plugin._camera", None)
+    sys.modules.pop("physicalai_realsense_plugin._discover", None)
 
 
 @pytest.fixture(autouse=True)
 def _reset_realsense_context(monkeypatch: pytest.MonkeyPatch) -> None:
     """Reset cached RealSense context between tests for isolation."""
-    pkg = sys.modules.get("physicalai.capture.cameras.realsense")
+    pkg = sys.modules.get("physicalai_realsense_plugin")
     if pkg is not None and hasattr(pkg, "_discover"):
         monkeypatch.setattr(pkg._discover, "_context", None)
 
@@ -115,7 +115,7 @@ def test_connect_starts_pipeline(realsense_cls: tuple) -> None:
 def test_documented_depth_examples_can_capture_depth(realsense_cls: tuple, example: str) -> None:
     """Exercise documented constructor settings and depth reads without hardware."""
     camera_cls, _ = realsense_cls
-    path = Path(__file__).resolve().parents[3] / example
+    path = Path(__file__).resolve().parents[4] / example
     document = path.read_text(encoding="utf-8")
     if path.suffix == ".ipynb":
         sources = ["".join(cell["source"]) for cell in json.loads(document)["cells"] if cell["cell_type"] == "code"]
@@ -434,7 +434,7 @@ def test_discover_returns_device_info_list(realsense_cls: tuple) -> None:
 def test_discover_returns_empty_when_no_sdk() -> None:
     """discover_realsense() returns empty list when SDK import fails."""
     sys.modules.pop("pyrealsense2", None)
-    sys.modules.pop("physicalai.capture.cameras.realsense._discover", None)
+    sys.modules.pop("physicalai_realsense_plugin._discover", None)
     real_import = builtins.__import__
 
     def _import(  # noqa: ANN202
@@ -450,14 +450,14 @@ def test_discover_returns_empty_when_no_sdk() -> None:
         return real_import(name, globalns, localns, fromlist, level)
 
     with mock.patch("builtins.__import__", side_effect=_import):
-        module = importlib.import_module("physicalai.capture.cameras.realsense._discover")
+        module = importlib.import_module("physicalai_realsense_plugin._discover")
         assert module.discover_realsense() == []
 
 
 def test_discover_reuses_context_across_calls(realsense_cls: tuple) -> None:
     """discover_realsense() constructs rs.context once and queries devices on each call."""
     _, mock_rs = realsense_cls
-    from physicalai.capture.cameras.realsense._discover import discover_realsense
+    from physicalai_realsense_plugin._discover import discover_realsense
 
     dev1 = mock.MagicMock()
     dev1.get_info.side_effect = lambda k: "serial-1" if k == mock_rs.camera_info.serial_number else "Camera 1"
@@ -481,7 +481,7 @@ def test_discover_zero_devices(realsense_cls: tuple) -> None:
     """discover_realsense() returns empty list when context reports 0 devices."""
     _, mock_rs = realsense_cls
     mock_rs.context.return_value.query_devices.return_value = []
-    from physicalai.capture.cameras.realsense._discover import discover_realsense
+    from physicalai_realsense_plugin._discover import discover_realsense
 
     assert discover_realsense() == []
 
@@ -496,7 +496,7 @@ def test_discover_multiple_devices(realsense_cls: tuple) -> None:
     dev2.get_info.side_effect = lambda k: "serial-2" if k == mock_rs.camera_info.serial_number else "Camera 2"
 
     mock_rs.context.return_value.query_devices.return_value = [dev1, dev2]
-    from physicalai.capture.cameras.realsense._discover import discover_realsense
+    from physicalai_realsense_plugin._discover import discover_realsense
 
     devices = discover_realsense()
     assert len(devices) == 2
@@ -511,7 +511,7 @@ def test_discover_multiple_devices(realsense_cls: tuple) -> None:
 def test_discover_context_init_failure_does_not_cache(realsense_cls: tuple) -> None:
     """rs.context() exception propagates and is not cached for subsequent calls."""
     _, mock_rs = realsense_cls
-    from physicalai.capture.cameras.realsense import _discover
+    from physicalai_realsense_plugin import _discover
 
     mock_rs.context.side_effect = RuntimeError("Failed to create context")
     with pytest.raises(RuntimeError, match="Failed to create context"):

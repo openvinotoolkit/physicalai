@@ -69,10 +69,10 @@ def basler_cls():  # noqa: ANN201
     sys.modules["pypylon"] = mock_pypylon
     sys.modules["pypylon.pylon"] = mock_pylon
     sys.modules["pypylon.genicam"] = mock_genicam
-    sys.modules.pop("physicalai.capture.cameras.basler._camera", None)
-    sys.modules.pop("physicalai.capture.cameras.basler._discover", None)
+    sys.modules.pop("physicalai_basler_plugin._camera", None)
+    sys.modules.pop("physicalai_basler_plugin._discover", None)
 
-    module = importlib.import_module("physicalai.capture.cameras.basler._camera")
+    module = importlib.import_module("physicalai_basler_plugin._camera")
     camera_cls = module.BaslerCamera
 
     yield camera_cls, mock_pylon, mock_genicam, mock_cv2
@@ -81,8 +81,8 @@ def basler_cls():  # noqa: ANN201
     sys.modules.pop("pypylon", None)
     sys.modules.pop("pypylon.pylon", None)
     sys.modules.pop("pypylon.genicam", None)
-    sys.modules.pop("physicalai.capture.cameras.basler._camera", None)
-    sys.modules.pop("physicalai.capture.cameras.basler._discover", None)
+    sys.modules.pop("physicalai_basler_plugin._camera", None)
+    sys.modules.pop("physicalai_basler_plugin._discover", None)
 
 
 def test_connect_opens_camera_and_starts_grabbing(basler_cls: tuple) -> None:
@@ -183,8 +183,8 @@ def test_read_latest_returns_cached_when_no_new_frame(basler_cls: tuple) -> None
 
 def test_discover_returns_device_info_list(basler_cls: tuple) -> None:
     *_, = basler_cls
-    sys.modules.pop("physicalai.capture.cameras.basler._discover", None)
-    discover_module = importlib.import_module("physicalai.capture.cameras.basler._discover")
+    sys.modules.pop("physicalai_basler_plugin._discover", None)
+    discover_module = importlib.import_module("physicalai_basler_plugin._discover")
     devices = discover_module.discover_basler()
     assert len(devices) == 1
     assert isinstance(devices[0], DeviceInfo)
@@ -194,12 +194,12 @@ def test_discover_returns_device_info_list(basler_cls: tuple) -> None:
 
 
 def test_discover_returns_empty_when_no_sdk() -> None:
-    sys.modules.pop("physicalai.capture.cameras.basler._discover", None)
+    sys.modules.pop("physicalai_basler_plugin._discover", None)
     with mock.patch.dict(sys.modules, {"pypylon": None, "pypylon.pylon": None, "pypylon.genicam": None}):
-        module = importlib.import_module("physicalai.capture.cameras.basler._discover")
+        module = importlib.import_module("physicalai_basler_plugin._discover")
         result = module.discover_basler()
     assert result == []
-    sys.modules.pop("physicalai.capture.cameras.basler._discover", None)
+    sys.modules.pop("physicalai_basler_plugin._discover", None)
 
 
 def test_color_mode_bgr(basler_cls: tuple) -> None:

@@ -239,7 +239,7 @@ class TestReconfigureRequest:
 
         camera = IPCamera(url="http://example.test/stream", width=320, height=240, fps=30)
         config = {
-            "camera": Config.from_instance(camera),
+            "camera": Config.from_instance(camera).to_dict(),
             "service_name": "physicalai/test/ip/frame",
         }
         state = _PublisherState(camera=camera, publisher=MagicMock(), camera_fps=30, config=config)
@@ -260,6 +260,34 @@ class TestReconfigureRequest:
         assert state.camera is camera
         assert state.config is config
         assert state.camera_fps == 30
+
+    def test_worker_reconfigures_non_ip_camera_without_ip_plugin(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from physicalai.capture.transport._publisher_worker import _PublisherState, _handle_reconfigure
+
+        old_camera = MagicMock()
+        replacement = MagicMock()
+        state = _PublisherState(
+            camera=old_camera,
+            publisher=MagicMock(),
+            camera_fps=30,
+            config={
+                "camera": {"class_path": FAKE_CAMERA_CLASS, "init_args": {"width": 320, "height": 240, "fps": 30}},
+                "service_name": "physicalai/test/local/frame",
+            },
+        )
+        monkeypatch.setitem(sys.modules, "physicalai.capture.cameras.ip", None)
+        with patch("physicalai.capture.transport._publisher_worker.build_camera", return_value=replacement):
+            result = _handle_reconfigure(
+                state,
+                {"kind": "RECONFIGURE", "settings": {"width": 640, "fps": 15}},
+                "physicalai/test/local/frame",
+            )
+
+        assert result == {"ok": True}
+        old_camera.disconnect.assert_called_once_with()
+        replacement.connect.assert_called_once_with()
+        assert state.camera is replacement
+        assert state.camera_fps == 15
 
     def test_worker_aborts_reconfigure_on_disconnect_failure(self) -> None:
         from physicalai.capture.transport._publisher_worker import _PublisherState, _handle_reconfigure
@@ -561,6 +589,8 @@ class TestSharedCameraConstruction:
                 "physicalai.capture.UVCCamera",
                 "physicalai.capture.cameras.uvc.UVCCamera",
                 "physicalai.capture.cameras.uvc._camera.UVCCamera",
+                "physicalai_uvc_plugin.UVCCamera",
+                "physicalai_uvc_plugin._camera.UVCCamera",
             )
         }
         assert names == {"physicalai/camera/UVCCamera/0/frame"}
@@ -609,7 +639,8 @@ class TestSharedCameraConstruction:
             assert camera._service_name == "physicalai/camera/RealSenseCamera/0001/frame"
             leaked = sorted(
                 name for name in sys.modules
-                if name.startswith("physicalai.capture.cameras.realsense") or name == "pyrealsense2"
+                if name.startswith(("physicalai.capture.cameras.realsense", "physicalai_realsense_plugin"))
+                or name == "pyrealsense2"
             )
             assert not leaked, f"subscriber imported the driver package: {leaked}"
         """)

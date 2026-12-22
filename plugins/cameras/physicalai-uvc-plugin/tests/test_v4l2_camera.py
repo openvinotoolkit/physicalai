@@ -15,9 +15,9 @@ import numpy as np
 import pytest
 
 from physicalai.capture.camera import ColorMode
-from physicalai.capture.cameras.uvc.v4l2._camera import V4L2Camera
+from physicalai_uvc_plugin.v4l2._camera import V4L2Camera
 
-from physicalai.capture.cameras.uvc.v4l2._ioctl import (
+from physicalai_uvc_plugin.v4l2._ioctl import (
     V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC,
     V4L2_BUF_TYPE_VIDEO_CAPTURE,
     V4L2_CAP_STREAMING,
@@ -127,18 +127,18 @@ def _mock_v4l2_device(
     xioctl_fn = _make_xioctl(num_buffers=num_buffers, dqbuf_frame_data=frame_data)
     tj_patch = _make_turbojpeg_mock(turbojpeg_output)
 
-    with mock.patch("physicalai.capture.cameras.uvc.v4l2._camera.os.open", return_value=_FAKE_FD):
-        with mock.patch("physicalai.capture.cameras.uvc.v4l2._camera.os.close") as mock_close:
+    with mock.patch("physicalai_uvc_plugin.v4l2._camera.os.open", return_value=_FAKE_FD):
+        with mock.patch("physicalai_uvc_plugin.v4l2._camera.os.close") as mock_close:
             with mock.patch(
-                "physicalai.capture.cameras.uvc.v4l2._camera.xioctl",
+                "physicalai_uvc_plugin.v4l2._camera.xioctl",
                 side_effect=xioctl_fn,
             ) as mock_xi:
                 with mock.patch(
-                    "physicalai.capture.cameras.uvc.v4l2._camera.mmap.mmap",
+                    "physicalai_uvc_plugin.v4l2._camera.mmap.mmap",
                     return_value=mock_mm,
                 ):
                     with mock.patch(
-                        "physicalai.capture.cameras.uvc.v4l2._camera.select.select",
+                        "physicalai_uvc_plugin.v4l2._camera.select.select",
                         return_value=select_returns,
                     ):
                         with mock.patch.dict(sys.modules, tj_patch):
@@ -284,7 +284,7 @@ def test_read_timeout_raises() -> None:
     tj_patch = _make_turbojpeg_mock()
 
     with mock.patch(
-        "physicalai.capture.cameras.uvc.v4l2._camera.select.select",
+        "physicalai_uvc_plugin.v4l2._camera.select.select",
         return_value=read_select,
     ):
         with mock.patch.dict(sys.modules, tj_patch):
@@ -329,7 +329,7 @@ def test_read_latest_drains_buffers() -> None:
         camera = V4L2Camera(num_buffers=2)
         camera.connect()
         with mock.patch(
-            "physicalai.capture.cameras.uvc.v4l2._camera.select.select",
+            "physicalai_uvc_plugin.v4l2._camera.select.select",
             side_effect=[([_FAKE_FD], [], []), ([_FAKE_FD], [], [])],
         ):
             frame = camera.read_latest()
@@ -377,7 +377,7 @@ def test_context_manager() -> None:
 def test_discover_delegates_to_discover_v4l2() -> None:
     """V4L2Camera.discover() delegates to discover_v4l2 and returns its result."""
     mock_devices = [mock.MagicMock(spec=DeviceInfo)]
-    with mock.patch("physicalai.capture.cameras.uvc.v4l2._discover.discover_v4l2", return_value=mock_devices):
+    with mock.patch("physicalai_uvc_plugin.v4l2._discover.discover_v4l2", return_value=mock_devices):
         result = V4L2Camera.discover()
     assert result == mock_devices
 
@@ -410,7 +410,7 @@ _IS_64BIT = sys.maxsize > 2**32
 
 @pytest.mark.skipif(not _IS_64BIT, reason="struct sizes differ on 32-bit")
 def test_v4l2_format_struct_size() -> None:
-    from physicalai.capture.cameras.uvc.v4l2._ioctl import v4l2_format
+    from physicalai_uvc_plugin.v4l2._ioctl import v4l2_format
 
     assert ctypes.sizeof(v4l2_format) == 208, (
         f"Expected 208, got {ctypes.sizeof(v4l2_format)}. "
@@ -428,7 +428,7 @@ def test_v4l2_buffer_struct_size() -> None:
 
 @pytest.mark.skipif(not _IS_64BIT, reason="struct offset differs on 32-bit")
 def test_v4l2_format_fmt_offset() -> None:
-    from physicalai.capture.cameras.uvc.v4l2._ioctl import v4l2_format
+    from physicalai_uvc_plugin.v4l2._ioctl import v4l2_format
 
     assert v4l2_format.fmt.offset == 8, (
         f"Expected fmt at offset 8, got {v4l2_format.fmt.offset}. "
@@ -443,7 +443,7 @@ def test_v4l2_timecode_struct_size() -> None:
 
 @pytest.mark.skipif(not _IS_64BIT, reason="ioctl numbers differ on 32-bit")
 def test_ioctl_numbers_match_kernel() -> None:
-    from physicalai.capture.cameras.uvc.v4l2._ioctl import (
+    from physicalai_uvc_plugin.v4l2._ioctl import (
         VIDIOC_DQBUF,
         VIDIOC_QBUF,
         VIDIOC_QUERYCAP,
@@ -491,7 +491,7 @@ def test_read_latest_without_cache_never_calls_blocking_read() -> None:
         with (
             mock.patch.object(camera, "read", side_effect=AssertionError("blocking read must not run")),
             mock.patch(
-                "physicalai.capture.cameras.uvc.v4l2._camera.select.select", return_value=([], [], [])
+                "physicalai_uvc_plugin.v4l2._camera.select.select", return_value=([], [], [])
             ) as select,
             pytest.raises(CaptureError, match="No frame available"),
         ):
@@ -504,7 +504,7 @@ def test_read_latest_returns_original_cached_frame_without_waiting() -> None:
         camera = V4L2Camera()
         camera.connect()
         first = camera.read()
-        with mock.patch("physicalai.capture.cameras.uvc.v4l2._camera.select.select", return_value=([], [], [])):
+        with mock.patch("physicalai_uvc_plugin.v4l2._camera.select.select", return_value=([], [], [])):
             assert camera.read_latest() is first
             assert camera.read_latest().timestamp == first.timestamp
 
@@ -575,8 +575,8 @@ def test_unknown_timestamp_clock_uses_local_time_and_warns_once(clock_flags: int
 
         ioctl.side_effect = unknown_clock
         with (
-            mock.patch("physicalai.capture.cameras.uvc.v4l2._camera.time.monotonic", return_value=42.0),
-            mock.patch("physicalai.capture.cameras.uvc.v4l2._camera.logger") as logger,
+            mock.patch("physicalai_uvc_plugin.v4l2._camera.time.monotonic", return_value=42.0),
+            mock.patch("physicalai_uvc_plugin.v4l2._camera.logger") as logger,
         ):
             assert camera.read().timestamp == 42.0
             assert camera.read().timestamp == 42.0
@@ -589,7 +589,7 @@ def test_live_publisher_drains_pending_v4l2_frames() -> None:
         camera = V4L2Camera(num_buffers=3)
         camera.connect()
         with mock.patch(
-            "physicalai.capture.cameras.uvc.v4l2._camera.select.select",
+            "physicalai_uvc_plugin.v4l2._camera.select.select",
             side_effect=[([_FAKE_FD], [], []), ([_FAKE_FD], [], []), ([_FAKE_FD], [], []), ([], [], [])],
         ):
             frame = worker._read_live_frame(camera)
@@ -603,7 +603,7 @@ def test_live_publisher_drains_pending_v4l2_frames() -> None:
 
 def test_controls_applied_at_connect() -> None:
     """Controls dict passed to constructor is applied during connect()."""
-    from physicalai.capture.cameras.uvc.v4l2._ioctl import VIDIOC_S_CTRL  # noqa: PLC0415
+    from physicalai_uvc_plugin.v4l2._ioctl import VIDIOC_S_CTRL  # noqa: PLC0415
 
     s_ctrl_count = 0
 
@@ -615,22 +615,22 @@ def test_controls_applied_at_connect() -> None:
             s_ctrl_count += 1
         return result
 
-    with mock.patch("physicalai.capture.cameras.uvc.v4l2._camera.os.open", return_value=_FAKE_FD):
-        with mock.patch("physicalai.capture.cameras.uvc.v4l2._camera.os.close"):
+    with mock.patch("physicalai_uvc_plugin.v4l2._camera.os.open", return_value=_FAKE_FD):
+        with mock.patch("physicalai_uvc_plugin.v4l2._camera.os.close"):
             with mock.patch(
-                "physicalai.capture.cameras.uvc.v4l2._camera.xioctl",
+                "physicalai_uvc_plugin.v4l2._camera.xioctl",
                 side_effect=_counting_xioctl,
             ):
                 with mock.patch(
-                    "physicalai.capture.cameras.uvc.v4l2._controls.xioctl",
+                    "physicalai_uvc_plugin.v4l2._controls.xioctl",
                     side_effect=_counting_xioctl,
                 ):
                     with mock.patch(
-                        "physicalai.capture.cameras.uvc.v4l2._camera.mmap.mmap",
+                        "physicalai_uvc_plugin.v4l2._camera.mmap.mmap",
                         return_value=_make_mmap_mock(),
                     ):
                         with mock.patch(
-                            "physicalai.capture.cameras.uvc.v4l2._camera.select.select",
+                            "physicalai_uvc_plugin.v4l2._camera.select.select",
                             return_value=([_FAKE_FD], [], []),
                         ):
                             cam = V4L2Camera(

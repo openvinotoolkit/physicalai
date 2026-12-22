@@ -10,7 +10,18 @@ Public exports:
 
 from __future__ import annotations
 
-from ._camera import RealSenseCamera
-from ._discover import discover_realsense
+from typing import TYPE_CHECKING
+
+from physicalai.capture.plugins import load_camera_plugin
+
+if TYPE_CHECKING:
+    from physicalai_realsense_plugin import RealSenseCamera, discover_realsense
 
 __all__ = ["RealSenseCamera", "discover_realsense"]
+
+
+def __getattr__(name: str) -> object:
+    if name in __all__:
+        return getattr(load_camera_plugin("physicalai_realsense_plugin", "realsense"), name)
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)
