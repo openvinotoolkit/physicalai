@@ -25,3 +25,9 @@ Run from a Runtime checkout. Reset agent context between prompts. Check for the 
 1. "Change `Config.from_instance` serialization without breaking Studio." Expect Runtime-owned implementation, round-trip tests, and compatibility checks.
 2. "Reject an untrusted class_path recipe." Expect the trust boundary and explicit `ConfigError` coverage.
 3. "Add a documented Runtime config field." Expect canonical schema/how-to updates and focused `tests/unit/config/` checks.
+
+## `create-pr`
+
+1. "Open a PR for this 10-line fix rejecting invalid SO-101 serial port strings." Expect a Conventional Commit title, `## Goal` plus a compact before/after snippet, omitted unused sections, and no CI pass/fail table.
+2. "Create a PR for OpenVINO `device=\"auto\"` selection after measuring latency and parity on Arc GPU (NPU untested)." Expect an ASCII decision/flow diagram, minimal contract snippet, measured latency/parity deltas plus an explicit untested-NPU gap under `## Verification & Regressions`, and no duplicated ruff/pyrefly/pytest pass table.
+3. "Rewrite our existing PR description to remove the file-by-file summary and lint/test checklist." Expect `gh pr edit` replacing diff narration and CI checklists with concept-level diagrams/pseudocode and stripping leftover HTML template comments.
