@@ -39,6 +39,7 @@ Physical AI Runtime is the deployment-side repo for the Physical AI workflow: lo
 ## Contribution Notes
 
 - Use Conventional Commits for PR titles and commits.
+- Before drafting or updating a PR description (`gh pr create` / `gh pr edit`), read `.github/pull_request_template.md` (and use the `create-pr` skill when available): explain concepts with diagrams and pseudocode instead of diff narration, omit unused sections, and report only non-CI evidence (latency/memory regressions, parity deltas, hardware/smoke runs, untested gaps).
 - Sign commits when committing changes.
 - Follow `docs/development/coding-standards.md` for repo-wide coding standards.
 - Follow `docs/development/security.md` before changing runtime or plugin source code.
