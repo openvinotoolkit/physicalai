@@ -1,6 +1,6 @@
 ## Goal
 
-<!-- 2-3 sentences: the problem, the chosen approach, and explicit non-goals.
+<!-- 1-3 sentences: the problem, the chosen approach, and explicit non-goals when scope boundaries matter.
 State the point first in active voice. Link the issue or design doc (`Fixes #123`). -->
 
 ## Concept
@@ -16,7 +16,7 @@ State the point first in active voice. Link the issue or design doc (`Fixes #123
 Leave lint, type-check, build, and standard unit-test status to GitHub Checks — no CI pass/fail tables.
 Include:
 - Latency, throughput, memory, or numerical parity deltas (before vs. after, tolerances, target device).
-- Hardware-in-the-loop runs (robot arm, camera SDK) or opt-in suites (`-m ov_smoke`, `-m mujoco_smoke`).
+- Hardware-in-the-loop runs (robot arm, camera SDK) or non-CI accelerator/full-matrix runs (Intel GPU/NPU, `-m slow`, full `ov_smoke`).
 - Explicit gaps: devices, adapters, or robots NOT verified in this PR. -->
 
 ## Follow-ups

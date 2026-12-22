@@ -24,7 +24,7 @@ A PR description explains the **concept, contract, and non-CI evidence** so revi
    - Done when: a reviewer understands the architecture and public contract before opening the Files Changed tab.
 4. **Report only non-CI evidence in `## Verification & Regressions`.** GitHub Checks already own lint, formatting, type-checking, builds, and standard unit tests — omit CI pass/fail tables and test checklists. Include only:
    - **Latency, throughput, memory, or numerical parity deltas** (before vs. after, tolerances, target device such as CPU/GPU/NPU).
-   - **Hardware-in-the-loop or opt-in runs** (robot arm, RealSense/Basler cameras, `-m ov_smoke`, `-m mujoco_smoke`).
+   - **Hardware-in-the-loop or non-CI accelerator runs** (robot arm, RealSense/Basler cameras, Intel GPU/NPU, `-m slow`, full `ov_smoke` matrix).
    - **Explicit gaps** — devices, adapters, or robots intentionally unverified in this PR.
    - Delete the entire section when GitHub CI covers everything.
    - Done when: every item in the section is either a measured non-CI result or an explicit untested gap.
@@ -36,7 +36,7 @@ A PR description explains the **concept, contract, and non-CI evidence** so revi
 Account for every item before running `gh pr create` or `gh pr edit`:
 
 - **Conventional Commit title** — matches `.github/workflows/pr-title.yml`.
-- **Point first** — `## Goal` states the problem, chosen approach, and explicit non-goals in 2–3 sentences.
+- **Point first** — `## Goal` states the problem and chosen approach in 1–3 sentences (include explicit non-goals when scope boundaries matter).
 - **Visual and compact** — non-trivial changes explain flow and contracts with ASCII diagrams (`text` fence) and language-tagged pseudocode or snippets (`python`, `bash`, `yaml`) instead of multi-paragraph prose or file-by-file changelogs.
 - **Zero CI duplication** — no pass/fail tables or checklists echoing `prek`, `ruff`, `pyrefly`, `pytest`, or `markdownlint` checks already reported by GitHub Checks.
 - **Honest gaps** — untested hardware, opt-in suites, or deferred paths are called out explicitly.

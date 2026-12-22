@@ -4,14 +4,12 @@ Use these to calibrate length, diagram density, and what belongs in `## Verifica
 
 ## Example 1: Small fix (CI is sufficient)
 
-Notice: no architecture diagram, no `## Verification & Regressions` (covered by unit tests in CI), no file list.
+Notice: no `## Concept` heading, no `## Verification & Regressions` (covered by unit tests in CI), no file list.
 
 ````markdown
 ## Goal
 
 Reject malformed serial port strings before opening the SO-101 arm connection so invalid device paths fail fast with a `ValueError` instead of reaching the serial driver. Fixes #412.
-
-## Concept
 
 ```python
 # Before: raw string passed directly into bus.connect(port)
@@ -60,7 +58,7 @@ action = model.select_action(observation)
 
 ## Verification & Regressions
 
-Measured on Intel Arc A770 + Core Ultra 7 155H (`openvino==2025.3`, opt-in `-m ov_smoke` not run in default PR CI):
+Measured on Intel Arc A770 + Core Ultra 7 155H (`openvino==2025.3`, GPU runs not covered by CPU PR CI):
 
 - **ACT inference latency (batch=1, 200 warmup + 500 steps)**: CPU `11.4 ms` p50 -> Arc dGPU `3.8 ms` p50 (`-67%`); steady-state RSS delta `+185 MB`.
 - **Numerical parity (dGPU vs. CPU, 10 episodes PushT export)**: max action abs diff `2.1e-4` (within `1e-3` tolerance).
