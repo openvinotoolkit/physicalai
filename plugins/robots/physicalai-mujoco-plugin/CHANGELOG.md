@@ -24,6 +24,18 @@
 
 * **mujoco:** `POST /studio/recording` (now `404`), the viewer's **Record in Studio** controls, the `start --studio-url` option and `MuJoCoRobot(studio_url=...)`: the simulation no longer connects to Studio, whose websocket session it used has not worked since Studio's runtime sessions changed. Studio records the autopilot from its recording page instead.
 
+## [0.7.0](https://github.com/openvinotoolkit/physicalai/compare/physicalai-mujoco-plugin-v0.6.1...physicalai-mujoco-plugin-v0.7.0) (2026-12-22)
+
+
+### ✨ Features
+
+* **mujoco:** add bucket sort and multi pick and place scenes for SO101 ([#513](https://github.com/openvinotoolkit/physicalai/issues/513)) ([9948ed1](https://github.com/openvinotoolkit/physicalai/commit/9948ed1109b25525bcbad2ea2a259f0ba45c86b1))
+
+
+### 🐛 Bug Fixes
+
+* **mujoco:** match the reBot twin's gravity, damping and friction to the real arm (SPS 2026) ([#574](https://github.com/openvinotoolkit/physicalai/issues/574)) ([b66ab0d](https://github.com/openvinotoolkit/physicalai/commit/b66ab0dd21cf39920caf51d4d2cba5edf529601c))
+
 ## [0.6.1](https://github.com/openvinotoolkit/physicalai/compare/physicalai-mujoco-plugin-v0.6.0...physicalai-mujoco-plugin-v0.6.1) (2026-12-01)
 
 
