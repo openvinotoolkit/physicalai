@@ -48,30 +48,30 @@ Write clear, concise messages. Reference issue numbers when applicable.
 
 We welcome meaningful external contributions — new capabilities, substantial fixes, and well-scoped improvements backed by a clear problem statement.
 
-- **Start with an issue or discussion.** Before opening an external PR, open an issue (or pick an issue labeled `help wanted` / `accepted`) and align on scope and design with maintainers. Unsolicited drive-by PRs (speculative micro-fixes, unsolicited refactors, or style tweaks) may be closed without detailed review and redirected to an issue.
-- **Prefer plugins for new robots and cameras.** Build new robot integrations as external plugins first (see `pai-create-robot-plugin`) rather than modifying Runtime core; reserve core PRs for shared abstractions and accepted issues.
+- **Start with an issue.** Before opening an external PR, open an issue (or pick one labeled `help wanted` / `accepted`, or convert an aligned discussion into a tracked issue) so scope and design are agreed with maintainers first. Unsolicited drive-by PRs (speculative micro-fixes, unsolicited refactors, or style tweaks) may be closed without detailed review and redirected to an issue.
+- **Prefer plugins for new hardware.** Build new robot integrations as external plugins first (see `pai-create-robot-plugin`) and register custom cameras via the plugin camera catalog rather than modifying Runtime core; reserve core PRs for shared abstractions and accepted issues.
 - **First-time fork CI.** GitHub Actions workflows on external fork PRs require maintainer approval before running.
 
 ## Verification Tiers
 
 Match verification to what the PR touches and report non-CI results (plus any untested paths) under `## Verification & Regressions`:
 
-| Change boundary                                                                                                                                                    | Required verification                                                                                                                                        |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Pure software** (`src/physicalai/config/`, `cli/`, inference manifests, pure orchestration, docs)                                                                | Standard CI + focused unit/integration tests                                                                                                                 |
-| **Control loops, execution modes, callbacks, MuJoCo scenes** (`src/physicalai/runtime/`, `plugins/robots/physicalai-mujoco-plugin/`)                               | Simulation (`MuJoCoRobot`) or numerical parity tests — no physical hardware required                                                                         |
-| **Physical hardware drivers & accelerators** (`src/physicalai/robot/`, `src/physicalai/capture/`, physical robot plugins, Intel GPU/NPU/OpenVINO/CUDA enablements) | Real target hardware run (device model, SDK/driver/firmware version, observed metrics/output), unless a maintainer explicitly agrees to validate on hardware |
+| Change boundary                                                                                                                                   | Required verification                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Pure software & docs** (`src/physicalai/{config,cli}/`, inference manifests, pure orchestration, docs)                                          | Standard CI (plus focused unit/integration tests for code changes)                                                                                           |
+| **Control loops, execution modes, callbacks, MuJoCo scenes** (`src/physicalai/runtime/`, `plugins/robots/physicalai-mujoco-plugin/`)              | Simulation (`MuJoCoRobot`) or numerical parity tests — no physical hardware required                                                                         |
+| **Physical hardware drivers & accelerators** (`src/physicalai/{robot,capture}/`, physical robot plugins, Intel GPU/NPU/OpenVINO/CUDA enablements) | Real target hardware run (device model, SDK/driver/firmware version, observed metrics/output), unless a maintainer explicitly agrees to validate on hardware |
 
-If you do not have access to the hardware affected by a bug, open a detailed bug report instead of an untested PR.
+If you do not have access to the target hardware (and do not have an explicit maintainer waiver), open a bug report or feature issue instead of an untested PR.
 
-## AI-Assisted Contributions
+## Contribution Bar
 
-AI coding tools and harnesses are welcome. Contributors remain accountable for:
+Regardless of the tools or coding agents used, contributors are accountable for:
 
 - **Architectural direction** — owning the design choices, boundaries, and tradeoffs.
-- **Scoped, coherent diffs** — curating agent output so PRs stay focused without unrelated edits, dead code, or boilerplate sprawl.
+- **Scoped, coherent diffs** — keeping PRs focused without unrelated edits, dead code, or boilerplate sprawl.
 - **Real verification** — running the appropriate verification tier above and stating untested gaps honestly.
-- **Direct review engagement** — answering design feedback directly rather than pasting reviewer comments blindly into an agent loop.
+- **Direct review engagement** — answering design feedback directly rather than piping reviewer comments blindly into an automated loop.
 
 Unsolicited, unverified, or sprawling PRs may be closed without detailed review.
 
