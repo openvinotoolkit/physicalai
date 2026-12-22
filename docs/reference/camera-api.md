@@ -85,6 +85,27 @@ recipes (`init_args.enable_depth: true`). Existing callers of `read_depth()` or
 dimensions alone does not enable depth. Color-only capture does not create an
 alignment processor or transfer unused depth frames over USB.
 
+A `SharedCamera` of a depth-enabled camera receives the aligned depth with each
+color frame. The publisher sends depth whenever its camera's `depth_enabled` is
+true:
+
+```python
+from physicalai.capture import SharedCamera
+
+shared = SharedCamera.from_config(
+    {
+        "class_path": "physicalai.capture.RealSenseCamera",
+        "init_args": {"serial_number": "<serial>", "enable_depth": True},
+    },
+)
+shared.connect()
+color, depth = shared.read_rgbd()
+```
+
+`read_rgbd()` and `read_depth()` raise `CaptureError` when the publisher sends no
+depth. Depth frames are copies, also with `zero_copy=True`. `depth_enabled` on a
+`SharedCamera` reports whether the last received frame carried depth.
+
 ## Multi-Camera Synchronisation
 
 `read_cameras()` and `async_read_cameras()` read from multiple cameras concurrently:
