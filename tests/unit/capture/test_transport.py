@@ -356,6 +356,29 @@ class TestPublisherLiveFrames:
         assert frame is camera.read_latest.return_value
         assert depth is None
 
+    def test_depth_camera_without_override_publishes_color_only(self) -> None:
+        from physicalai.capture.transport._publisher_worker import _read_live_frames  # noqa: PLC2701
+        from tests.unit.capture.fake import FakeCamera
+
+        class DepthOffCamera(DepthMixin, FakeCamera):
+            """Depth camera that does not override ``depth_enabled``."""
+
+            def read_depth(self) -> Frame:
+                msg = "Depth capture is disabled"
+                raise CaptureError(msg)
+
+            def read_rgbd(self) -> tuple[Frame, Frame]:
+                msg = "Depth capture is disabled"
+                raise CaptureError(msg)
+
+        camera = DepthOffCamera(width=6, height=4)
+        camera.connect()
+
+        frame, depth = _read_live_frames(camera)
+
+        assert frame.data.shape == (4, 6, 3)
+        assert depth is None
+
     def test_color_camera_publishes_color_only(self) -> None:
         from physicalai.capture.transport._publisher_worker import _read_live_frames  # noqa: PLC2701
 
