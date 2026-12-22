@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,6 +18,8 @@ from physicalai.inference.constants import IMAGES, STATE, TASK
 _IMAGES_PREFIX = f"{IMAGES}."
 _OBSERVATION_IMAGES_PREFIX = f"observation.{IMAGES}."
 _OBSERVATION_STATE = f"observation.{STATE}"
+_OBSERVATION_TASK = f"observation.{TASK}"
+_IS_PAD_SUFFIX = "is_pad"
 _BATCH_IMAGE_NDIM = 4
 _IMAGE_NDIM = 3
 _VECTOR_BATCH_NDIM = 2
@@ -30,6 +32,216 @@ _UNIT_SCALE_MAX = 1.0
 _UINT8_MAX = 255.0
 
 
+def _strip_camera_prefix(key: str) -> str:
+    """Normalize a nested or dotted camera key to its bare camera name.
+
+    Returns:
+        Bare camera name without ``images.`` or ``observation.images.`` prefix.
+    """
+    if key.startswith(_OBSERVATION_IMAGES_PREFIX):
+        return key.removeprefix(_OBSERVATION_IMAGES_PREFIX)
+    if key.startswith(_IMAGES_PREFIX):
+        return key.removeprefix(_IMAGES_PREFIX)
+    return key
+
+
+def _is_pad_key(key: str) -> bool:
+    """Return True if *key* represents a padding mask rather than image data."""
+    return key == _IS_PAD_SUFFIX or key.endswith((f"_{_IS_PAD_SUFFIX}", f".{_IS_PAD_SUFFIX}"))
+
+
+@dataclass
+class _ParseState:
+    """Mutable accumulator used while normalizing an observation mapping."""
+
+    images: dict[str, Any] = field(default_factory=dict)
+    bare_image: Any | None = None
+    has_bare_image: bool = False
+    state: Any | None = None
+    has_state: bool = False
+    task: Any | None = None
+    has_task: bool = False
+    is_pad: dict[str, Any] = field(default_factory=dict)
+    extras: dict[str, Any] = field(default_factory=dict)
+
+
+def _record_image(parsed: _ParseState, camera: str, value: object, *, strict_conflicts: bool) -> None:
+    if strict_conflicts and (camera in parsed.images or parsed.has_bare_image):
+        msg = f"Conflicting image keys for camera {camera!r}."
+        raise ValueError(msg)
+    parsed.images[camera] = value
+
+
+def _record_nested_images(
+    parsed: _ParseState,
+    inputs: Mapping[str, Any],
+    *,
+    default_camera: str | None,
+    strict_conflicts: bool,
+) -> None:
+    nested = inputs.get(IMAGES)
+    if isinstance(nested, Mapping):
+        for raw_camera, value in nested.items():
+            cam_key = str(raw_camera)
+            if _is_pad_key(cam_key):
+                parsed.is_pad[cam_key] = value
+                continue
+            camera = _strip_camera_prefix(cam_key)
+            if camera:
+                _record_image(parsed, camera, value, strict_conflicts=strict_conflicts)
+    elif nested is not None:
+        parsed.has_bare_image = True
+        if default_camera is not None:
+            parsed.images[default_camera] = nested
+        else:
+            parsed.bare_image = nested
+
+
+def _record_top_level_entry(
+    parsed: _ParseState,
+    key: str,
+    value: object,
+    *,
+    strict_conflicts: bool,
+) -> None:
+    if key == IMAGES:
+        return
+    if _is_pad_key(key):
+        parsed.is_pad[key] = value
+        return
+    if key.startswith((_IMAGES_PREFIX, _OBSERVATION_IMAGES_PREFIX)):
+        camera = _strip_camera_prefix(key)
+        if camera:
+            _record_image(parsed, camera, value, strict_conflicts=strict_conflicts)
+        return
+    if key in {STATE, _OBSERVATION_STATE}:
+        if strict_conflicts and parsed.has_state:
+            msg = f"Conflicting state keys: both {STATE!r} and {_OBSERVATION_STATE!r} provided."
+            raise ValueError(msg)
+        parsed.state = value
+        parsed.has_state = True
+        return
+    if key in {TASK, _OBSERVATION_TASK}:
+        if strict_conflicts and parsed.has_task:
+            msg = f"Conflicting task keys: both {TASK!r} and {_OBSERVATION_TASK!r} provided."
+            raise ValueError(msg)
+        parsed.task = value
+        parsed.has_task = True
+        return
+    parsed.extras[key] = value
+
+
+@dataclass(frozen=True)
+class NormalizedObservation:
+    """Canonical representation of an inference observation dictionary.
+
+    Inspired by Physical AI Studio's ``Observation.from_dict()``, this normalizes
+    all supported inference input layouts into explicit fields using the
+    canonical constants in :mod:`physicalai.inference.constants`.
+
+    Attributes:
+        images: Mapping of bare camera names (e.g., ``"top"``) to image values.
+        bare_image: Lone non-mapping ``images`` value when *default_camera* was not set.
+        state: State array/value extracted from ``state`` or ``observation.state``.
+        task: Task value extracted from ``task`` or ``observation.task``.
+        is_pad: Padding mask entries (e.g., ``images.top_is_pad``) preserved verbatim.
+        extras: Any additional metadata or model inputs (e.g., ``noise``, RTC inputs).
+    """
+
+    images: dict[str, Any] = field(default_factory=dict)
+    bare_image: Any | None = None
+    state: Any | None = None
+    task: Any | None = None
+    is_pad: dict[str, Any] = field(default_factory=dict)
+    extras: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(
+        cls,
+        inputs: Mapping[str, Any],
+        *,
+        default_camera: str | None = None,
+        strict_conflicts: bool = True,
+    ) -> NormalizedObservation:
+        """Normalize an incoming observation mapping into :class:`NormalizedObservation`.
+
+        Supported layouts:
+            - Nested ``images`` mapping (e.g., ``{"images": {"top": arr}}``)
+            - Dotted ``images.<camera>`` keys (e.g., ``{"images.top": arr}``)
+            - Dotted ``observation.images.<camera>`` keys
+            - Bare ``images`` array (assigned to *default_camera* if given, else ``bare_image``)
+            - ``state`` or ``observation.state``
+            - ``task`` or ``observation.task``
+            - ``is_pad`` / ``*_is_pad`` flags and extra keys preserved without mutation
+
+        Returns:
+            Canonical :class:`NormalizedObservation` instance.
+
+        Raises:
+            TypeError: If *inputs* is not a mapping.
+        """
+        if not isinstance(inputs, Mapping):
+            msg = f"Expected observation mapping, got {type(inputs).__name__}."
+            raise TypeError(msg)
+
+        parsed = _ParseState()
+        _record_nested_images(
+            parsed,
+            inputs,
+            default_camera=default_camera,
+            strict_conflicts=strict_conflicts,
+        )
+        for key, value in inputs.items():
+            _record_top_level_entry(parsed, key, value, strict_conflicts=strict_conflicts)
+
+        return cls(
+            images=parsed.images,
+            bare_image=parsed.bare_image,
+            state=parsed.state,
+            task=parsed.task,
+            is_pad=parsed.is_pad,
+            extras=parsed.extras,
+        )
+
+    def to_flat_dict(self) -> dict[str, Any]:
+        """Return a flat observation dictionary with canonical dotted image keys."""
+        result: dict[str, Any] = {}
+        if self.bare_image is not None:
+            result[IMAGES] = self.bare_image
+        for camera, image in self.images.items():
+            result[f"{_IMAGES_PREFIX}{camera}"] = image
+        if self.state is not None:
+            result[STATE] = self.state
+        if self.task is not None:
+            result[TASK] = self.task
+        result.update(self.is_pad)
+        result.update(self.extras)
+        return result
+
+
+def normalize_observation(
+    inputs: Mapping[str, Any],
+    *,
+    default_camera: str | None = None,
+    strict_conflicts: bool = True,
+) -> NormalizedObservation:
+    """Normalize an observation mapping into a :class:`NormalizedObservation`.
+
+    When *strict_conflicts* is ``True`` (default), conflicting representations
+    raise ``ValueError``. When ``False``, later dotted/prefixed keys override
+    earlier nested entries for the same camera while preserving any unmapped
+    ``bare_image`` alongside named ``images``.
+
+    Returns:
+        Canonical :class:`NormalizedObservation` instance.
+    """
+    return NormalizedObservation.from_dict(
+        inputs,
+        default_camera=default_camera,
+        strict_conflicts=strict_conflicts,
+    )
+
+
 def extract_images(
     inputs: Mapping[str, Any],
     *,
@@ -39,30 +251,16 @@ def extract_images(
 
     Reads ``inputs["images"]`` when it is a mapping (or assigns a lone non-mapping
     value to *default_camera* when provided), then merges ``images.<camera>`` and
-    ``observation.images.<camera>`` entries.
+    ``observation.images.<camera>`` entries while ignoring ``is_pad`` keys.
 
     Returns:
-        Dictionary mapping camera names to their image values.
+        Dictionary mapping bare camera names to their image values.
     """
-    images: dict[str, Any] = {}
-    nested = inputs.get(IMAGES)
-    if isinstance(nested, Mapping):
-        for camera, image in nested.items():
-            images[str(camera)] = image
-    elif nested is not None and default_camera is not None:
-        images[default_camera] = nested
-
-    for key, value in inputs.items():
-        if key.startswith(_IMAGES_PREFIX):
-            camera = key.removeprefix(_IMAGES_PREFIX)
-            if camera:
-                images[camera] = value
-        elif key.startswith(_OBSERVATION_IMAGES_PREFIX):
-            camera = key.removeprefix(_OBSERVATION_IMAGES_PREFIX)
-            if camera:
-                images[camera] = value
-
-    return images
+    return NormalizedObservation.from_dict(
+        inputs,
+        default_camera=default_camera,
+        strict_conflicts=False,
+    ).images
 
 
 def to_hwc_uint8(
@@ -127,7 +325,7 @@ def to_hwc_uint8(
 
 
 def extract_task(inputs: Mapping[str, Any]) -> str:
-    """Extract a task prompt string from ``inputs["task"]``.
+    """Extract a task prompt string from ``inputs["task"]`` or ``inputs["observation.task"]``.
 
     Unwraps a single-element :class:`numpy.ndarray` or non-string sequence.
 
@@ -137,7 +335,7 @@ def extract_task(inputs: Mapping[str, Any]) -> str:
     Raises:
         KeyError: If ``"task"`` is missing or does not unwrap to a ``str``.
     """
-    raw: Any = inputs.get(TASK)
+    raw: Any = NormalizedObservation.from_dict(inputs, strict_conflicts=False).task
     if isinstance(raw, np.ndarray):
         if raw.size == 1:
             raw = raw.item()
@@ -285,7 +483,8 @@ def split_observation(inputs: Mapping[str, Any], io: ModalityIoSpec) -> dict[str
         ValueError: If image or state values are invalid or non-finite.
     """
     default_camera = next(iter(io.cameras.values())) if len(io.cameras) == 1 else None
-    images = extract_images(inputs, default_camera=default_camera)
+    obs = NormalizedObservation.from_dict(inputs, default_camera=default_camera, strict_conflicts=False)
+    images = obs.images
     video: dict[str, np.ndarray] = {}
     for key, camera in io.cameras.items():
         if camera not in images:
@@ -295,7 +494,7 @@ def split_observation(inputs: Mapping[str, Any], io: ModalityIoSpec) -> dict[str
 
     state: dict[str, np.ndarray] = {}
     if io.state:
-        raw_state = inputs.get(STATE, inputs.get(_OBSERVATION_STATE))
+        raw_state = obs.state
         if raw_state is None:
             msg = "Observation is missing 'state'."
             raise KeyError(msg)
@@ -352,8 +551,10 @@ def pack_action_chunk(actions: Mapping[str, Any], io: ModalityIoSpec) -> np.ndar
 
 __all__ = [
     "ModalityIoSpec",
+    "NormalizedObservation",
     "extract_images",
     "extract_task",
+    "normalize_observation",
     "pack_action_chunk",
     "split_observation",
     "to_hwc_uint8",

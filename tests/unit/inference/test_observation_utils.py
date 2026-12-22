@@ -13,9 +13,11 @@ import pytest
 
 from physicalai.inference.utils import (
     ModalityIoSpec,
+    NormalizedObservation,
     contained_path,
     extract_images,
     extract_task,
+    normalize_observation,
     pack_action_chunk,
     split_observation,
     to_hwc_uint8,
@@ -147,3 +149,96 @@ def test_inference_package_never_imports_isolate() -> None:
         text=True,
     )
     assert out.strip() == "False"
+
+
+@pytest.mark.parametrize(
+    ("name", "incoming"),
+    [
+        (
+            "nested_images_and_short_keys",
+            {
+                "images": {"top": "TOP_IMG", "wrist": "WRIST_IMG"},
+                "state": "STATE_VEC",
+                "task": "pick cube",
+                "images.top_is_pad": "PAD_MASK",
+                "inference_delay": 2,
+            },
+        ),
+        (
+            "dotted_images_keys",
+            {
+                "images.top": "TOP_IMG",
+                "images.wrist": "WRIST_IMG",
+                "state": "STATE_VEC",
+                "task": "pick cube",
+                "images.top_is_pad": "PAD_MASK",
+                "inference_delay": 2,
+            },
+        ),
+        (
+            "observation_prefixed_keys",
+            {
+                "observation.images.top": "TOP_IMG",
+                "observation.images.wrist": "WRIST_IMG",
+                "observation.state": "STATE_VEC",
+                "observation.task": "pick cube",
+                "images.top_is_pad": "PAD_MASK",
+                "inference_delay": 2,
+            },
+        ),
+    ],
+)
+def test_normalize_observation_equivalent_layouts(name: str, incoming: dict[str, object]) -> None:
+    """All equivalent observation dictionary layouts normalize to the same canonical contract."""
+    obs = normalize_observation(incoming)
+    assert obs == NormalizedObservation(
+        images={"top": "TOP_IMG", "wrist": "WRIST_IMG"},
+        bare_image=None,
+        state="STATE_VEC",
+        task="pick cube",
+        is_pad={"images.top_is_pad": "PAD_MASK"},
+        extras={"inference_delay": 2},
+    ), f"Layout {name!r} did not normalize as expected."
+    assert obs.to_flat_dict() == {
+        "images.top": "TOP_IMG",
+        "images.wrist": "WRIST_IMG",
+        "state": "STATE_VEC",
+        "task": "pick cube",
+        "images.top_is_pad": "PAD_MASK",
+        "inference_delay": 2,
+    }
+
+
+def test_normalize_observation_bare_image_and_conflicts() -> None:
+    img = np.zeros((3, 8, 8), dtype=np.uint8)
+    bare_without_cam = normalize_observation({"images": img, "is_pad": True})
+    assert bare_without_cam.images == {}
+    assert bare_without_cam.bare_image is img
+    assert bare_without_cam.is_pad == {"is_pad": True}
+    assert bare_without_cam.to_flat_dict() == {"images": img, "is_pad": True}
+
+    bare_with_cam = normalize_observation({"images": img}, default_camera="main")
+    assert bare_with_cam.images == {"main": img}
+    assert bare_with_cam.bare_image is None
+
+    with pytest.raises(TypeError, match="Expected observation mapping"):
+        normalize_observation(["not", "a", "mapping"])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="Conflicting image keys"):
+        normalize_observation({"images": {"top": img}, "images.top": img})
+    with pytest.raises(ValueError, match="Conflicting image keys"):
+        normalize_observation({"images": img, "images.top": img})
+    with pytest.raises(ValueError, match="Conflicting image keys"):
+        normalize_observation({"images": img, "images.top": img}, default_camera="main")
+    with pytest.raises(ValueError, match="Conflicting state keys"):
+        normalize_observation({"state": [1.0], "observation.state": [2.0]})
+    with pytest.raises(ValueError, match="Conflicting task keys"):
+        normalize_observation({"task": "a", "observation.task": "b"})
+
+    mixed_non_strict = normalize_observation({"images": img, "images.top": img}, strict_conflicts=False)
+    assert mixed_non_strict.bare_image is img
+    assert mixed_non_strict.images == {"top": img}
+    assert mixed_non_strict.to_flat_dict() == {"images": img, "images.top": img}
+
+    merged_nested_and_dotted = normalize_observation({"images": {"top": "TOP"}, "images.wrist": "WRIST"})
+    assert merged_nested_and_dotted.images == {"top": "TOP", "wrist": "WRIST"}
+    assert merged_nested_and_dotted.to_flat_dict() == {"images.top": "TOP", "images.wrist": "WRIST"}
