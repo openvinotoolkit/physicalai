@@ -18,6 +18,19 @@
 - Add the `task_index` preprocessor, which maps a `task` prompt to the index a
   multi-task export without a language model (such as a multi-task ACT) takes.
 
+## [0.5.1](https://github.com/openvinotoolkit/physicalai/compare/v0.5.0...v0.5.1) (2026-12-22)
+
+
+### 📚 Documentation
+
+* **agents:** add change discipline, scoped hooks, and PR diff audit ([#579](https://github.com/openvinotoolkit/physicalai/issues/579)) ([96bd01a](https://github.com/openvinotoolkit/physicalai/commit/96bd01a57feb38d4d050e6af6ec72e98a2abfdb1))
+* **contributing:** add external contribution guidelines and verification tiers ([#578](https://github.com/openvinotoolkit/physicalai/issues/578)) ([5902b1d](https://github.com/openvinotoolkit/physicalai/commit/5902b1da201ce723c216adb1f1f8a6f298e43a34))
+
+
+### 🔧 Chores
+
+* **pr:** add structured PR template and create-pr skill ([#576](https://github.com/openvinotoolkit/physicalai/issues/576)) ([a649877](https://github.com/openvinotoolkit/physicalai/commit/a649877e851e03e83ade823fdc238a46d0d8e9e4))
+
 ## [0.5.0](https://github.com/openvinotoolkit/physicalai/compare/v0.4.0...v0.5.0) (2026-12-21)
 
 ### ✨ Features
