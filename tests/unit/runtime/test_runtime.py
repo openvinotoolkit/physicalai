@@ -453,6 +453,24 @@ class TestLowPassFilterCallback:
 
         np.testing.assert_allclose(robot.send_action.call_args_list[0].args[0], np.zeros(3))
 
+    def test_console_starts_timing_afresh_on_next_run(self, capsys: pytest.CaptureFixture[str]) -> None:
+        from physicalai.runtime import ConsoleCallback
+
+        ticks = iter(range(10_000))
+        base = 0.0
+        clock = MagicMock()
+        clock.monotonic.side_effect = lambda: base + 0.1 * next(ticks)  # one call per tick at 10 fps
+        runtime, _ = _stop_runtime(callbacks=[ConsoleCallback(throttle_steps=10)])
+
+        with _frozen_time(), patch("physicalai.runtime.callbacks.console.time", clock):
+            runtime.run(duration_s=2.5)
+            capsys.readouterr()
+            ticks, base = iter(range(10_000)), 100.0
+            runtime.run(duration_s=1.5)
+
+        reports = [line for line in capsys.readouterr().out.splitlines() if " step=" in line]
+        assert reports[:2] == ["[   0.0s] step=0 hz=0 loop=0.0ms", "[   1.0s] step=10 hz=10 loop=0.0ms"]
+
 
 class TestActionLimitsCallback:
     def test_unsafe_action_stops_the_run_before_it_is_sent(self) -> None:
