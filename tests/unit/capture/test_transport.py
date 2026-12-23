@@ -275,7 +275,7 @@ class TestReconfigureRequest:
                 "service_name": "physicalai/test/local/frame",
             },
         )
-        monkeypatch.setitem(sys.modules, "physicalai.capture.cameras.ip", None)
+        monkeypatch.setitem(sys.modules, "physicalai_ip_camera_plugin", None)
         with patch("physicalai.capture.transport._publisher_worker.build_camera", return_value=replacement):
             result = _handle_reconfigure(
                 state,
@@ -288,6 +288,60 @@ class TestReconfigureRequest:
         replacement.connect.assert_called_once_with()
         assert state.camera is replacement
         assert state.camera_fps == 15
+
+    def test_worker_identifies_ip_camera_by_mro(self) -> None:
+        from physicalai.capture import IPCamera
+        from physicalai.capture.transport._publisher_worker import _PublisherState, _handle_reconfigure
+
+        class CustomStreamCamera(IPCamera):
+            pass
+
+        ip_subclass = CustomStreamCamera.__new__(CustomStreamCamera)
+        ip_state = _PublisherState(
+            camera=ip_subclass,
+            publisher=MagicMock(),
+            camera_fps=30,
+            config={
+                "camera": {
+                    "class_path": "custom.module.CustomStreamCamera",
+                    "init_args": {"url": "rtsp://example/stream"},
+                },
+                "service_name": "physicalai/test/ip/frame",
+            },
+        )
+        ip_result = _handle_reconfigure(
+            ip_state,
+            {"kind": "RECONFIGURE", "settings": {"width": 640}},
+            "physicalai/test/ip/frame",
+        )
+        assert ip_result == {"ok": False, "error": "IP camera reconfiguration is not supported"}
+
+        from tests.unit.capture.fake import FakeCamera
+
+        class ThirdPartyIPCamera(FakeCamera):
+            pass
+
+        ThirdPartyIPCamera.__name__ = "IPCamera"
+        ThirdPartyIPCamera.__module__ = "third_party.cameras"
+        unrelated = ThirdPartyIPCamera(width=320, height=240)
+        replacement = MagicMock()
+        unrelated_state = _PublisherState(
+            camera=unrelated,
+            publisher=MagicMock(),
+            camera_fps=30,
+            config={
+                "camera": {"class_path": "third_party.cameras.IPCamera", "init_args": {"width": 320, "fps": 30}},
+                "service_name": "physicalai/test/third-party-ip/frame",
+            },
+        )
+        with patch("physicalai.capture.transport._publisher_worker.build_camera", return_value=replacement):
+            unrelated_result = _handle_reconfigure(
+                unrelated_state,
+                {"kind": "RECONFIGURE", "settings": {"width": 640, "fps": 15}},
+                "physicalai/test/third-party-ip/frame",
+            )
+        assert unrelated_result == {"ok": True}
+        assert unrelated_state.camera is replacement
 
     def test_worker_aborts_reconfigure_on_disconnect_failure(self) -> None:
         from physicalai.capture.transport._publisher_worker import _PublisherState, _handle_reconfigure
@@ -639,7 +693,7 @@ class TestSharedCameraConstruction:
             assert camera._service_name == "physicalai/camera/RealSenseCamera/0001/frame"
             leaked = sorted(
                 name for name in sys.modules
-                if name.startswith(("physicalai.capture.cameras.realsense", "physicalai_realsense_plugin"))
+                if name.startswith("physicalai_realsense_plugin")
                 or name == "pyrealsense2"
             )
             assert not leaked, f"subscriber imported the driver package: {leaked}"
