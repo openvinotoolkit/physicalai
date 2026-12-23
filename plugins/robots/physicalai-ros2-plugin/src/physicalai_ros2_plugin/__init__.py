@@ -14,8 +14,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from physicalai_ros2_plugin._urdf import get_urdf_path as get_urdf_path
-
 if TYPE_CHECKING:
     from physicalai_ros2_plugin.camera import RosCamera as RosCamera
     from physicalai_ros2_plugin.robot import RosRobot as RosRobot
@@ -27,7 +25,6 @@ __all__ = [
     "RosCamera",
     "RosRobot",
     "RosRobotObservation",
-    "get_urdf_path",
 ]
 
 
