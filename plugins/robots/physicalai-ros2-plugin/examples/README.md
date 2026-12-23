@@ -4,7 +4,7 @@ The ROS test environment could be set up on the same machine or a remote one. If
 
 ## ROS2 PAI Demo setup
 
-The ROS Physical AI Demo repository is utilized. For details see:
+The external ROS Physical AI Demo repository is used as a reproducible test environment. It manages its own bundled ROS 2 stack with `pixi` (the `physicalai-ros2-plugin` examples below use `uv`). For details see:
 https://github.com/ros-physical-ai/demos
 
 ```bash
@@ -15,7 +15,7 @@ pixi run install-source-deps
 pixi run build
 ```
 
-## Start the ROS2 stack with SO-101 Mujoco simultation
+## Start the ROS2 stack with SO-101 Mujoco simulation
 
 Inside the _demos_ folder:
 
@@ -42,14 +42,14 @@ Adapt _usb_port_ path to your setup:
 
 Now, you could teleoperate the simulated follower arm within ROS.
 
-For teleoperation via the _physicalai-ros2-plugin_, you first have to terminate the _leader_teleop_node_, which relays the commands from leader to follower in the default ROS setup.
+For teleoperation via the _physicalai-ros2-plugin_ against this unmodified demo setup, terminate the demo's _leader_teleop_node_ first so it does not compete on the follower command topic (a dedicated ROS deployment would omit that node from its launch instead):
 
 `pkill -f leader_teleop_node`
 
 Now, teleoperation should no longer work.
 
 From the Runtime repository root, run the _ros_teleop.py_ example.
-If the ROS2 stack is running on a different host, you have to add matching `--leader-host <HOSTNAME or IP>` and `--follower-host <HOSTNAME or IP>`parameters.
+If the ROS2 stack is running on a different host, you have to add matching `--leader-host <HOSTNAME or IP>` and `--follower-host <HOSTNAME or IP>` parameters.
 
 `uv run --extra plugin-ros2 python plugins/robots/physicalai-ros2-plugin/examples/ros_teleop.py --follower-joint-states-topic /joint_states --follower-command-topic /forward_position_controller/commands --follower-command-message-type std_msgs/Float64MultiArray`
 

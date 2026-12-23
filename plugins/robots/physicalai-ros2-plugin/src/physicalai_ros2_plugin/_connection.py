@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 import threading
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from loguru import logger
 
@@ -16,6 +16,7 @@ from physicalai_ros2_plugin.constants import DEFAULT_ROSBRIDGE_HOST, DEFAULT_ROS
 
 if TYPE_CHECKING:
     import roslibpy
+    from roslibpy.comm.comm_autobahn import AutobahnRosBridgeClientFactory
 
 _MAX_PORT = 65535
 
@@ -133,9 +134,10 @@ class RosbridgeConnection:
 
         def cancel() -> None:
             try:
-                ros.factory.stopTrying()
-                ros.factory.remove_all_listeners()
-                connector = ros.factory.connector
+                factory = cast("AutobahnRosBridgeClientFactory", ros.factory)
+                factory.stopTrying()
+                factory.remove_all_listeners()
+                connector = factory.connector
                 if connector is not None:
                     connector.disconnect()
             except Exception as exc:  # noqa: BLE001 - transfer reactor-thread failures to the caller

@@ -38,13 +38,9 @@ raw-options = { search_parent_directories = true, git_describe_command = "git de
 [tool.hatch.build.targets.wheel]
 packages = ["src/physicalai_ros2_plugin"]
 
-[tool.hatch.build.targets.wheel.force-include]
-"urdf" = "physicalai_ros2_plugin/urdf"
-
 [tool.hatch.build.targets.sdist]
 include = [
     "src/physicalai_ros2_plugin/**",
-    "urdf/**",
     "README.md",
     "pyproject.toml",
     "LICENSE",
