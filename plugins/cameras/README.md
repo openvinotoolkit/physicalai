@@ -14,9 +14,8 @@ stream-profile selection, camera claims, and publisher-process orchestration.
 A driver can be used directly with Runtime without running Studio. Its Studio
 integration lives separately in `studio_catalog.py`, using the
 [`physicalai-studio-plugin` SDK](../physicalai-studio-plugin/README.md).
-Existing `physicalai.capture` and `physicalai.capture.cameras.*` imports remain
-supported through lazy compatibility shims; saved camera config class paths remain
-unchanged.
+Existing `physicalai.capture` imports remain supported through lazy plugin
+loading; saved camera config class paths remain unchanged.
 
 ## Packages in This Directory
 
@@ -118,7 +117,7 @@ or payload schemas. Installing into another Python environment does not make a p
 available to Studio. After restarting, Studio shows a discoverable camera type in
 the new-camera form only when it detects a usable device of that type. A manual
 camera type needs no detected device. For example, an installed IP Camera plugin
-appears when the Studio IP camera feature flag is enabled and prompts for a stream URL.
+appears in the new-camera form and prompts for a stream URL.
 
 Check `/api/cameras/catalog` and `/api/cameras/catalog/{camera_type}/schema` if a type
 is missing or its form is incorrect. For discoverable types, use

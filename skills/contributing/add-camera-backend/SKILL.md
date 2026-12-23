@@ -6,7 +6,7 @@ license: Apache-2.0
 
 # Adding a Camera Backend
 
-Cameras implement the `Camera` interface in `src/physicalai/capture/camera.py`. Factory entry: `create_camera()` in `src/physicalai/capture/factory.py` maps lowercase type names (`uvc`, `realsense`, `basler`, …) to implementations. Drivers live in `plugins/cameras/`; reference layouts are `physicalai-uvc-plugin/src/physicalai_uvc_plugin/`, `physicalai-realsense-plugin/src/physicalai_realsense_plugin/`, and `physicalai-basler-plugin/src/physicalai_basler_plugin/` beneath that directory. `src/physicalai/capture/cameras/` contains backward-compatible lazy shims, not drivers.
+Cameras implement the `Camera` interface in `src/physicalai/capture/camera.py`. Factory entry: `create_camera()` in `src/physicalai/capture/factory.py` maps lowercase type names (`uvc`, `realsense`, `basler`, …) to implementations. Drivers live in `plugins/cameras/`; reference layouts are `physicalai-uvc-plugin/src/physicalai_uvc_plugin/`, `physicalai-realsense-plugin/src/physicalai_realsense_plugin/`, and `physicalai-basler-plugin/src/physicalai_basler_plugin/` beneath that directory. `src/physicalai/capture/__init__.py` lazily loads camera plugins via `src/physicalai/capture/plugins.py`.
 
 ## Workflow
 
@@ -15,7 +15,7 @@ Cameras implement the `Camera` interface in `src/physicalai/capture/camera.py`. 
 2. **Implement `Camera` in its plugin**: `connect()`, `disconnect()`, `read()` / `read_latest()`, context manager support, monotonic timestamps on `Frame` (`src/physicalai/capture/frame.py`). Preserve existing `@export_config` class paths when migrating a backend.
    - Done when: fake or mocked device tests can exercise connect/read without hardware.
 3. **Wire discovery** if the device is enumerable — add helpers in the plugin's `_discover.py`; keep aggregation in `src/physicalai/capture/discovery.py`.
-4. **Register the type** in `src/physicalai/capture/factory.py` and export the public class lazily from `src/physicalai/capture/__init__.py` when user-facing. Keep compatibility shims at existing backend import paths, using the approved loader in `src/physicalai/capture/plugins.py`.
+4. **Register the type** in `src/physicalai/capture/factory.py` and export the public class lazily from `src/physicalai/capture/__init__.py` using the approved loader in `src/physicalai/capture/plugins.py`.
 5. **Own SDK dependencies in the plugin's `pyproject.toml`**; Runtime's optional extra installs the plugin. Plugins depend on plain `physicalai`, not its camera extras, to avoid dependency cycles. Keep package exports lazy so `pip install physicalai` stays light.
    - Done when: `import physicalai.capture` works without the extra; importing the camera class fails with a clear message if the extra is missing.
 6. **Backend tests** in the plugin's `tests/`; keep shared API and compatibility tests in `tests/unit/capture/`. Mock hardware and native SDKs.

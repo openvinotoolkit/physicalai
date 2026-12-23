@@ -65,7 +65,6 @@ class TestSharedCameraConfig:
     @pytest.mark.parametrize(
         "defining",
         [
-            "physicalai.capture.cameras.uvc._camera.UVCCamera",
             "physicalai_uvc_plugin.UVCCamera",
             "physicalai_uvc_plugin._camera.UVCCamera",
         ],

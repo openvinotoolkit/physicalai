@@ -11,12 +11,14 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from types import ModuleType
 
-_PLUGIN_PACKAGES = frozenset({
-    "physicalai_basler_plugin",
-    "physicalai_ip_camera_plugin",
-    "physicalai_realsense_plugin",
-    "physicalai_uvc_plugin",
-})
+CAMERA_EXPORTS: dict[str, tuple[str, str]] = {
+    "BaslerCamera": ("physicalai_basler_plugin", "basler"),
+    "IPCamera": ("physicalai_ip_camera_plugin", "ip"),
+    "RealSenseCamera": ("physicalai_realsense_plugin", "realsense"),
+    "UVCCamera": ("physicalai_uvc_plugin", "uvc"),
+}
+
+_PLUGIN_PACKAGES = frozenset({pkg for pkg, _ in CAMERA_EXPORTS.values()})
 
 
 def load_camera_plugin(module_name: str, extra_name: str) -> ModuleType:

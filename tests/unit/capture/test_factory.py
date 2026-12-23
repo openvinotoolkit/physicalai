@@ -18,7 +18,7 @@ class TestCreateCamera:
 
     def test_case_insensitive(self) -> None:
         # Ensure camera type dispatch is case-insensitive.
-        from physicalai.capture.cameras.uvc import UVCCamera
+        from physicalai.capture import UVCCamera
 
         cam = create_camera("UVC", backend="v4l2")
         assert isinstance(cam, UVCCamera)

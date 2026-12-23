@@ -54,31 +54,20 @@ def discover_all(*, only_usable: bool = True) -> dict[str, list[DeviceInfo]]:
         Types that are not installed or find no devices return an
         empty list.
     """
+    from physicalai.capture.plugins import load_camera_plugin  # noqa: PLC0415
+
     results: dict[str, list[DeviceInfo]] = {}
 
     with contextlib.suppress(Exception):
-        from physicalai.capture.cameras.uvc import discover_uvc  # noqa: PLC0415
-
-        results["uvc"] = discover_uvc(only_usable=only_usable)
+        results["uvc"] = load_camera_plugin("physicalai_uvc_plugin", "uvc").discover_uvc(only_usable=only_usable)
 
     with contextlib.suppress(Exception):
-        from physicalai.capture.cameras.ip import IPCamera  # noqa: PLC0415
-
-        results["ip"] = IPCamera.discover()
+        results["ip"] = load_camera_plugin("physicalai_ip_camera_plugin", "ip").IPCamera.discover()
 
     with contextlib.suppress(Exception):
-        from physicalai.capture.cameras.realsense import RealSenseCamera  # noqa: PLC0415
-
-        results["realsense"] = RealSenseCamera.discover()
+        results["realsense"] = load_camera_plugin("physicalai_realsense_plugin", "realsense").RealSenseCamera.discover()
 
     with contextlib.suppress(Exception):
-        from physicalai.capture.cameras.basler import BaslerCamera  # noqa: PLC0415
-
-        results["basler"] = BaslerCamera.discover()
-
-    with contextlib.suppress(Exception):
-        from physicalai.capture.cameras.genicam import GenicamCamera  # noqa: PLC0415
-
-        results["genicam"] = GenicamCamera.discover()
+        results["basler"] = load_camera_plugin("physicalai_basler_plugin", "basler").BaslerCamera.discover()
 
     return results
