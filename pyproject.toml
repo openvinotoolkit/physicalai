@@ -11,7 +11,7 @@ physicalai = { workspace = true }
 physicalai-studio-plugin = { workspace = true }
 physicalai-mujoco-plugin = { workspace = true }
 physicalai-rebot-b601-plugin = { workspace = true }
-physicalai-ros2-plugin = { workspace = true }
+physicalai-ros2-bridge-plugin = { workspace = true }
 physicalai-stararm-plugin = { workspace = true }
 physicalai-openarm-plugin = { workspace = true }
 physicalai-trossen-plugin = { workspace = true }
@@ -92,7 +92,7 @@ robots = [
 # dependencies such as OpenCV.
 plugin-mujoco = ["physicalai-mujoco-plugin; python_version >= '3.12'"]
 plugin-rebot-b601 = ["physicalai-rebot-b601-plugin; python_version >= '3.12'"]
-plugin-ros2 = ["physicalai-ros2-plugin; python_version >= '3.12'"]
+plugin-ros2-bridge = ["physicalai-ros2-bridge-plugin; python_version >= '3.12'"]
 plugin-stararm = ["physicalai-stararm-plugin; python_version >= '3.12'"]
 plugin-openarm = ["physicalai-openarm-plugin; python_version >= '3.12'"]
 plugin-so101 = ["physicalai-so101-plugin; python_version >= '3.12' and python_version < '3.14'"]
@@ -137,7 +137,7 @@ search-path = [
     "src",
     "plugins/physicalai-studio-plugin/src",
     "plugins/robots/physicalai-mujoco-plugin/src",
-    "plugins/robots/physicalai-ros2-plugin/src",
+    "plugins/robots/physicalai-ros2-bridge-plugin/src",
 ]
 project-includes = [
     "src",
@@ -145,7 +145,7 @@ project-includes = [
     "plugins/physicalai-studio-plugin/src",
     "plugins/physicalai-studio-plugin/tests",
     "plugins/robots/physicalai-mujoco-plugin/src",
-    "plugins/robots/physicalai-ros2-plugin/src",
+    "plugins/robots/physicalai-ros2-bridge-plugin/src",
 ]
 ignore-missing-imports = ["*"]
 

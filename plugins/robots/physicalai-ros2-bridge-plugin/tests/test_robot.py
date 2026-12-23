@@ -8,7 +8,7 @@ import pytest
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from physicalai_ros2_plugin import RosRobot as RosRobotType
+    from physicalai_ros2_bridge_plugin import RosRobot as RosRobotType
 
 
 class _FakeRos:
@@ -55,7 +55,7 @@ class _FakeTopic:
 @pytest.fixture
 def fake_topics(monkeypatch: pytest.MonkeyPatch) -> list[_FakeTopic]:
     import roslibpy
-    from physicalai_ros2_plugin import _topics
+    from physicalai_ros2_bridge_plugin import _topics
 
     _FakeTopic.instances = []
     monkeypatch.setattr(_topics, "ManagedTopic", _FakeTopic)
@@ -64,27 +64,27 @@ def fake_topics(monkeypatch: pytest.MonkeyPatch) -> list[_FakeTopic]:
 
 
 def _make_adapter(**kwargs: object) -> RosRobotType:
-    from physicalai_ros2_plugin import RosRobot
+    from physicalai_ros2_bridge_plugin import RosRobot
 
     return RosRobot(["joint_1", "joint_2"], ros=_FakeRos(), **kwargs)
 
 
 def test_invalid_role_raises() -> None:
-    from physicalai_ros2_plugin import RosRobot
+    from physicalai_ros2_bridge_plugin import RosRobot
 
     with pytest.raises(ValueError, match="Invalid role"):
         RosRobot(["joint_1"], role="observer", ros=_FakeRos())
 
 
 def test_invalid_command_message_type_raises() -> None:
-    from physicalai_ros2_plugin import RosRobot
+    from physicalai_ros2_bridge_plugin import RosRobot
 
     with pytest.raises(ValueError, match="Invalid command_message_type"):
         RosRobot(["joint_1"], command_message_type="std_msgs/String", ros=_FakeRos())
 
 
 def test_empty_joint_order_raises() -> None:
-    from physicalai_ros2_plugin import RosRobot
+    from physicalai_ros2_bridge_plugin import RosRobot
 
     with pytest.raises(ValueError, match="at least one joint name"):
         RosRobot([], ros=_FakeRos())

@@ -21,8 +21,8 @@ import numpy as np
 from loguru import logger
 
 from physicalai.config import export_config
-from physicalai_ros2_plugin._connection import RosbridgeConnection
-from physicalai_ros2_plugin.constants import (
+from physicalai_ros2_bridge_plugin._connection import RosbridgeConnection
+from physicalai_ros2_bridge_plugin.constants import (
     DEFAULT_ROSBRIDGE_HOST,
     DEFAULT_ROSBRIDGE_PORT,
     JOINT_STATE_MESSAGE_TYPE,
@@ -53,7 +53,7 @@ class RosRobotObservation:
         timestamp: ``time.monotonic()`` at capture.
         sensor_data: Optional velocity and effort arrays, when published.
         images: Optional camera frames (never populated by this adapter; use
-            :class:`~physicalai_ros2_plugin.camera.RosCamera` for image streams).
+            :class:`~physicalai_ros2_bridge_plugin.camera.RosCamera` for image streams).
     """
 
     joint_positions: np.ndarray
@@ -67,7 +67,7 @@ class RosRobotObservation:
         return self.joint_positions
 
 
-@export_config(class_path="physicalai_ros2_plugin.RosRobot")
+@export_config(class_path="physicalai_ros2_bridge_plugin.RosRobot")
 class RosRobot(RosbridgeConnection):
     """Wraps a rosbridge (roslibpy) connection into PhysicalAI's Robot protocol."""
 
@@ -154,7 +154,7 @@ class RosRobot(RosbridgeConnection):
 
     def connect(self) -> None:
         """Open the rosbridge connection and set up topics. Idempotent."""
-        from physicalai_ros2_plugin._topics import ManagedTopic
+        from physicalai_ros2_bridge_plugin._topics import ManagedTopic
 
         if self.is_connected():
             return

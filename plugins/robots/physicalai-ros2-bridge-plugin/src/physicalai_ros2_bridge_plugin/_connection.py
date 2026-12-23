@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, cast
 
 from loguru import logger
 
-from physicalai_ros2_plugin.constants import DEFAULT_ROSBRIDGE_HOST, DEFAULT_ROSBRIDGE_PORT
+from physicalai_ros2_bridge_plugin.constants import DEFAULT_ROSBRIDGE_HOST, DEFAULT_ROSBRIDGE_PORT
 
 if TYPE_CHECKING:
     import roslibpy
@@ -24,8 +24,8 @@ _MAX_PORT = 65535
 class RosbridgeConnection:
     """Owns a ``roslibpy.Ros`` client and manages its connect/disconnect lifecycle.
 
-    :class:`~physicalai_ros2_plugin.robot.RosRobot` and
-    :class:`~physicalai_ros2_plugin.camera.RosCamera` both extend this class
+    :class:`~physicalai_ros2_bridge_plugin.robot.RosRobot` and
+    :class:`~physicalai_ros2_bridge_plugin.camera.RosCamera` both extend this class
     to avoid duplicating the low-level websocket connection handling; each
     subclass is still responsible for its own topics and connection state.
     """

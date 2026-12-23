@@ -12,7 +12,7 @@ members = [
     "physicalai-mujoco-plugin",
     "physicalai-openarm-plugin",
     "physicalai-rebot-b601-plugin",
-    "physicalai-ros2-plugin",
+    "physicalai-ros2-bridge-plugin",
     "physicalai-so101-plugin",
     "physicalai-stararm-plugin",
     "physicalai-studio-plugin",
@@ -2112,8 +2112,8 @@ plugin-openarm = [
 plugin-rebot-b601 = [
     { name = "physicalai-rebot-b601-plugin" },
 ]
-plugin-ros2 = [
-    { name = "physicalai-ros2-plugin" },
+plugin-ros2-bridge = [
+    { name = "physicalai-ros2-bridge-plugin" },
 ]
 plugin-so101 = [
     { name = "physicalai-so101-plugin" },
@@ -2190,7 +2190,7 @@ requires-dist = [
     { name = "physicalai-mujoco-plugin", marker = "python_full_version >= '3.12' and extra == 'plugin-mujoco'", editable = "plugins/robots/physicalai-mujoco-plugin" },
     { name = "physicalai-openarm-plugin", marker = "python_full_version >= '3.12' and extra == 'plugin-openarm'", editable = "plugins/robots/physicalai-openarm-plugin" },
     { name = "physicalai-rebot-b601-plugin", marker = "python_full_version >= '3.12' and extra == 'plugin-rebot-b601'", editable = "plugins/robots/physicalai-rebot-b601-plugin" },
-    { name = "physicalai-ros2-plugin", marker = "python_full_version >= '3.12' and extra == 'plugin-ros2'", editable = "plugins/robots/physicalai-ros2-plugin" },
+    { name = "physicalai-ros2-bridge-plugin", marker = "python_full_version >= '3.12' and extra == 'plugin-ros2-bridge'", editable = "plugins/robots/physicalai-ros2-bridge-plugin" },
     { name = "physicalai-so101-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and extra == 'plugin-so101'", editable = "plugins/robots/physicalai-so101-plugin" },
     { name = "physicalai-so101-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and extra == 'robots'", editable = "plugins/robots/physicalai-so101-plugin" },
     { name = "physicalai-so101-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and extra == 'so101'", editable = "plugins/robots/physicalai-so101-plugin" },
@@ -2215,7 +2215,7 @@ requires-dist = [
     { name = "transformers", specifier = ">=5.22.0,<5.23.0" },
     { name = "typing-extensions", specifier = ">=4.5" },
 ]
-provides-extras = ["abb", "basler", "capture", "franka", "genicam", "notebooks", "observer-rerun", "plugin-mujoco", "plugin-openarm", "plugin-rebot-b601", "plugin-ros2", "plugin-so101", "plugin-stararm", "plugin-trossen", "realsense", "robots", "so101", "tests", "transport", "trossen", "ur"]
+provides-extras = ["abb", "basler", "capture", "franka", "genicam", "notebooks", "observer-rerun", "plugin-mujoco", "plugin-openarm", "plugin-rebot-b601", "plugin-ros2-bridge", "plugin-so101", "plugin-stararm", "plugin-trossen", "realsense", "robots", "so101", "tests", "transport", "trossen", "ur"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -2341,8 +2341,8 @@ requires-dist = [
 provides-extras = ["tests"]
 
 [[package]]
-name = "physicalai-ros2-plugin"
-source = { editable = "plugins/robots/physicalai-ros2-plugin" }
+name = "physicalai-ros2-bridge-plugin"
+source = { editable = "plugins/robots/physicalai-ros2-bridge-plugin" }
 dependencies = [
     { name = "loguru" },
     { name = "numpy" },

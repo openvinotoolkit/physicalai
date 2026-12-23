@@ -535,15 +535,15 @@ class TestSharedCameraConstruction:
 
     def test_topic_camera_service_name_deterministic_and_distinct_per_endpoint(self) -> None:
         wrist = {
-            "class_path": "physicalai_ros2_plugin.RosCamera",
+            "class_path": "physicalai_ros2_bridge_plugin.RosCamera",
             "init_args": {"host": "localhost", "port": 9090, "topic": "/wrist/image_raw"},
         }
         static = {
-            "class_path": "physicalai_ros2_plugin.RosCamera",
+            "class_path": "physicalai_ros2_bridge_plugin.RosCamera",
             "init_args": {"host": "localhost", "port": 9090, "topic": "/static/image_raw"},
         }
         remote = {
-            "class_path": "physicalai_ros2_plugin.RosCamera",
+            "class_path": "physicalai_ros2_bridge_plugin.RosCamera",
             "init_args": {"host": "192.168.1.50", "port": 9090, "topic": "/wrist/image_raw"},
         }
         name = derive_service_name(wrist)

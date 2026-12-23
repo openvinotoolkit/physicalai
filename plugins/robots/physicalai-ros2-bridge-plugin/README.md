@@ -1,4 +1,4 @@
-# physicalai-ros2-plugin
+# physicalai-ros2-bridge-plugin
 
 ROS 2 plugin for [PhysicalAI](https://github.com/openvinotoolkit/physicalai).
 
@@ -17,7 +17,7 @@ installation is required. Two adapters are provided:
 
 ```python
 import numpy as np
-from physicalai_ros2_plugin import RosCamera, RosRobot
+from physicalai_ros2_bridge_plugin import RosCamera, RosRobot
 
 robot = RosRobot(
     ["joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6"],
@@ -52,7 +52,7 @@ ros2 launch rosbridge_server rosbridge_websocket_launch.xml
 Requires Python 3.12+. Install the plugin in the environment running Studio:
 
 ```bash
-uv add physicalai-ros2-plugin
+uv add physicalai-ros2-bridge-plugin
 ```
 
 Restart Studio to discover **ROS 2 Follower (rosbridge)** (`ROS2_Follower`),
@@ -103,7 +103,7 @@ Edit the joint names, endpoints and topics in
 [`examples/runtime/teleop.yaml`](examples/runtime/teleop.yaml), then run:
 
 ```bash
-uv run --extra plugin-ros2 physicalai run --config plugins/robots/physicalai-ros2-plugin/examples/runtime/teleop.yaml
+uv run --extra plugin-ros2-bridge physicalai run --config plugins/robots/physicalai-ros2-bridge-plugin/examples/runtime/teleop.yaml
 ```
 
 Use `--print_config` to validate the recipe without connecting to hardware.
@@ -111,8 +111,8 @@ Use `--print_config` to validate the recipe without connecting to hardware.
 ## Development
 
 ```bash
-uv sync --extra plugin-ros2
-uv run --no-sync pytest plugins/robots/physicalai-ros2-plugin/tests
+uv sync --extra plugin-ros2-bridge
+uv run --no-sync pytest plugins/robots/physicalai-ros2-bridge-plugin/tests
 ```
 
 The original rosbridge adapter implementation was contributed by Johannes Quast.

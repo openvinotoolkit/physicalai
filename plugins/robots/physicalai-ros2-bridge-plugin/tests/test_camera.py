@@ -43,7 +43,7 @@ class _FakeTopic:
 
 @pytest.fixture
 def fake_topic(monkeypatch: pytest.MonkeyPatch) -> type[_FakeTopic]:
-    from physicalai_ros2_plugin import _topics
+    from physicalai_ros2_bridge_plugin import _topics
 
     _FakeTopic.instances = []
     monkeypatch.setattr(_topics, "ManagedTopic", _FakeTopic)
@@ -94,14 +94,14 @@ def _compressed_image_message() -> dict[str, Any]:
 
 
 def test_invalid_message_type_raises(fake_topic: type[_FakeTopic]) -> None:
-    from physicalai_ros2_plugin import RosCamera
+    from physicalai_ros2_bridge_plugin import RosCamera
 
     with pytest.raises(ValueError, match="Invalid message_type"):
         RosCamera(message_type="sensor_msgs/String", ros=_FakeRos())
 
 
 def test_connect_subscribes_and_waits_for_first_frame(fake_topic: type[_FakeTopic]) -> None:
-    from physicalai_ros2_plugin.camera import RosCamera
+    from physicalai_ros2_bridge_plugin.camera import RosCamera
 
     camera = RosCamera(ros=_FakeRos())
     camera.connect()
@@ -114,7 +114,7 @@ def test_connect_subscribes_and_waits_for_first_frame(fake_topic: type[_FakeTopi
 def test_auto_detects_compressed_topic_when_available(
     fake_topic: type[_FakeTopic], fake_rosapi: type[_FakeService],
 ) -> None:
-    from physicalai_ros2_plugin.camera import RosCamera
+    from physicalai_ros2_bridge_plugin.camera import RosCamera
 
     fake_rosapi.response = {"topics": ["/camera/image_raw/compressed"]}
     camera = RosCamera(ros=_FakeRos())
@@ -128,7 +128,7 @@ def test_auto_detects_compressed_topic_when_available(
 def test_falls_back_to_raw_when_compressed_topic_missing(
     fake_topic: type[_FakeTopic], fake_rosapi: type[_FakeService],
 ) -> None:
-    from physicalai_ros2_plugin.camera import RosCamera
+    from physicalai_ros2_bridge_plugin.camera import RosCamera
 
     fake_rosapi.response = {"topics": []}
     camera = RosCamera(ros=_FakeRos())
@@ -142,7 +142,7 @@ def test_falls_back_to_raw_when_compressed_topic_missing(
 def test_use_compressed_false_skips_detection(
     fake_topic: type[_FakeTopic], fake_rosapi: type[_FakeService],
 ) -> None:
-    from physicalai_ros2_plugin.camera import RosCamera
+    from physicalai_ros2_bridge_plugin.camera import RosCamera
 
     fake_rosapi.response = {"topics": ["/camera/image_raw/compressed"]}
     camera = RosCamera(use_compressed=False, ros=_FakeRos())
@@ -156,7 +156,7 @@ def test_use_compressed_false_skips_detection(
 def test_explicit_message_type_skips_detection(
     fake_topic: type[_FakeTopic], fake_rosapi: type[_FakeService],
 ) -> None:
-    from physicalai_ros2_plugin.camera import RosCamera
+    from physicalai_ros2_bridge_plugin.camera import RosCamera
 
     fake_rosapi.response = {"topics": ["/camera/image_raw/compressed"]}
     camera = RosCamera(message_type="sensor_msgs/Image", ros=_FakeRos())
@@ -168,7 +168,7 @@ def test_explicit_message_type_skips_detection(
 
 
 def test_read_raw_rgb8_frame(fake_topic: type[_FakeTopic]) -> None:
-    from physicalai_ros2_plugin.camera import RosCamera
+    from physicalai_ros2_bridge_plugin.camera import RosCamera
 
     camera = RosCamera(ros=_FakeRos())
     camera._connected = True  # ruff: ignore[private-member-access]
@@ -185,7 +185,7 @@ def test_read_raw_rgb8_frame(fake_topic: type[_FakeTopic]) -> None:
 
 
 def test_read_compressed_frame(fake_topic: type[_FakeTopic]) -> None:
-    from physicalai_ros2_plugin.camera import RosCamera
+    from physicalai_ros2_bridge_plugin.camera import RosCamera
 
     camera = RosCamera(message_type="sensor_msgs/CompressedImage", ros=_FakeRos())
     camera._connected = True  # ruff: ignore[private-member-access]
@@ -206,7 +206,7 @@ def test_read_compressed_frame(fake_topic: type[_FakeTopic]) -> None:
 def test_read_latest_without_connection_raises(fake_topic: type[_FakeTopic]) -> None:
     from physicalai.capture.errors import NotConnectedError
 
-    from physicalai_ros2_plugin.camera import RosCamera
+    from physicalai_ros2_bridge_plugin.camera import RosCamera
 
     camera = RosCamera(ros=_FakeRos())
 
@@ -217,7 +217,7 @@ def test_read_latest_without_connection_raises(fake_topic: type[_FakeTopic]) -> 
 def test_read_times_out_without_new_message(fake_topic: type[_FakeTopic]) -> None:
     from physicalai.capture.errors import CaptureTimeoutError
 
-    from physicalai_ros2_plugin.camera import RosCamera
+    from physicalai_ros2_bridge_plugin.camera import RosCamera
 
     camera = RosCamera(ros=_FakeRos())
     camera._connected = True  # ruff: ignore[private-member-access]
@@ -229,7 +229,7 @@ def test_read_times_out_without_new_message(fake_topic: type[_FakeTopic]) -> Non
 
 
 def test_disconnect_unsubscribes(fake_topic: type[_FakeTopic]) -> None:
-    from physicalai_ros2_plugin.camera import RosCamera
+    from physicalai_ros2_bridge_plugin.camera import RosCamera
 
     camera = RosCamera(ros=_FakeRos())
     camera._connected = True  # ruff: ignore[private-member-access]
@@ -244,7 +244,7 @@ def test_disconnect_unsubscribes(fake_topic: type[_FakeTopic]) -> None:
 
 
 def test_raw_row_padding_and_big_endian() -> None:
-    from physicalai_ros2_plugin import RosCamera
+    from physicalai_ros2_bridge_plugin import RosCamera
 
     camera = RosCamera(message_type="sensor_msgs/Image", ros=_FakeRos())
     raw = b"\x00\x01\x00\x02\xff\xff\x00\x03\x00\x04\xff\xff"
@@ -262,7 +262,7 @@ def test_raw_row_padding_and_big_endian() -> None:
 ])
 def test_invalid_raw_images_raise_capture_error(changes: dict[str, Any]) -> None:
     from physicalai.capture.errors import CaptureError
-    from physicalai_ros2_plugin import RosCamera
+    from physicalai_ros2_bridge_plugin import RosCamera
 
     camera = RosCamera(ros=_FakeRos())
     with pytest.raises(CaptureError):
@@ -271,7 +271,7 @@ def test_invalid_raw_images_raise_capture_error(changes: dict[str, Any]) -> None
 
 def test_invalid_first_frame_cleans_up(fake_topic: type[_FakeTopic], monkeypatch: pytest.MonkeyPatch) -> None:
     from physicalai.capture.errors import CaptureError
-    from physicalai_ros2_plugin import RosCamera
+    from physicalai_ros2_bridge_plugin import RosCamera
 
     def subscribe(self: _FakeTopic, callback: Callable[[dict[str, Any]], None]) -> None:
         self.callback = callback
@@ -288,7 +288,7 @@ def test_invalid_first_frame_cleans_up(fake_topic: type[_FakeTopic], monkeypatch
 def test_cached_frame_preserves_metadata_and_is_not_decoded_again(
     fake_topic: type[_FakeTopic], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from physicalai_ros2_plugin import RosCamera
+    from physicalai_ros2_bridge_plugin import RosCamera
 
     camera = RosCamera(use_compressed=False, ros=_FakeRos())
     camera.connect()
@@ -307,7 +307,7 @@ def test_cached_frame_preserves_metadata_and_is_not_decoded_again(
 def test_read_waits_for_a_new_frame_and_advances_sequence_once(
     fake_topic: type[_FakeTopic], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from physicalai_ros2_plugin import camera as camera_module
+    from physicalai_ros2_bridge_plugin import camera as camera_module
 
     camera = camera_module.RosCamera(use_compressed=False, ros=_FakeRos())
     camera.connect()
@@ -322,7 +322,7 @@ def test_read_waits_for_a_new_frame_and_advances_sequence_once(
 
 def test_invalid_frame_does_not_refresh_cached_pixels(fake_topic: type[_FakeTopic]) -> None:
     from physicalai.capture.errors import CaptureError
-    from physicalai_ros2_plugin import RosCamera
+    from physicalai_ros2_bridge_plugin import RosCamera
 
     camera = RosCamera(use_compressed=False, ros=_FakeRos())
     camera.connect()
@@ -336,7 +336,7 @@ def test_invalid_frame_does_not_refresh_cached_pixels(fake_topic: type[_FakeTopi
 def test_camera_recovery_reuses_subscription_and_waits_for_a_new_frame(
     fake_topic: type[_FakeTopic], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from physicalai_ros2_plugin import RosCamera
+    from physicalai_ros2_bridge_plugin import RosCamera
 
     ros = _FakeRos()
     camera = RosCamera(use_compressed=False, ros=ros)
@@ -360,7 +360,7 @@ def test_camera_recovery_reuses_subscription_and_waits_for_a_new_frame(
 @pytest.mark.parametrize("encoding", ["rgba8", "bgra8"])
 @pytest.mark.parametrize("color_mode", ["rgb", "bgr", "gray"])
 def test_alpha_encodings_follow_frame_color_contract(encoding: str, color_mode: str) -> None:
-    from physicalai_ros2_plugin import RosCamera
+    from physicalai_ros2_bridge_plugin import RosCamera
 
     camera = RosCamera(color_mode=color_mode, ros=_FakeRos())
     pixel = [10, 20, 30, 250] if encoding == "rgba8" else [30, 20, 10, 250]

@@ -56,9 +56,9 @@
       "package-name": "physicalai-openarm-plugin",
       "changelog-path": "CHANGELOG.md"
     },
-    "plugins/robots/physicalai-ros2-plugin": {
+    "plugins/robots/physicalai-ros2-bridge-plugin": {
       "release-type": "python",
-      "package-name": "physicalai-ros2-plugin",
+      "package-name": "physicalai-ros2-bridge-plugin",
       "changelog-path": "CHANGELOG.md"
     },
     "plugins/robots/physicalai-mujoco-plugin": {

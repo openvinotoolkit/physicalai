@@ -5,7 +5,7 @@
 
 runtime:
   robot:
-    class_path: physicalai_ros2_plugin.RosRobot
+    class_path: physicalai_ros2_bridge_plugin.RosRobot
     init_args:
       joint_order: [joint_1, joint_2]
       host: localhost
@@ -17,7 +17,7 @@ runtime:
     class_path: physicalai.runtime.TeleopSource
     init_args:
       leader:
-        class_path: physicalai_ros2_plugin.RosRobot
+        class_path: physicalai_ros2_bridge_plugin.RosRobot
         init_args:
           joint_order: [joint_1, joint_2]
           host: localhost
