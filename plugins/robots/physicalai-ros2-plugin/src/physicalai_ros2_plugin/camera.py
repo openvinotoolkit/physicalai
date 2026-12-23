@@ -93,8 +93,8 @@ class RosCamera(RosbridgeConnection, Camera):
         if message_type is not None and message_type not in VALID_IMAGE_MESSAGE_TYPES:
             msg = f"Invalid message_type {message_type!r}. Must be one of {sorted(VALID_IMAGE_MESSAGE_TYPES)}."
             raise ValueError(msg)
-        if not topic.startswith("/") or not topic.strip("/"):
-            msg = "topic must be an absolute ROS topic name."
+        if not topic.startswith("/") or not topic.strip("/") or any(char.isspace() for char in topic):
+            msg = "topic must be an absolute ROS topic name without whitespace."
             raise ValueError(msg)
 
         Camera.__init__(self, color_mode=color_mode)

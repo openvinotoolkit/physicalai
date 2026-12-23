@@ -55,8 +55,9 @@ Requires Python 3.12+. Install the plugin in the environment running Studio:
 uv add physicalai-ros2-plugin
 ```
 
-Restart Studio to discover **ROS 2 Follower (rosbridge)** (`ROS2_Follower`) and
-**ROS 2 Leader (rosbridge)** (`ROS2_Leader`). Configure the rosbridge host/port,
+Restart Studio to discover **ROS 2 Follower (rosbridge)** (`ROS2_Follower`),
+**ROS 2 Leader (rosbridge)** (`ROS2_Leader`), and **ROS 2 Camera (rosbridge)**
+(`ROS2_Camera`). Configure the rosbridge host/port,
 joint order and topics. Leaders only subscribe; followers publish position
 commands. The generic plugin provides no automatic discovery or robot-specific
 URDF preview. ROS owns calibration and motor control.
