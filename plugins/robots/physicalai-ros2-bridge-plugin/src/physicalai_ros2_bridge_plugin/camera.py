@@ -23,8 +23,8 @@ from physicalai.capture.camera import Camera, ColorMode
 from physicalai.capture.errors import CaptureError, CaptureTimeoutError, NotConnectedError
 from physicalai.capture.frame import Frame
 from physicalai.config import export_config
-from physicalai_ros2_plugin._connection import RosbridgeConnection
-from physicalai_ros2_plugin.constants import (
+from physicalai_ros2_bridge_plugin._connection import RosbridgeConnection
+from physicalai_ros2_bridge_plugin.constants import (
     COMPRESSED_IMAGE_MESSAGE_TYPE,
     DEFAULT_IMAGE_TOPIC,
     DEFAULT_ROSBRIDGE_HOST,
@@ -46,7 +46,7 @@ _ROSAPI_TOPICS_SERVICE_TYPE: str = "rosapi/Topics"
 _MAX_IMAGE_BYTES: int = 64 * 1024 * 1024
 
 
-@export_config(class_path="physicalai_ros2_plugin.RosCamera")
+@export_config(class_path="physicalai_ros2_bridge_plugin.RosCamera")
 class RosCamera(RosbridgeConnection, Camera):
     """Reads image frames from a ROS topic through rosbridge (via roslibpy).
 
@@ -121,7 +121,7 @@ class RosCamera(RosbridgeConnection, Camera):
 
         Raises ``CaptureTimeoutError`` if no frame arrives within *timeout*.
         """
-        from physicalai_ros2_plugin._topics import ManagedTopic
+        from physicalai_ros2_bridge_plugin._topics import ManagedTopic
 
         if self.is_connected:
             return

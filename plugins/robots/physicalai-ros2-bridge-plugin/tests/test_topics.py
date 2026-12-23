@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from roslibpy.event_emitter import EventEmitterMixin
 
-from physicalai_ros2_plugin._topics import ManagedTopic
+from physicalai_ros2_bridge_plugin._topics import ManagedTopic
 
 
 class _Ros(EventEmitterMixin):

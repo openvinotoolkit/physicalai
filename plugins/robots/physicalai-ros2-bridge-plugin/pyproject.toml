@@ -3,7 +3,7 @@ requires = ["hatchling<1.30", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]
-name = "physicalai-ros2-plugin"
+name = "physicalai-ros2-bridge-plugin"
 dynamic = ["version"]
 description = "ROS 2 (rosbridge) plugin for PhysicalAI"
 readme = "README.md"
@@ -28,19 +28,19 @@ Repository = "https://github.com/openvinotoolkit/physicalai"
 Issues = "https://github.com/openvinotoolkit/physicalai/issues"
 
 [project.entry-points."physicalai.studio.catalog_plugins"]
-ros2 = "physicalai_ros2_plugin.studio_catalog:register_physicalai_studio_plugin"
+ros2_bridge = "physicalai_ros2_bridge_plugin.studio_catalog:register_physicalai_studio_plugin"
 
 [tool.hatch.version]
 source = "vcs"
-tag-pattern = '^physicalai-ros2-plugin-v(?P<version>\d+(?:\.\d+)*)$'
-raw-options = { search_parent_directories = true, git_describe_command = "git describe --dirty --tags --long --match physicalai-ros2-plugin-v*", fallback_version = "0.0.0" }
+tag-pattern = '^physicalai-ros2-bridge-plugin-v(?P<version>\d+(?:\.\d+)*)$'
+raw-options = { search_parent_directories = true, git_describe_command = "git describe --dirty --tags --long --match physicalai-ros2-bridge-plugin-v*", fallback_version = "0.0.0" }
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/physicalai_ros2_plugin"]
+packages = ["src/physicalai_ros2_bridge_plugin"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "src/physicalai_ros2_plugin/**",
+    "src/physicalai_ros2_bridge_plugin/**",
     "README.md",
     "pyproject.toml",
     "LICENSE",

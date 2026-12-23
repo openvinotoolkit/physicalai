@@ -3,12 +3,12 @@
 Examples::
 
     # Capture 10 images from the default camera topic
-    uv run --extra plugin-ros2 python plugins/robots/physicalai-ros2-plugin/examples/ros_camera.py \\
+    uv run --extra plugin-ros2-bridge python plugins/robots/physicalai-ros2-bridge-plugin/examples/ros_camera.py \\
         --count 10 \\
         --output-dir ./captures
 
     # Force compressed transport and capture JPEG files
-    uv run --extra plugin-ros2 python plugins/robots/physicalai-ros2-plugin/examples/ros_camera.py \\
+    uv run --extra plugin-ros2-bridge python plugins/robots/physicalai-ros2-bridge-plugin/examples/ros_camera.py \\
         --topic /camera/image_raw/compressed \\
         --message-type sensor_msgs/CompressedImage \\
         --count 25 \\
@@ -25,8 +25,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from physicalai_ros2_plugin.camera import RosCamera
-from physicalai_ros2_plugin.constants import (
+from physicalai_ros2_bridge_plugin.camera import RosCamera
+from physicalai_ros2_bridge_plugin.constants import (
     COMPRESSED_IMAGE_MESSAGE_TYPE,
     DEFAULT_IMAGE_TOPIC,
     DEFAULT_ROSBRIDGE_HOST,

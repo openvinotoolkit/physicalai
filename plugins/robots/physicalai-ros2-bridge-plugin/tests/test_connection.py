@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from physicalai_ros2_plugin import RosRobot
+from physicalai_ros2_bridge_plugin import RosRobot
 
 
 class _Client:

@@ -16,8 +16,8 @@ from physicalai_studio_plugin import (
 )
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from physicalai_ros2_plugin.camera import RosCamera
-from physicalai_ros2_plugin.robot import RosRobot, RosRobotCommandMessageType
+from physicalai_ros2_bridge_plugin.camera import RosCamera
+from physicalai_ros2_bridge_plugin.robot import RosRobot, RosRobotCommandMessageType
 
 if TYPE_CHECKING:
     from typing import Any

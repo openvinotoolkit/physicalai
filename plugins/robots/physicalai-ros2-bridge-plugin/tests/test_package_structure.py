@@ -14,7 +14,7 @@ class _FakeRegistry:
 
 
 def test_package_exports_adapter_symbols() -> None:
-    from physicalai_ros2_plugin import RosCamera, RosRobot, RosRobotObservation
+    from physicalai_ros2_bridge_plugin import RosCamera, RosRobot, RosRobotObservation
 
     assert RosRobot.__name__ == "RosRobot"
     assert RosRobotObservation.__name__ == "RosRobotObservation"
@@ -22,7 +22,7 @@ def test_package_exports_adapter_symbols() -> None:
 
 
 def test_register_physicalai_studio_plugin() -> None:
-    from physicalai_ros2_plugin.studio_catalog import register_physicalai_studio_plugin
+    from physicalai_ros2_bridge_plugin.studio_catalog import register_physicalai_studio_plugin
 
     registry = _FakeRegistry()
     register_physicalai_studio_plugin(registry)

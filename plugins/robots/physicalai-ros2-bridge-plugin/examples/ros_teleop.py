@@ -1,6 +1,6 @@
 """Relay joint positions from a leader arm to a follower arm over rosbridge.
 
-Both arms are ``physicalai_ros2_plugin.robot.RosRobot`` instances: the
+Both arms are ``physicalai_ros2_bridge_plugin.robot.RosRobot`` instances: the
 leader is read-only, the follower receives the leader's joint positions.
 
 Joint names default to the SO-ARM101 order.
@@ -29,13 +29,13 @@ import sys
 import time
 
 from physicalai.robot import connect
-from physicalai_ros2_plugin.constants import (
+from physicalai_ros2_bridge_plugin.constants import (
     DEFAULT_ROSBRIDGE_HOST,
     DEFAULT_ROSBRIDGE_PORT,
     FLOAT64_MULTI_ARRAY_MESSAGE_TYPE,
     JOINT_TRAJECTORY_MESSAGE_TYPE,
 )
-from physicalai_ros2_plugin.robot import RosRobot
+from physicalai_ros2_bridge_plugin.robot import RosRobot
 
 SO_ARM101_JOINTS = [
     "shoulder_pan_joint",

@@ -15,8 +15,8 @@ from physicalai.robot.interface import Robot
 from physicalai_studio_plugin import validate_camera_payload_ui, validate_robot_payload_ui
 from pydantic import ValidationError
 
-from physicalai_ros2_plugin import RosCamera, RosRobot
-from physicalai_ros2_plugin.studio_catalog import (
+from physicalai_ros2_bridge_plugin import RosCamera, RosRobot
+from physicalai_ros2_bridge_plugin.studio_catalog import (
     RosCameraPayload,
     RosRobotPayload,
     _camera_definitions,
@@ -25,7 +25,7 @@ from physicalai_ros2_plugin.studio_catalog import (
 
 
 def test_entry_point_loads() -> None:
-    (entry,) = [entry for entry in entry_points(group="physicalai.studio.catalog_plugins") if entry.name == "ros2"]
+    (entry,) = [entry for entry in entry_points(group="physicalai.studio.catalog_plugins") if entry.name == "ros2_bridge"]
     assert callable(entry.load())
 
 

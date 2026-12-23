@@ -15,9 +15,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from physicalai_ros2_plugin.camera import RosCamera as RosCamera
-    from physicalai_ros2_plugin.robot import RosRobot as RosRobot
-    from physicalai_ros2_plugin.robot import (
+    from physicalai_ros2_bridge_plugin.camera import RosCamera as RosCamera
+    from physicalai_ros2_bridge_plugin.robot import RosRobot as RosRobot
+    from physicalai_ros2_bridge_plugin.robot import (
         RosRobotObservation as RosRobotObservation,
     )
 
@@ -30,15 +30,15 @@ __all__ = [
 
 def __getattr__(name: str) -> object:
     if name == "RosRobot":
-        from physicalai_ros2_plugin.robot import RosRobot
+        from physicalai_ros2_bridge_plugin.robot import RosRobot
 
         return RosRobot
     if name == "RosRobotObservation":
-        from physicalai_ros2_plugin.robot import RosRobotObservation
+        from physicalai_ros2_bridge_plugin.robot import RosRobotObservation
 
         return RosRobotObservation
     if name == "RosCamera":
-        from physicalai_ros2_plugin.camera import RosCamera
+        from physicalai_ros2_bridge_plugin.camera import RosCamera
 
         return RosCamera
     msg = f"module {__name__!r} has no attribute {name!r}"

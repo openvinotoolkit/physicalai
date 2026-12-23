@@ -4,7 +4,7 @@ The ROS test environment could be set up on the same machine or a remote one. If
 
 ## ROS2 PAI Demo setup
 
-The external ROS Physical AI Demo repository is used as a reproducible test environment. It manages its own bundled ROS 2 stack with `pixi` (the `physicalai-ros2-plugin` examples below use `uv`). For details see:
+The external ROS Physical AI Demo repository is used as a reproducible test environment. It manages its own bundled ROS 2 stack with `pixi` (the `physicalai-ros2-bridge-plugin` examples below use `uv`). For details see:
 https://github.com/ros-physical-ai/demos
 
 ```bash
@@ -30,7 +30,7 @@ In a second terminal, start the stack, simulator & rosbridge:
 From the Runtime repository root, run the _ros_camera.py_ example.
 If the ROS2 stack is running on a different host, you have to add a matching `--host <HOSTNAME or IP>` parameter.
 
-`uv run --extra plugin-ros2 python plugins/robots/physicalai-ros2-plugin/examples/ros_camera.py --topic /static_camera/image_raw`
+`uv run --extra plugin-ros2-bridge python plugins/robots/physicalai-ros2-bridge-plugin/examples/ros_camera.py --topic /static_camera/image_raw`
 
 Some images are saved to the _capture_ folder.
 
@@ -42,7 +42,7 @@ Adapt _usb_port_ path to your setup:
 
 Now, you could teleoperate the simulated follower arm within ROS.
 
-For teleoperation via the _physicalai-ros2-plugin_ against this unmodified demo setup, terminate the demo's _leader_teleop_node_ first so it does not compete on the follower command topic (a dedicated ROS deployment would omit that node from its launch instead):
+For teleoperation via the _physicalai-ros2-bridge-plugin_ against this unmodified demo setup, terminate the demo's _leader_teleop_node_ first so it does not compete on the follower command topic (a dedicated ROS deployment would omit that node from its launch instead):
 
 `pkill -f leader_teleop_node`
 
@@ -51,6 +51,6 @@ Now, teleoperation should no longer work.
 From the Runtime repository root, run the _ros_teleop.py_ example.
 If the ROS2 stack is running on a different host, you have to add matching `--leader-host <HOSTNAME or IP>` and `--follower-host <HOSTNAME or IP>` parameters.
 
-`uv run --extra plugin-ros2 python plugins/robots/physicalai-ros2-plugin/examples/ros_teleop.py --follower-joint-states-topic /joint_states --follower-command-topic /forward_position_controller/commands --follower-command-message-type std_msgs/Float64MultiArray`
+`uv run --extra plugin-ros2-bridge python plugins/robots/physicalai-ros2-bridge-plugin/examples/ros_teleop.py --follower-joint-states-topic /joint_states --follower-command-topic /forward_position_controller/commands --follower-command-message-type std_msgs/Float64MultiArray`
 
 With this teleop example app running, you could again control the simulated follower with the leader.
