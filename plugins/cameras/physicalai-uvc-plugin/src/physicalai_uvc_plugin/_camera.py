@@ -41,7 +41,11 @@ def _current_index(device: dict[str, str | int]) -> str | int:
     from ._omnicamera import OmniCamera, omni_camera  # noqa: PLC0415
 
     try:
-        target = OmniCamera._resolve_open_target(omni_camera.query(only_usable=False), device)  # noqa: SLF001
+        target = OmniCamera._resolve_open_target(  # noqa: SLF001
+            omni_camera.query(only_usable=False),
+            device,
+            require_usable=False,
+        )
     except CaptureError:
         return device.get("index", "0")
     return target if isinstance(target, int) else target.index
@@ -129,6 +133,8 @@ class UVCCamera(Camera):
     def connect(self, timeout: float = 5.0) -> None:
         # A replugged UVC camera may report a 1/0 frame interval on Linux, which fails the open.
         fix_zero_frame_intervals()
+        if sys.platform.startswith("linux") and self._backend == "omnicamera":
+            self._device_path = self._resolve_device_path()
         self._inner.connect(timeout=timeout)
 
     def _do_disconnect(self) -> None:

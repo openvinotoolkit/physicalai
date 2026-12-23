@@ -1252,3 +1252,14 @@ def test_discover_adds_interface_and_stream(
     assert {d.index: d.hardware_payload for d in camera_cls.discover()}[32] == meta[32]
     monkeypatch.setattr(sys, "platform", "darwin")
     assert all(d.hardware_payload == meta[d.index] for d in camera_cls.discover())
+
+
+def test_is_online_reports_streaming_moved_camera_as_online(
+    omnicamera_cls: tuple[Any, mock.MagicMock], monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """A moved camera held open by a publisher is still online even though not usable."""
+    camera_cls, _, _, _ = _install(omnicamera_cls, monkeypatch, tmp_path / "sys", usable={48})
+
+    assert camera_cls.is_online(_SAVED_G) is True
+    with pytest.raises(CaptureError, match="/dev/video38 cannot be opened"):
+        camera_cls._resolve_open_target([], _SAVED_G, require_usable=True)  # noqa: SLF001

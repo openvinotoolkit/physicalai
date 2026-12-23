@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from itertools import starmap
 from typing import TYPE_CHECKING, Any, override
 
@@ -46,6 +47,10 @@ class USBCameraPayload(BaseModel):
 class UVCCameraProbe(CameraProbe[USBCameraPayload]):
     """Adapt Runtime's discovery and profiles without starting a capture stream."""
 
+    def __init__(self) -> None:
+        """Initialize the per-probe non-empty format cache."""
+        self._format_cache: dict[str, list[CameraFormat]] = {}
+
     @override
     async def discover(self, *, only_usable: bool = True) -> list[CameraDeviceInfo]:
         """Repair invalid Linux frame intervals, then discover USB devices off-loop.
@@ -76,10 +81,17 @@ class UVCCameraProbe(CameraProbe[USBCameraPayload]):
             Available width, height and frame-rate combinations.
         """
         _ = payload
+        cache_key = json.dumps(fingerprint, sort_keys=True)
+        if (cached := self._format_cache.get(cache_key)) is not None:
+            return list(cached)
+
         from ._camera import UVCCamera  # noqa: PLC0415 - keep the capture backend lazy.
 
         profiles = await asyncio.to_thread(UVCCamera.query_formats, fingerprint)
-        return list(starmap(CameraFormat, profiles))
+        formats = list(starmap(CameraFormat, profiles))
+        if formats:
+            self._format_cache[cache_key] = formats
+        return list(formats)
 
     @override
     async def is_online(self, fingerprint: dict[str, Any], payload: USBCameraPayload) -> bool:

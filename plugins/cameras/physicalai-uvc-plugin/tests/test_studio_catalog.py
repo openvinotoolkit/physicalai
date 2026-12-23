@@ -55,7 +55,7 @@ async def test_discovery_preserves_only_usable_and_repairs_off_loop(monkeypatch:
 
 
 @pytest.mark.asyncio
-async def test_query_formats_returns_live_profiles(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_query_formats_caches_only_non_empty_profiles(monkeypatch: pytest.MonkeyPatch) -> None:
     from physicalai_studio_plugin import CameraFormat
     from physicalai_uvc_plugin._omnicamera import OmniCamera
 
@@ -66,6 +66,7 @@ async def test_query_formats_returns_live_profiles(monkeypatch: pytest.MonkeyPat
     probe = UVCCameraProbe()
     fingerprint = {"serial": "transient-test"}
     assert await probe.query_formats(fingerprint) == []
+    assert await probe.query_formats(fingerprint) == [CameraFormat(640, 480, 30)]
     assert await probe.query_formats(fingerprint) == [CameraFormat(640, 480, 30)]
     assert query.call_count == 2
 
@@ -85,3 +86,4 @@ async def test_is_online_uses_ambiguity_safe_resolver_off_loop(monkeypatch: pyte
     assert await probe.is_online({"serial": "moved-usb", "index": 0}, payload) is True
     assert await probe.is_online({"serial": "missing-usb", "index": 0}, payload) is False
     query.assert_not_called()
+    assert all(call.kwargs == {"require_usable": False} for call in resolve.call_args_list)

@@ -64,6 +64,31 @@ class TestUVCCameraConfig:
         assert camera._device_path == expected
         assert camera._inner.device_id == expected
 
+    def test_omnicamera_resolves_device_path_before_connect(self) -> None:
+        from physicalai_uvc_plugin._omnicamera import OmniCamera, omni_camera
+
+        events: list[str] = []
+
+        def fake_resolve(*_args: object, **_kwargs: object) -> MagicMock:
+            events.append("resolve")
+            return MagicMock(index=9)
+
+        with (
+            patch.object(sys, "platform", "linux"),
+            patch("physicalai_uvc_plugin._camera.fix_zero_frame_intervals"),
+            patch.object(omni_camera, "query", return_value=[]),
+            patch.object(OmniCamera, "_resolve_open_target", side_effect=fake_resolve),
+        ):
+            camera = UVCCamera(device={"index": 3, "bus": "usb-1"}, backend="omnicamera")
+            assert camera._device_path is None
+            assert events == []
+
+            with patch.object(camera._inner, "connect", side_effect=lambda **_kw: events.append("connect")):
+                camera.connect()
+
+        assert camera._device_path == "/dev/video9"
+        assert events == ["resolve", "connect"]
+
     def test_color_mode_enum_round_trips_as_string(self) -> None:
         camera = UVCCamera(device=1, color_mode=ColorMode.BGR, backend="v4l2")
         wire = _assert_construction_round_trip(camera)

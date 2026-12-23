@@ -144,16 +144,23 @@ def _sysfs_nodes() -> set[int] | None:
         return None
 
 
-def _snapshot_target(identity: dict) -> tuple[omni_camera.CameraInfo | None, str]:  # noqa: PLR0911
+def _snapshot_target(  # noqa: PLR0911
+    identity: dict,
+    *,
+    require_usable: bool = True,
+) -> tuple[omni_camera.CameraInfo | None, str]:
     """Return ``(target, "")`` from one stable snapshot, or ``(None, reason)``."""
     infos = omni_camera.query(only_usable=False)
-    usable = omni_camera.query(only_usable=True)
+    usable = omni_camera.query(only_usable=True) if require_usable else None
     by_index = {c.index: c for c in infos}
     meta_map = {i: c.device_meta_json for i, c in by_index.items()}
     if (
         len(by_index) != len(infos)
         or _sysfs_nodes() != set(by_index)
-        or not all(c.index in by_index and meta_map[c.index] == c.device_meta_json for c in usable)
+        or (
+            usable is not None
+            and not all(c.index in by_index and meta_map[c.index] == c.device_meta_json for c in usable)
+        )
     ):
         return None, "the camera queries and sysfs do not list the same video nodes"
     classes = {i: _classify(i, dict(meta_map[i] or {})) for i in by_index}
@@ -184,12 +191,18 @@ def _snapshot_target(identity: dict) -> tuple[omni_camera.CameraInfo | None, str
     ]
     if len(nodes) != 1:
         return None, f"{len(nodes)} nodes have interface {identity['interface']!r}, stream {identity['stream']!r}"
-    if nodes[0] not in {c.index for c in usable}:
+    if usable is not None and nodes[0] not in {c.index for c in usable}:
         return None, f"/dev/video{nodes[0]} cannot be opened"
     return by_index[nodes[0]], ""
 
 
-def _resolve_moved_camera(identity: dict, refusal: str, *, resolve_strict: bool) -> omni_camera.CameraInfo:
+def _resolve_moved_camera(
+    identity: dict,
+    refusal: str,
+    *,
+    resolve_strict: bool,
+    require_usable: bool = True,
+) -> omni_camera.CameraInfo:
     """Return the moved camera's node if two snapshots agree, else raise *refusal*.
 
     Raises:
@@ -197,8 +210,8 @@ def _resolve_moved_camera(identity: dict, refusal: str, *, resolve_strict: bool)
     """
     if resolve_strict or not sys.platform.startswith("linux") or not identity.get("bus") or not identity.get("serial"):
         raise CaptureError(refusal)
-    first, reason = _snapshot_target(identity)
-    second, again = _snapshot_target(identity) if first is not None else (None, "")
+    first, reason = _snapshot_target(identity, require_usable=require_usable)
+    second, again = _snapshot_target(identity, require_usable=require_usable) if first is not None else (None, "")
     if (
         first is not None
         and second is not None
@@ -315,7 +328,11 @@ class OmniCamera(Camera):
 
     @staticmethod
     def _resolve_open_target(
-        infos: list[omni_camera.CameraInfo], device_id: int | str | dict, *, resolve_strict: bool = False
+        infos: list[omni_camera.CameraInfo],
+        device_id: int | str | dict,
+        *,
+        resolve_strict: bool = False,
+        require_usable: bool = True,
     ) -> omni_camera.CameraInfo | int:
         """Resolve *device_id* to something safe to hand to ``omni_camera.Camera``.
 
@@ -326,6 +343,9 @@ class OmniCamera(Camera):
                 ``device_meta_json`` values), or a ``device_meta_json``
                 identity dict.
             resolve_strict: If device id is a dict, whether to match strict or to find the best match.
+            require_usable: Whether moved-camera resolution must verify the node is
+                currently openable (``only_usable=True``). Pass ``False`` for presence
+                checks such as ``is_online()`` while a camera is actively streaming.
 
         Returns:
             A bare index when *device_id* names a video index -- opening it
@@ -350,7 +370,12 @@ class OmniCamera(Camera):
                     "(duplicate or absent identity), so it cannot select a specific camera. "
                     "Open the camera by video index (e.g. device=0 or device='/dev/video0') instead."
                 )
-                return _resolve_moved_camera(device_id, msg, resolve_strict=resolve_strict)
+                return _resolve_moved_camera(
+                    device_id,
+                    msg,
+                    resolve_strict=resolve_strict,
+                    require_usable=require_usable,
+                )
             strict_meta = {k: v for k, v in device_id.items() if k not in {"interface", "stream"}}
             if (
                 len(matches) == 1
@@ -359,7 +384,10 @@ class OmniCamera(Camera):
             ):
                 return matches[0]
             return _resolve_moved_camera(
-                device_id, f"No camera found matching {device_id!r}", resolve_strict=resolve_strict
+                device_id,
+                f"No camera found matching {device_id!r}",
+                resolve_strict=resolve_strict,
+                require_usable=require_usable,
             )
 
         if isinstance(device_id, int):
@@ -604,7 +632,7 @@ class OmniCamera(Camera):
         """Return whether *device_id* currently resolves to an attached camera."""
         infos = [] if isinstance(device_id, dict) else omni_camera.query(only_usable=False)
         try:
-            cls._resolve_open_target(infos, device_id)
+            cls._resolve_open_target(infos, device_id, require_usable=False)
         except CaptureError:
             return False
         return True
