@@ -188,9 +188,15 @@ def derive_service_name(
     device_id = init_args.get("serial_number", init_args.get("device"))
     if device_id is None:
         # IPCamera has no serial_number/device — its identifying config is a
-        # URL, which is sanitized
+        # URL, which is sanitized; topic-addressed cameras (e.g. ROS 2) key on
+        # their endpoint and topic.
         url = init_args.get("url")
-        device_id = _url_token(url) if isinstance(url, str) else 0
+        if isinstance(url, str):
+            device_id = _url_token(url)
+        elif isinstance(topic := init_args.get("topic"), str):
+            device_id = {"host": init_args.get("host"), "port": init_args.get("port"), "topic": topic}
+        else:
+            device_id = 0
     # Resolve symlinks so that /dev/v4l/by-id/... and /dev/videoN produce
     # the same service name for the same physical device.
     if isinstance(device_id, str) and device_id.startswith("/dev/"):
