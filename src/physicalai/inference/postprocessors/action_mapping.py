@@ -16,6 +16,7 @@ from physicalai.inference.postprocessors.base import Postprocessor
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+_BINARIZE_THRESHOLD = 0.5
 _VALID_GRIPPER_MODES = frozenset({
     "passthrough",
     "invert",
@@ -53,7 +54,11 @@ class ActionMappingPostprocessor(Postprocessor):
         check_finite: bool = True,
         action_key: str = ACTION,
     ) -> None:
-        """Validate and store action mapping configuration."""
+        """Validate and store action mapping configuration.
+
+        Raises:
+            ValueError: If *gripper_mode* is not supported.
+        """
         if gripper_mode not in _VALID_GRIPPER_MODES:
             msg = f"Unsupported gripper_mode {gripper_mode!r}; expected one of {sorted(_VALID_GRIPPER_MODES)}"
             raise ValueError(msg)
@@ -74,7 +79,14 @@ class ActionMappingPostprocessor(Postprocessor):
 
     @override
     def __call__(self, outputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-        """Map action outputs according to configured embodiment rules."""
+        """Map action outputs according to configured embodiment rules.
+
+        Returns:
+            A shallow copy of *outputs* with mapped action values.
+
+        Raises:
+            ValueError: If ``check_finite`` is enabled and non-finite values are present.
+        """
         if self.action_key not in outputs:
             return dict(outputs)
 
@@ -88,7 +100,7 @@ class ActionMappingPostprocessor(Postprocessor):
             state = self._resolve_state(self._observation_context)
             if state is not None:
                 dims = list(self.delta_to_absolute_dims)
-                action[..., dims] = action[..., dims] + state[..., dims]
+                action[..., dims] += state[..., dims]
 
         if self.gripper_index is not None and self.gripper_mode != "passthrough":
             action[..., self.gripper_index] = self._transform_gripper(action[..., self.gripper_index])
@@ -107,7 +119,7 @@ class ActionMappingPostprocessor(Postprocessor):
         if self.gripper_mode == "invert":
             return 1.0 - values
         if self.gripper_mode == "binarize":
-            return (values >= 0.5).astype(values.dtype, copy=False)
+            return (values >= _BINARIZE_THRESHOLD).astype(values.dtype, copy=False)
         if self.gripper_mode == "zero_one_to_pm_one":
             return values * 2.0 - 1.0
         if self.gripper_mode == "pm_one_to_zero_one":

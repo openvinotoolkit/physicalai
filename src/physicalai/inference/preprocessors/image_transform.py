@@ -15,6 +15,9 @@ from physicalai.inference.preprocessors.base import Preprocessor
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+_IMAGE_3D = 3
+_IMAGE_4D = 4
+_MIN_RGB_CHANNELS = 3
 _VALID_LAYOUTS = frozenset({"BCHW_to_BHWC", "BHWC_to_BCHW", "CHW_to_HWC", "HWC_to_CHW"})
 _VALID_DTYPES = frozenset({"uint8", "float32"})
 
@@ -42,7 +45,11 @@ class ImageTransformPreprocessor(Preprocessor):
         flip_horizontal: bool = False,
         swap_rb: bool = False,
     ) -> None:
-        """Validate and store image transform options."""
+        """Validate and store image transform options.
+
+        Raises:
+            ValueError: If *layout* or *dtype* is not supported.
+        """
         if layout is not None and layout not in _VALID_LAYOUTS:
             msg = f"Unsupported layout {layout!r}; expected one of {sorted(_VALID_LAYOUTS)}"
             raise ValueError(msg)
@@ -59,7 +66,11 @@ class ImageTransformPreprocessor(Preprocessor):
 
     @override
     def __call__(self, inputs: dict[str, Any]) -> dict[str, Any]:
-        """Apply configured transforms to matching image keys."""
+        """Apply configured transforms to matching image keys.
+
+        Returns:
+            A shallow copy of *inputs* with configured image keys transformed.
+        """
         if not self.keys:
             return dict(inputs)
 
@@ -71,53 +82,74 @@ class ImageTransformPreprocessor(Preprocessor):
         return outputs
 
     def _transform_array(self, arr: np.ndarray) -> np.ndarray:
-        """Apply layout, spatial flips, channel swap, and dtype conversion."""
-        result = arr
-        if self.layout == "BCHW_to_BHWC" and result.ndim == 4:
-            result = np.transpose(result, (0, 2, 3, 1))
-        elif self.layout == "BHWC_to_BCHW" and result.ndim == 4:
-            result = np.transpose(result, (0, 3, 1, 2))
-        elif self.layout == "CHW_to_HWC" and result.ndim == 3:
-            result = np.transpose(result, (1, 2, 0))
-        elif self.layout == "HWC_to_CHW" and result.ndim == 3:
-            result = np.transpose(result, (2, 0, 1))
+        """Apply layout, spatial flips, channel swap, and dtype conversion.
 
+        Returns:
+            The transformed contiguous NumPy array.
+        """
+        result = self._apply_layout(arr)
         channel_last = self._is_channel_last(result)
-        h_axis, w_axis, c_axis = self._spatial_and_channel_axes(result.ndim, channel_last)
+        h_axis, w_axis, c_axis = self._spatial_and_channel_axes(result.ndim, channel_last=channel_last)
 
         if self.flip_vertical and h_axis is not None:
             result = np.flip(result, axis=h_axis)
         if self.flip_horizontal and w_axis is not None:
             result = np.flip(result, axis=w_axis)
-        if self.swap_rb and c_axis is not None and result.shape[c_axis] >= 3:
+        if self.swap_rb and c_axis is not None and result.shape[c_axis] >= _MIN_RGB_CHANNELS:
             result = self._swap_red_blue(result, c_axis)
 
-        if self.dtype == "uint8":
-            if np.issubdtype(result.dtype, np.floating):
-                result = np.clip(np.round(result * 255.0), 0, 255).astype(np.uint8)
-            else:
-                result = result.astype(np.uint8, copy=False)
-        elif self.dtype == "float32":
-            if result.dtype == np.uint8:
-                result = (result.astype(np.float32) / 255.0).astype(np.float32, copy=False)
-            else:
-                result = result.astype(np.float32, copy=False)
-
+        result = self._convert_dtype(result)
         return np.ascontiguousarray(result)
 
+    def _apply_layout(self, arr: np.ndarray) -> np.ndarray:
+        """Transpose image axes when a matching layout conversion is configured.
+
+        Returns:
+            Transposed array view, or *arr* unchanged.
+        """
+        if self.layout == "BCHW_to_BHWC" and arr.ndim == _IMAGE_4D:
+            return np.transpose(arr, (0, 2, 3, 1))
+        if self.layout == "BHWC_to_BCHW" and arr.ndim == _IMAGE_4D:
+            return np.transpose(arr, (0, 3, 1, 2))
+        if self.layout == "CHW_to_HWC" and arr.ndim == _IMAGE_3D:
+            return np.transpose(arr, (1, 2, 0))
+        if self.layout == "HWC_to_CHW" and arr.ndim == _IMAGE_3D:
+            return np.transpose(arr, (2, 0, 1))
+        return arr
+
+    def _convert_dtype(self, arr: np.ndarray) -> np.ndarray:
+        """Convert image dtype and value range when ``self.dtype`` is configured.
+
+        Returns:
+            Converted array, or *arr* unchanged.
+        """
+        if self.dtype == "uint8":
+            if np.issubdtype(arr.dtype, np.floating):
+                return np.clip(np.round(arr * 255.0), 0, 255).astype(np.uint8)
+            return arr.astype(np.uint8, copy=False)
+        if self.dtype == "float32":
+            if arr.dtype == np.uint8:
+                return (arr.astype(np.float32) / 255.0).astype(np.float32, copy=False)
+            return arr.astype(np.float32, copy=False)
+        return arr
+
     def _is_channel_last(self, arr: np.ndarray) -> bool:
-        """Infer whether *arr* is channel-last after layout conversion."""
+        """Infer whether *arr* is channel-last after layout conversion.
+
+        Returns:
+            ``True`` when the channel dimension is last.
+        """
         if self.layout in {"BCHW_to_BHWC", "CHW_to_HWC"}:
             return True
         if self.layout in {"BHWC_to_BCHW", "HWC_to_CHW"}:
             return False
-        return arr.ndim >= 3 and arr.shape[-1] in {1, 3, 4}
+        return arr.ndim >= _IMAGE_3D and arr.shape[-1] in {1, 3, 4}
 
     @staticmethod
-    def _spatial_and_channel_axes(ndim: int, channel_last: bool) -> tuple[int | None, int | None, int | None]:
-        if ndim == 4:
+    def _spatial_and_channel_axes(ndim: int, *, channel_last: bool) -> tuple[int | None, int | None, int | None]:
+        if ndim == _IMAGE_4D:
             return (1, 2, 3) if channel_last else (2, 3, 1)
-        if ndim == 3:
+        if ndim == _IMAGE_3D:
             return (0, 1, 2) if channel_last else (1, 2, 0)
         return (None, None, None)
 
