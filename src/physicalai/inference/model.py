@@ -431,6 +431,8 @@ class InferenceModel:
         outputs = self.runner.run(self.adapter, prepared)
 
         for postprocessor in self.postprocessors:
+            if hasattr(postprocessor, "set_observation_context"):
+                postprocessor.set_observation_context(inputs)
             outputs = postprocessor(outputs)
 
         for callback in self.callbacks:
@@ -679,6 +681,26 @@ class InferenceModel:
 
             return filtered
         return inputs
+
+    @classmethod
+    def manifest_preprocessors(cls, export_dir: str | Path) -> list[Preprocessor]:
+        """Load preprocessors declared in *export_dir*/manifest.json."""
+        export_path = Path(export_dir)
+        manifest_path = export_path / "manifest.json"
+        if not manifest_path.exists():
+            return []
+        manifest = Manifest.load(manifest_path)
+        return [instantiate_component(Preprocessor, resolve_artifact(spec, export_path)) for spec in manifest.model.preprocessors]
+
+    @classmethod
+    def manifest_postprocessors(cls, export_dir: str | Path) -> list[Postprocessor]:
+        """Load postprocessors declared in *export_dir*/manifest.json."""
+        export_path = Path(export_dir)
+        manifest_path = export_path / "manifest.json"
+        if not manifest_path.exists():
+            return []
+        manifest = Manifest.load(manifest_path)
+        return [instantiate_component(Postprocessor, resolve_artifact(spec, export_path)) for spec in manifest.model.postprocessors]
 
     def _load_manifest(self) -> Manifest:
         """Load export manifest from ``manifest.json``.
