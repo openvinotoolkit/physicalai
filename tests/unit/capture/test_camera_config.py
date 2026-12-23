@@ -42,31 +42,27 @@ class TestUVCCameraConfig:
         assert wire["init_args"]["width"] == 640
 
     @pytest.mark.parametrize(
-        ("resolved", "expected"),
+        ("found", "expected"),
         [
-            (MagicMock(index=5), "/dev/video5"),  # replugged: the stored index 3 is stale
+            ("/dev/video5", "/dev/video5"),  # replugged: the stored index 3 is stale
             (None, "/dev/video3"),  # no match: fall back to the stored index
         ],
     )
-    def test_v4l2_backend_accepts_hardware_payload(self, resolved: MagicMock | None, expected: str) -> None:
+    def test_v4l2_backend_accepts_hardware_payload(self, found: str | None, expected: str) -> None:
         from physicalai.capture import UVCCamera
-        from physicalai.capture.cameras.uvc._omnicamera import OmniCamera, omni_camera
+        from physicalai.capture.cameras.uvc import v4l2
         from physicalai.capture.errors import CaptureError
 
-        resolve = patch.object(
-            OmniCamera,
-            "_resolve_open_target",
-            return_value=resolved,
-            side_effect=None if resolved else CaptureError("no match"),
+        camera = UVCCamera(device={"index": 3, "bus": "usb-1"}, backend="v4l2")
+        lookup = patch.object(
+            v4l2,
+            "find_v4l2_device",
+            return_value=found,
+            side_effect=None if found else CaptureError("no match"),
         )
-        with (
-            patch.object(sys, "platform", "linux"),
-            patch.object(omni_camera, "query", return_value=[]),
-            resolve,
-        ):
-            camera = UVCCamera(device={"index": 3, "bus": "usb-1"}, backend="v4l2")
+        with lookup, patch.object(camera._inner, "connect"):  # noqa: SLF001
+            camera.connect()
 
-        assert camera._device_path == expected  # noqa: SLF001
         assert camera._inner.device_id == expected  # noqa: SLF001
 
     def test_color_mode_enum_round_trips_as_string(self) -> None:
