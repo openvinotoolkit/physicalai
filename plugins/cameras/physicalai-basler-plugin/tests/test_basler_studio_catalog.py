@@ -13,6 +13,11 @@ if not hasattr(physicalai_studio_plugin, "CameraCatalogDefinition"):
     pytest.skip("requires physicalai-studio-plugin camera catalog API", allow_module_level=True)
 
 
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
 class _FakeRegistry:
     def __init__(self) -> None:
         self.definitions: list[object] = []
