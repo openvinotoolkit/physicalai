@@ -27,10 +27,9 @@ unchanged.
 | [physicalai-realsense-plugin](physicalai-realsense-plugin/README.md) | Intel RealSense RGB-D cameras                | `realsense`         |
 | [physicalai-basler-plugin](physicalai-basler-plugin/README.md)       | Basler industrial cameras through pypylon    | `basler`            |
 
-Each package has its own `pyproject.toml`, `src/`, and `tests/`. Camera plugins require
-Python 3.12+, like the Studio plugin SDK. Runtime itself still supports Python
-3.11, but its camera extras do not install these packages on 3.11. See each
-package's README for installation and device requirements.
+Each package has its own `pyproject.toml`, `src/`, and `tests/`, and supports
+Python 3.11+ alongside Physical AI Runtime. See each package's README for
+installation and device requirements.
 
 Studio catalog types are persisted identifiers, not necessarily Runtime factory
 tokens. For example, Studio uses `usb_camera` and `ipcam`, while

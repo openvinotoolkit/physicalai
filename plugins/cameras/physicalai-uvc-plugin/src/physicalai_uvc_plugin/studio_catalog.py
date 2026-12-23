@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 from itertools import starmap
-from typing import TYPE_CHECKING, Any, override
+from typing import TYPE_CHECKING, Any
 
 from physicalai_studio_plugin import (
     CameraCatalogDefinition,
@@ -18,6 +18,7 @@ from physicalai_studio_plugin import (
     camera_payload_ui,
 )
 from pydantic import BaseModel, ConfigDict, Field
+from typing_extensions import override
 
 from .frame_interval import fix_zero_frame_intervals
 

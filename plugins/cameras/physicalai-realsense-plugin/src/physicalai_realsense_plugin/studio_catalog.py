@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Literal, override
+from typing import TYPE_CHECKING, Literal
 
 from physicalai_studio_plugin import (
     CameraCatalogDefinition,
@@ -17,6 +17,7 @@ from physicalai_studio_plugin import (
     camera_payload_ui,
 )
 from pydantic import BaseModel, ConfigDict, Field
+from typing_extensions import override
 
 if TYPE_CHECKING:
     from physicalai_studio_plugin import CameraCatalogRegistry, CatalogCamera

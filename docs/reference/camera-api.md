@@ -5,7 +5,7 @@ Camera implementations are expected to inherit from `Camera`.
 ## Installing Camera Backends
 
 Camera drivers and their SDK dependencies live in optional camera plugins under
-`plugins/cameras/`. Install the backend you need (camera plugins require Python 3.12+):
+`plugins/cameras/`. Install the backend you need:
 
 | Backend   | Runtime extra           | Plugin package                |
 | --------- | ----------------------- | ----------------------------- |

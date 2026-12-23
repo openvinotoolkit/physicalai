@@ -59,10 +59,10 @@ pai = "physicalai.cli.main:main"
 [project.optional-dependencies]
 tests = ["pytest", "mypy"]
 notebooks = ["matplotlib", "matplotlib-inline", "ipykernel", "ipywidgets", "jupyterlab"]
-uvc = ["physicalai-uvc-plugin; python_version >= '3.12'"]
-ip = ["physicalai-ip-camera-plugin; python_version >= '3.12'"]
-realsense = ["physicalai-realsense-plugin; python_version >= '3.12'"]
-basler = ["physicalai-basler-plugin; python_version >= '3.12'"]
+uvc = ["physicalai-uvc-plugin"]
+ip = ["physicalai-ip-camera-plugin"]
+realsense = ["physicalai-realsense-plugin"]
+basler = ["physicalai-basler-plugin"]
 # Pin iceoryx2 exact version and sync with PhysicalAI Studio so
 # publishers and subscribers across processes/venvs can attach to each other.
 transport = ["iceoryx2==0.9.0", "eclipse-zenoh==1.9.0", "msgpack==1.2.3"]
@@ -86,23 +86,23 @@ robots = [
     "physicalai[so101]",
     "physicalai[trossen]",
 ]
-# First-party packages and camera/robot plugins require Python 3.12+, so on
-# 3.11 these extras install nothing. The Trossen plugin also requires
-# trossen-arm, which is distributed only for macOS and Linux.
+# First-party robot plugins require Python 3.12+, so on 3.11 those extras
+# install nothing. Camera plugins support Python 3.11+. The Trossen plugin also
+# requires trossen-arm, which is distributed only for macOS and Linux.
 # physicalai-lerobot-plugin is left out: it pulls in torch and downgrades shared
 # dependencies such as OpenCV.
 plugin-mujoco = ["physicalai-mujoco-plugin; python_version >= '3.12'"]
 plugin-rebot-b601 = ["physicalai-rebot-b601-plugin; python_version >= '3.12'"]
-plugin-realsense = ["physicalai-realsense-plugin; python_version >= '3.12'"]
+plugin-realsense = ["physicalai-realsense-plugin"]
 plugin-stararm = ["physicalai-stararm-plugin; python_version >= '3.12'"]
 plugin-openarm = ["physicalai-openarm-plugin; python_version >= '3.12'"]
 plugin-so101 = ["physicalai-so101-plugin; python_version >= '3.12' and python_version < '3.14'"]
 so101 = ["physicalai-so101-plugin; python_version >= '3.12' and python_version < '3.14'"]
 plugin-trossen = ["physicalai-trossen-plugin; python_version >= '3.12' and python_version < '3.14' and (sys_platform == 'darwin' or sys_platform == 'linux')"]
 trossen = ["physicalai-trossen-plugin; python_version >= '3.12' and python_version < '3.14' and (sys_platform == 'darwin' or sys_platform == 'linux')"]
-plugin-ip = ["physicalai-ip-camera-plugin; python_version >= '3.12'"]
-plugin-basler = ["physicalai-basler-plugin; python_version >= '3.12'"]
-plugin-uvc = ["physicalai-uvc-plugin; python_version >= '3.12'"]
+plugin-ip = ["physicalai-ip-camera-plugin"]
+plugin-basler = ["physicalai-basler-plugin"]
+plugin-uvc = ["physicalai-uvc-plugin"]
 
 [dependency-groups]
 dev = ["pytest", "mypy", "pyrefly", "ruff>=0.15.12", "prek", "physicalai-so101-plugin"]
