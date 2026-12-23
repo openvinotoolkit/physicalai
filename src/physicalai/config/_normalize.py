@@ -45,7 +45,7 @@ def validate_config(config: object, *, path: str = "") -> ValidatedConfigDict:
         ConfigError: If the mapping is malformed.
     """
     loc = format_path(path)
-    if not isinstance(config, dict):
+    if not isinstance(config, Mapping):
         msg = f"{loc}: config must be a mapping, got {type(config).__name__}"
         raise ConfigError(msg)
 
@@ -77,7 +77,7 @@ def validate_config(config: object, *, path: str = "") -> ValidatedConfigDict:
         if init_args is None:
             msg = f"{loc}: 'init_args' must be a mapping, got None"
             raise ConfigError(msg)
-    if not isinstance(init_args, dict):
+    if not isinstance(init_args, Mapping):
         msg = f"{loc}: 'init_args' must be a mapping, got {type(init_args).__name__}"
         raise ConfigError(msg)
     for key in init_args:
