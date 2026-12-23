@@ -533,6 +533,27 @@ class TestSharedCameraConstruction:
         assert derive_service_name(main) == derive_service_name(main)
         assert derive_service_name(main) != derive_service_name(sub)
 
+    def test_topic_camera_service_name_deterministic_and_distinct_per_endpoint(self) -> None:
+        wrist = {
+            "class_path": "physicalai_ros2_bridge_plugin.RosCamera",
+            "init_args": {"host": "localhost", "port": 9090, "topic": "/wrist/image_raw"},
+        }
+        static = {
+            "class_path": "physicalai_ros2_bridge_plugin.RosCamera",
+            "init_args": {"host": "localhost", "port": 9090, "topic": "/static/image_raw"},
+        }
+        remote = {
+            "class_path": "physicalai_ros2_bridge_plugin.RosCamera",
+            "init_args": {"host": "192.168.1.50", "port": 9090, "topic": "/wrist/image_raw"},
+        }
+        name = derive_service_name(wrist)
+        assert name.startswith("physicalai/camera/RosCamera/")
+        assert name.endswith("/frame")
+        assert "/" not in name.removeprefix("physicalai/camera/RosCamera/").removesuffix("/frame")
+        assert name == derive_service_name(wrist)
+        assert name != derive_service_name(static)
+        assert name != derive_service_name(remote)
+
     def test_identity_service_name_keys_on_whole_fingerprint(self) -> None:
         """No single field decides the name: a shared stale index or empty bus must not collide."""
 
