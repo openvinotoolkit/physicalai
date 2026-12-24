@@ -18,6 +18,21 @@ directory. This is intended for a trusted operator and does not confine the file
 Automation must not populate it from untrusted input unless the automation first applies an allowlist or its
 own base-directory containment policy.
 
+## Isolated environments are not a security sandbox
+
+`physicalai.isolate` prepares a separate Python environment and launches an entrypoint in a child process. The
+virtual environment isolates installed Python packages; it does not restrict filesystem, network, device, or
+operating-system privileges. The child does not inherit the host's `PYTHONPATH`, `PYTHONHOME`, or `VIRTUAL_ENV`;
+`VIRTUAL_ENV` and the front of `PATH` point at the prepared environment. Other environment variables pass through,
+so settings such as `LD_LIBRARY_PATH` still affect which native libraries the child loads. Neither the
+entrypoint script's folder nor the working directory is on the child's import path; a worker that spans several
+files must be a folder entrypoint (staged by `Worker` or with `__main__.py` for `run`/`start`), and only modules
+inside that folder are importable. `Worker` exchanges pickle-free, bounded `PAI1` frames over private `O_CLOEXEC`
+descriptors and verifies any required package version before importing plugin handler code. `uv sync` can execute
+package build backends, and the launched entrypoint runs with the privileges of the calling `physicalai` process.
+Full Git commit IDs and patch digests make sources reproducible; they do not establish that the code is safe.
+Prepare and run only projects and entrypoints you trust.
+
 ## Use only trusted, reviewed policies
 
 An exported policy package (`manifest.json` plus artifacts) runs with the same privileges as the
@@ -80,6 +95,18 @@ assume that transport decoding or an adapter's shape check validates numeric typ
 limits, timing, or all-or-nothing writes. Review and test each driver's guarantees before using it with
 hardware.
 
+`ActionLimitsCallback` (see [Add Runtime Callbacks](../how-to/runtime/add-runtime-callbacks.md#limit-outgoing-actions))
+adds an opt-in, driver-independent check for finite values, joint limits, and per-tick change. It is an
+in-process software guardrail, not a functional safety mechanism:
+
+- It runs in the same process as the policy and the other callbacks, and is disabled by removing it from the
+  `callbacks` list in the runtime config.
+- It only covers actions sent by the `RobotRuntime` control loop. Commands sent outside that loop, such as
+  `return_to_initial_state` during shutdown, are not checked.
+- Callbacks listed after it can change the action without being checked, so it must be listed last.
+
+Keep hardware limits, emergency stops, and driver-side checks in place.
+
 ## SharedCamera assumes trusted local processes
 
 `SharedCamera` uses iceoryx2 shared memory to distribute camera frames between local processes. It is distinct
@@ -93,8 +120,9 @@ or vulnerable.
 
 Callbacks registered with `RobotRuntime` (see
 [Add Runtime Callbacks](../how-to/runtime/add-runtime-callbacks.md)) can inspect and modify the
-action sent to the robot on every control tick. Currently, the runtime does not validate a callback's output before
-sending it to hardware.
+action sent to the robot on every control tick. The runtime does not validate a callback's output before
+sending it to hardware unless you add `ActionLimitsCallback` as the last callback, and even then it checks only
+finite values, joint limits, and per-tick change.
 
 Only register callbacks you wrote or have reviewed, especially any callback that can transform the outgoing
 action.

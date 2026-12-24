@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from physicalai.runtime.execution.async_execution import AsyncExecution
-from physicalai.runtime.execution.base import Execution, WorkerDiedError
+from physicalai.runtime.execution.base import Execution, ExecutionModeError, WorkerDiedError
 from physicalai.runtime.execution.queue import ActionQueue, ChunkedActionQueue
 from physicalai.runtime.execution.rtc import RTCExecution
 from physicalai.runtime.execution.rtc_queue import RTCActionQueue
@@ -17,6 +17,7 @@ __all__ = [
     "AsyncExecution",
     "ChunkedActionQueue",
     "Execution",
+    "ExecutionModeError",
     "RTCActionQueue",
     "RTCExecution",
     "SyncExecution",

@@ -65,20 +65,48 @@ and leaves the existing stream running.
 
 Camera instances are not thread-safe.
 
+## RealSense Depth Capture
+
+`RealSenseCamera` streams color only by default. Set `enable_depth=True` when
+constructing the camera to enable depth streaming and alignment to color:
+
+```python
+from physicalai.capture import RealSenseCamera
+
+with RealSenseCamera(serial_number="<serial>", enable_depth=True) as camera:
+    color, depth = camera.read_rgbd()
+```
+
+The same option works with `create_camera("realsense", ...)` and camera YAML
+recipes (`init_args.enable_depth: true`). Existing callers of `read_depth()` or
+`read_rgbd()` must opt in; these methods raise `CaptureError` when depth is disabled.
+`read()` and `read_latest()` continue to return color frames in both modes.
+`depth_width` and `depth_height` only configure an enabled depth stream; supplying
+dimensions alone does not enable depth. Color-only capture does not create an
+alignment processor or transfer unused depth frames over USB.
+
 ## Multi-Camera Synchronisation
 
 `read_cameras()` and `async_read_cameras()` read from multiple cameras concurrently:
 
 ```python
-from physicalai.capture import CaptureTimeoutError, read_cameras
+from physicalai.capture import (
+    CaptureSkewError,
+    CaptureTimeoutError,
+    read_cameras,
+)
 
 try:
-    synced = read_cameras(cameras, timeout=1.0)
+    synced = read_cameras(cameras, timeout=1.0, max_skew_ms=25.0)
     print(f"Skew: {synced.max_skew_ms:.2f}ms")
 except CaptureTimeoutError as exc:
     print(f"Read timed out: {exc}")
+except CaptureSkewError as exc:
+    print(f"Timestamp skew exceeded limit: {exc.skew_ms:.1f}ms > {exc.max_skew_ms:.1f}ms")
 ```
 
 - When given an empty mapping (`cameras={}`), both functions return `SyncedFrames(frames={}, max_skew_ms=0.0)`.
 - If one or more cameras do not return a frame within `timeout` seconds, `CaptureTimeoutError` is raised with the set of unresponsive cameras.
 - `timeout` must be positive; non-positive values raise `ValueError`.
+- `max_skew_ms` optionally defines the maximum allowable timestamp difference (in milliseconds) across captured frames. If the measured skew exceeds this threshold, `CaptureSkewError` is raised with `skew_ms` and `max_skew_ms` attributes.
+- `max_skew_ms` must be non-negative; negative values raise `ValueError`. If `None` (default), no skew enforcement is performed.

@@ -298,7 +298,52 @@ class TestDefaultDevice:
         result = adapter.default_device()
         assert isinstance(result, str)
 
-    def test_openvino_adapter_default_device(self) -> None:
-        """Test OpenVINOAdapter default_device returns 'CPU'."""
-        adapter = OpenVINOAdapter()
-        assert adapter.default_device() == "CPU"
+
+class TestOpenVINOAutoDevice:
+    """``device="auto"`` resolves through ``OpenVINOAdapter.default_device()``."""
+
+    @pytest.mark.parametrize(
+        ("devices", "discrete", "prop_err", "list_err", "expected"),
+        [
+            (["CPU", "GPU"], (), False, False, "GPU"),
+            (["CPU"], (), False, False, "CPU"),
+            (["CPU", "GPU.0", "GPU.1", "NPU"], (), False, False, "GPU.0"),
+            (["CPU", "GPU.0", "GPU.1", "NPU"], ("GPU.1",), False, False, "GPU.1"),
+            (["CPU", "NPU"], (), False, False, "CPU"),
+            ([], (), False, False, "CPU"),
+            (["CPU", "GPU.0", "GPU.1"], (), True, False, "GPU.0"),
+            ([], (), False, True, "CPU"),
+            ([], (), False, None, "CPU"),
+        ],
+    )
+    def test_selects_device_and_logs(
+        self,
+        devices: list[str],
+        discrete: tuple[str, ...],
+        prop_err: bool,
+        list_err: bool | None,
+        expected: str,
+    ) -> None:
+        if list_err is None:
+            fake_ov: object = None
+        else:
+            fake_ov = MagicMock()
+            if list_err:
+                fake_ov.Core.side_effect = RuntimeError("plugin init failed")
+            else:
+                core = MagicMock()
+                core.available_devices = devices
+                if prop_err:
+                    core.get_property.side_effect = RuntimeError("unsupported property")
+                else:
+                    core.get_property.side_effect = lambda d, _: "Type.DISCRETE" if d in discrete else "Type.INTEGRATED"
+                fake_ov.Core.return_value = core
+
+        messages: list[str] = []
+        handler_id = logger.add(messages.append, level="INFO", format="{message}")
+        try:
+            with patch.dict("sys.modules", {"openvino": fake_ov}):
+                assert OpenVINOAdapter().default_device() == expected
+        finally:
+            logger.remove(handler_id)
+        assert any(f"'auto' chose {expected}" in m for m in messages)

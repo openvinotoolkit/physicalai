@@ -1,19 +1,25 @@
-## Summary
+## Goal
 
--
+<!-- 1-3 sentences: the problem, the chosen approach, and explicit non-goals when scope boundaries matter.
+State the point first in active voice. Link the tracked issue or design doc (`Fixes #123`; required for external PRs — see `CONTRIBUTING.md`). -->
 
-## Why
+## Concept
 
--
+<!-- Delete for trivial fixes. Explain the idea, not a file-by-file diff — include only what adds distinct signal:
+- ASCII diagram (`text` fence) for module boundaries, ownership, or data flow (Mermaid only when sequence/state semantics need it).
+- For code/API/CLI changes: pseudocode, minimal usage, or a before/after snippet in a language-tagged fence (e.g. `python`, `bash`); skip when there is no code contract or the diagram already covers it.
+- Single-line bullets for non-obvious invariants or tradeoffs. -->
 
-## Validation
+## Verification & Regressions
 
--
+<!-- Report ONLY evidence GitHub CI does not produce. Delete this section if CI is sufficient.
+See `CONTRIBUTING.md` for verification tiers (CI / simulation / target hardware).
+Leave lint, type-check, build, and standard unit-test status to GitHub Checks — no CI pass/fail tables.
+Include:
+- Latency, throughput, memory, or numerical parity deltas (before vs. after, tolerances, target device).
+- Hardware-in-the-loop runs (robot arm, camera SDK) or non-CI accelerator/full-matrix runs (Intel GPU/NPU, `-m slow`, full `ov_smoke`).
+- Explicit gaps: devices, adapters, or robots NOT verified in this PR. -->
 
-## Breaking changes
+## Follow-ups
 
-- None
-
-## Related issues
-
-- Closes #
+<!-- Optional — delete if none. Next PRs, Studio/upstream dependencies, or breaking/migration notes. -->

@@ -221,6 +221,22 @@ class TestPi05PreprocessorNoise:
         second = prep(_make_inputs())[NOISE]
         assert not np.array_equal(first, second)
 
+    def test_reused_inputs_get_fresh_noise(self) -> None:
+        prep = Pi05Preprocessor(image_resolution=(64, 64), noise_shape=(50, 32), seed=0)
+        inputs = _make_inputs()
+        original = copy.deepcopy(inputs)
+
+        first = prep(inputs)
+        second = prep(inputs)
+
+        assert NOISE not in inputs
+        assert not np.array_equal(first[NOISE], second[NOISE])
+        np.testing.assert_array_equal(first[IMAGES], second[IMAGES])
+        assert first[TASK] == second[TASK]
+        assert inputs.keys() == original.keys()
+        for key in original:
+            np.testing.assert_array_equal(inputs[key], original[key])
+
     def test_noise_is_standard_normal(self) -> None:
         prep = Pi05Preprocessor(image_resolution=(64, 64), noise_shape=(50, 32), seed=0)
         noise = np.concatenate([prep(_make_inputs())[NOISE].ravel() for _ in range(20)])

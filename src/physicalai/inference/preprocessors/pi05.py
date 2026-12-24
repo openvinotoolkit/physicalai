@@ -26,10 +26,11 @@ class Pi05Preprocessor(Preprocessor):
     Tokenization is handled separately (e.g. by ``HFTokenizer``).
 
     When ``noise_shape`` is set, it also draws the flow-matching start noise,
-    ``N(0, 1)`` of shape ``(batch, *noise_shape)``, fresh on every call. Exports
-    take the noise as a graph input because OpenVINO's GPU plugin returns the
-    same values from in-graph random ops on every call. Noise already present
-    in the inputs is kept, which makes a run reproducible.
+    ``N(0, 1)`` of shape ``(batch, *noise_shape)``, fresh on every call. This
+    supports exports with an explicit noise input, including those exported to
+    work around repeated GPU random values before OpenVINO 2026.5. Such exports
+    still require external noise on newer runtimes. Noise already present in
+    the inputs is kept, which makes a run reproducible.
 
     Args:
         image_resolution: Target (height, width) for images.
@@ -62,13 +63,14 @@ class Pi05Preprocessor(Preprocessor):
                 (numpy array of shape ``(batch, state_dim)``).
 
         Returns:
-            Updated dict with:
+            A shallow copy of the inputs with:
             - ``images``: stacked ``(n_cameras, batch, C, H, W)`` float32 array
             - ``image_masks``: stacked ``(n_cameras, batch)`` bool array
             - ``task``: list of formatted prompt strings
             - ``noise``: ``(batch, *noise_shape)`` float32 array, when
               ``noise_shape`` is set and the inputs carry no noise
         """
+        inputs = inputs.copy()
         # --- images ---
         images, img_masks = self._preprocess_images(inputs)
 

@@ -10,7 +10,7 @@ import time
 from typing import TYPE_CHECKING, Any, cast
 
 from physicalai.config import export_config
-from physicalai.runtime.execution.base import NOT_STARTED, Execution
+from physicalai.runtime.execution.base import NOT_STARTED, Execution, check_export_mode
 
 if TYPE_CHECKING:
     from physicalai.inference.model import InferenceModel
@@ -25,15 +25,15 @@ class SyncExecution(Execution):
     def __init__(
         self,
         *,
-        request_threshold: float = 0.5,
+        request_threshold: float = 0.0,
     ) -> None:
         """Configure synchronous execution.
 
         Args:
-            request_threshold: Re-infer when queue drops below this fraction
-                of chunk_size. E.g. 0.5 means re-infer after consuming half
-                the chunk (discards the stale tail). Set to 0.0 to drain
-                the entire chunk before re-inferring.
+            request_threshold: Re-infer when the queue drops below this fraction
+                of the chunk size. The default (0.0) drains the entire chunk before
+                re-inferring. Set a higher value to replan earlier and replace the
+                remaining actions.
         """
         self._model: InferenceModel | None = None
         self._queue: ChunkedActionQueue | None = None
@@ -46,7 +46,15 @@ class SyncExecution(Execution):
         self._session_id: str = ""
 
     def start(self, model: InferenceModel, action_queue: ActionQueue) -> None:
-        """Bind model and queue, and start a fresh inference count for this run."""
+        """Bind model and queue, and start a fresh inference count for this run.
+
+        Raises:
+            ExecutionModeError: If the model was exported with real-time chunking (RTC), its manifest
+                lists only some of the RTC inputs, or its graph takes other RTC inputs than its manifest
+                lists. A refused start() raises before changing anything, so the execution stays exactly as
+                it was.
+        """  # noqa: DOC502 — raised by check_export_mode(), but callers see it here.
+        check_export_mode(model, type(self).__name__, rtc=False)
         self._model = model
         self._queue = cast("ChunkedActionQueue", action_queue)
         self._inference_count = 0

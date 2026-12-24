@@ -74,6 +74,14 @@ class RuntimeAdapter(ABC):
             List of output tensor names
         """
 
+    def reset(self) -> None:  # noqa: B027  # Optional hook with a no-op default.
+        """Reset stateful adapter buffers between episodes.
+
+        :class:`~physicalai.inference.model.InferenceModel` calls this on every
+        :meth:`~physicalai.inference.model.InferenceModel.reset`. The default
+        holds no per-episode state.
+        """
+
     def close(self) -> None:  # noqa: B027  # Optional hook with a no-op default.
         """Release resources such as worker processes or device memory.
 
@@ -88,6 +96,14 @@ class RuntimeAdapter(ABC):
             Default device name ('cpu', 'GPU', etc.)
         """
         return "cpu"
+
+    def fallback_device(self) -> str | None:  # noqa: PLR6301
+        """Get the device to retry on when the device ``default_device()`` picked fails to load.
+
+        Returns:
+            A device name, or None when there is nothing safer to fall back to.
+        """
+        return None
 
     def __repr__(self) -> str:
         """Return string representation of the adapter."""

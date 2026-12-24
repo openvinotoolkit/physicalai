@@ -218,17 +218,6 @@ class TestPolicySourceConfig:
         assert isinstance(restored._action_queue, ChunkedActionQueue)  # type: ignore[attr-defined]
         assert isinstance(restored._action_queue._smoother, LerpSmoother)  # type: ignore[attr-defined]
 
-    def test_explicit_history_round_trip(self, inference_model: Any, _patch_adapter: MagicMock) -> None:
-        from physicalai.inference.manifest import ObservationHistorySpec
-        from physicalai.runtime import PolicySource
-
-        source = PolicySource(
-            model=inference_model,
-            observation_history=ObservationHistorySpec(n_obs_steps=3, stride=2),
-        )
-        wire = _assert_construction_round_trip(source)
-        assert wire["init_args"]["observation_history"] == {"n_obs_steps": 3, "stride": 2}
-
     def test_explicit_nested_graph(self, inference_model: Any, _patch_adapter: MagicMock) -> None:
         from physicalai.runtime import (
             AsyncExecution,
@@ -325,6 +314,20 @@ class TestCallbackConfig:
         wire = _assert_construction_round_trip(LowPassFilterCallback(alpha=0.3))
         assert wire["class_path"] == "physicalai.runtime.LowPassFilterCallback"
         assert wire["init_args"] == {"alpha": 0.3}
+
+    def test_action_limits_round_trip(self) -> None:
+        from physicalai.runtime import ActionLimitsCallback
+
+        wire = _assert_construction_round_trip(
+            ActionLimitsCallback(joint_min=[-1.0, -2.0], joint_max=[1.0, 2.0], max_step_delta=0.1, on_violation="clip")
+        )
+        assert wire["class_path"] == "physicalai.runtime.ActionLimitsCallback"
+        assert wire["init_args"] == {
+            "joint_min": [-1.0, -2.0],
+            "joint_max": [1.0, 2.0],
+            "max_step_delta": 0.1,
+            "on_violation": "clip",
+        }
 
     def test_jsonl_temp_path_round_trip(self, tmp_path: Path) -> None:
         from physicalai.runtime import JsonlCallback

@@ -41,12 +41,33 @@ class TestUVCCameraConfig:
         assert wire["init_args"]["backend"] == "v4l2"
         assert wire["init_args"]["width"] == 640
 
-    def test_v4l2_backend_accepts_hardware_payload(self) -> None:
+    @pytest.mark.parametrize(
+        ("resolved", "expected"),
+        [
+            (MagicMock(index=5), "/dev/video5"),  # replugged: the stored index 3 is stale
+            (None, "/dev/video3"),  # no match: fall back to the stored index
+        ],
+    )
+    def test_v4l2_backend_accepts_hardware_payload(self, resolved: MagicMock | None, expected: str) -> None:
         from physicalai.capture import UVCCamera
+        from physicalai.capture.cameras.uvc._omnicamera import OmniCamera, omni_camera
+        from physicalai.capture.errors import CaptureError
 
-        camera = UVCCamera(device={"index": 3, "bus": "usb-1"}, backend="v4l2")
+        resolve = patch.object(
+            OmniCamera,
+            "_resolve_open_target",
+            return_value=resolved,
+            side_effect=None if resolved else CaptureError("no match"),
+        )
+        with (
+            patch.object(sys, "platform", "linux"),
+            patch.object(omni_camera, "query", return_value=[]),
+            resolve,
+        ):
+            camera = UVCCamera(device={"index": 3, "bus": "usb-1"}, backend="v4l2")
 
-        assert camera._inner.device_id == "/dev/video3"  # noqa: SLF001
+        assert camera._device_path == expected  # noqa: SLF001
+        assert camera._inner.device_id == expected  # noqa: SLF001
 
     def test_color_mode_enum_round_trips_as_string(self) -> None:
         from physicalai.capture import UVCCamera
@@ -131,6 +152,16 @@ class TestRealSenseCameraConfig:
             "height": 480,
             "fps": 30,
         }
+
+    @pytest.mark.parametrize("enable_depth", [False, True])
+    def test_depth_opt_in_round_trip(self, mock_pyrealsense2: MagicMock, enable_depth: bool) -> None:
+        from physicalai.capture.cameras.realsense import RealSenseCamera
+
+        camera = RealSenseCamera(serial_number="SN123", enable_depth=enable_depth, depth_width=848, depth_height=480)
+        wire = _assert_construction_round_trip(camera)
+        assert wire["init_args"]["enable_depth"] is enable_depth
+        assert wire["init_args"]["depth_width"] == 848
+        assert wire["init_args"]["depth_height"] == 480
 
 
 @pytest.fixture

@@ -27,7 +27,10 @@ class InferenceFeatureDtype(StrEnum):
     """Data type of an :class:`InferenceFeature`."""
 
     FLOAT32 = "float32"
+    FLOAT16 = "float16"
+    UINT8 = "uint8"
     INT64 = "int64"
+    BOOL = "bool"
     STRING = "string"
 
     @classmethod
@@ -42,8 +45,12 @@ class InferenceFeatureDtype(StrEnum):
         mapping = {
             "float32": cls.FLOAT32,
             "float": cls.FLOAT32,
+            "float16": cls.FLOAT16,
+            "half": cls.FLOAT16,
+            "uint8": cls.UINT8,
             "int64": cls.INT64,
             "long": cls.INT64,
+            "bool": cls.BOOL,
         }
         try:
             return mapping[name]
@@ -61,7 +68,11 @@ class InferenceFeatureDtype(StrEnum):
         """
         mapping = {
             "float32": cls.FLOAT32,
+            "float16": cls.FLOAT16,
+            "uint8": cls.UINT8,
             "int64": cls.INT64,
+            "bool": cls.BOOL,
+            "bool_": cls.BOOL,
             "str": cls.STRING,
             "str_": cls.STRING,
             "bytes": cls.STRING,

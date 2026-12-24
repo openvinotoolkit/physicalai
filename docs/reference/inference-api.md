@@ -19,6 +19,12 @@ InferenceModel(
 The model can be constructed directly from an export directory or nested in a
 trusted workflow `Config`.
 
+## Device selection
+
+- **OpenVINO (`device="auto"`)**: picks a discrete Intel GPU, then an integrated GPU, then `CPU` (never `NPU`), and logs the choice; if compiling on the GPU fails, it warns and falls back to `CPU`.
+- **ONNX Runtime (`device="auto"`)**: uses `cpu`.
+- An explicit `device` (e.g. `"CPU"`, `"GPU"`, `"NPU"`) is never replaced; load failures raise.
+
 ## Constructors
 
 ```python
@@ -87,6 +93,11 @@ observation = {
 The expected keys and shapes come from the exported package and its preprocessing pipeline.
 
 Direct inference requires complete observation windows; see [observation history](manifest-schema.md#observation-history) for runtime collection.
+
+When the export declares one `STATE` input feature, `InferenceModel` checks the last axis of the observation's state
+against the width the policy was trained on before running the pipeline. A different width raises `ValueError` with
+both numbers, which usually means the robot is set up differently from the one that recorded the training data, for
+example positions plus velocities instead of positions only.
 
 ## Remote Inference
 

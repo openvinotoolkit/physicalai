@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -452,6 +452,31 @@ class TestLowPassFilterCallback:
             runtime.run(duration_s=0.1)
 
         np.testing.assert_allclose(robot.send_action.call_args_list[0].args[0], np.zeros(3))
+
+
+class TestActionLimitsCallback:
+    def test_unsafe_action_stops_the_run_before_it_is_sent(self) -> None:
+        from physicalai.runtime import ActionLimitsCallback
+
+        source = FakeActionSource(next_action=np.array([0.0, np.nan, 0.0], dtype=np.float32))
+        runtime, robot = _stop_runtime(action_source=source, callbacks=[ActionLimitsCallback()])
+
+        with _frozen_time(), pytest.raises(ValueError, match="non-finite"):
+            runtime.run(duration_s=0.5)
+
+        robot.send_action.assert_not_called()
+
+    def test_clip_mode_sends_the_clipped_action(self) -> None:
+        from physicalai.runtime import ActionLimitsCallback
+
+        source = FakeActionSource(next_action=np.array([2.0, -2.0, 0.5], dtype=np.float32))
+        safety = ActionLimitsCallback(joint_min=-1.0, joint_max=1.0, on_violation="clip")
+        runtime, robot = _stop_runtime(action_source=source, callbacks=[safety])
+
+        with _frozen_time():
+            runtime.run(duration_s=0.1)
+
+        np.testing.assert_allclose(robot.send_action.call_args_list[0].args[0], [1.0, -1.0, 0.5])
 
 
 class _ConfigFakeRobot:
@@ -1549,3 +1574,214 @@ class TestReturnToInitialState:
         assert steps == 3
         assert robot.send_action.call_count == 4
         assert runtime.last_run_reason == "duration_elapsed"
+
+
+class TestPolicySourceTaskSwitch:
+    def test_set_task_default_preserves_queue_and_flush_queue_clears_immediately(self) -> None:
+        model = MagicMock()
+        model.predict_action_chunk.side_effect = lambda obs: np.full(
+            (4, 3),
+            1.0 if obs.get(TASK) == ["pick"] else 2.0,
+            dtype=np.float32,
+        )
+        source = PolicySource(model=model, execution=SyncExecution(request_threshold=0.0), task="pick")
+        source.connect(bus=_CallbackBus([]), session_id="subtask")
+        obs = FakeRobotObservation(
+            joint_positions=np.zeros(3, dtype=np.float32),
+            timestamp=0.0,
+            sensor_data=None,
+            images=None,
+        )
+        try:
+            a0 = source.update(obs, {}, step=0)
+            np.testing.assert_array_equal(a0, np.full(3, 1.0, dtype=np.float32))
+            assert source.action_queue.remaining == 3
+
+            # Default flush_queue=False keeps remaining actions queued.
+            source.set_task("place")
+            assert source.action_queue.remaining == 3
+            a1 = source.update(obs, {}, step=1)
+            np.testing.assert_array_equal(a1, np.full(3, 1.0, dtype=np.float32))
+            assert source.action_queue.remaining == 2
+
+            # Opting into flush_queue=True drops the stale queue immediately and preserves session pop count.
+            source.set_task("drop", flush_queue=True)
+            assert source.action_queue.remaining == 0
+            assert source.action_queue.total_pops == 2
+            a2 = source.update(obs, {}, step=2)
+            np.testing.assert_array_equal(a2, np.full(3, 2.0, dtype=np.float32))
+            assert source.action_queue.total_pops == 3
+        finally:
+            source.disconnect()
+
+    def test_set_task_flush_queue_invalidates_inflight_async_chunk(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+        calls = 0
+
+        def predict(obs: dict[str, Any]) -> np.ndarray:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                entered.set()
+                assert release.wait(timeout=5.0)
+            val = 1.0 if obs.get(TASK) == ["old"] else 2.0
+            return np.full((4, 3), val, dtype=np.float32)
+
+        model = MagicMock()
+        model.predict_action_chunk.side_effect = predict
+        execution = AsyncExecution(request_threshold=0.75)
+        source = PolicySource(model=model, execution=execution, task="old")
+        source.connect(bus=_CallbackBus([]), session_id="async-subtask")
+        obs = FakeRobotObservation(
+            joint_positions=np.zeros(3, dtype=np.float32),
+            timestamp=0.0,
+            sensor_data=None,
+            images=None,
+        )
+        try:
+            source.update(obs, {}, step=0)  # warms up ("old"), pops 1 (remaining=3)
+            source.update(obs, {}, step=1)  # 3 not < 3, pops 1 (remaining=2)
+            source.update(obs, {}, step=2)  # 2 < 3 -> triggers async "old", pops 1 (remaining=1)
+            assert entered.wait(timeout=5.0)
+
+            source.set_task("new", flush_queue=True)
+            assert source.action_queue.remaining == 0
+
+            release.set()
+            # Give the background worker a moment to finish and discard the invalidated "old" chunk.
+            deadline = time.monotonic() + 2.0
+            while execution._running_inference and time.monotonic() < deadline:  # noqa: SLF001
+                time.sleep(0.005)
+            assert source.action_queue.remaining == 0
+
+            # Next update holds 1.0 unless the background worker finishes "new" before pop().
+            step3_action = source.update(obs, {}, step=3)
+            old_action = np.full(3, 1.0, dtype=np.float32)
+            new_action = np.full(3, 2.0, dtype=np.float32)
+            assert np.array_equal(step3_action, old_action) or np.array_equal(step3_action, new_action)
+            deadline = time.monotonic() + 2.0
+            while source.action_queue.remaining == 0 and time.monotonic() < deadline:
+                time.sleep(0.005)
+            fresh = source.update(obs, {}, step=4)
+            np.testing.assert_array_equal(fresh, new_action)
+        finally:
+            release.set()
+            source.disconnect()
+
+    def test_set_task_flush_queue_before_first_update_rewarms_cleanly(self) -> None:
+        model = MagicMock()
+        model.predict_action_chunk.side_effect = lambda obs: np.full(
+            (4, 3),
+            1.0 if obs.get(TASK) == ["old"] else 2.0,
+            dtype=np.float32,
+        )
+        source = PolicySource(model=model, execution=AsyncExecution(), task="old")
+        source.connect(bus=_CallbackBus([]), session_id="pre-step-flush")
+        obs = FakeRobotObservation(
+            joint_positions=np.zeros(3, dtype=np.float32),
+            timestamp=0.0,
+            sensor_data=None,
+            images=None,
+        )
+        try:
+            source.warmup(source.to_model_input(obs, {}))
+            source.set_task("new", flush_queue=True)
+            assert source.action_queue.remaining == 0
+            action = source.update(obs, {}, step=0)
+            np.testing.assert_array_equal(action, np.full(3, 2.0, dtype=np.float32))
+        finally:
+            source.disconnect()
+
+    def test_set_task_flush_queue_with_rtc_execution_clears_dual_track_queue(self) -> None:
+        from physicalai.inference.data.features import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
+        from physicalai.runtime import RTCActionQueue, RTCExecution
+
+        class _RTCStubModel:
+            input_features = [
+                InferenceFeature(InferenceFeatureType.STATE, (3,), "state", InferenceFeatureDtype.FLOAT32),
+                *(
+                    InferenceFeature(InferenceFeatureType.COMMON, (), name, InferenceFeatureDtype.FLOAT32)
+                    for name in ("prev_chunk_left_over", "inference_delay", "max_guidance_weight", "execution_horizon")
+                ),
+            ]
+            chunk_size = 4
+
+            def __call__(self, inputs: dict[str, Any]) -> dict[str, np.ndarray]:
+                val = 1.0 if inputs.get(TASK) == ["old"] else 2.0
+                return {"action": np.full((1, 4, 3), val, dtype=np.float32)}
+
+            def reset(self) -> None:
+                pass
+
+        queue = RTCActionQueue()
+        source = PolicySource(
+            model=cast(InferenceModel, _RTCStubModel()),
+            execution=RTCExecution(chunk_size=4, execution_horizon=2, fps=30.0, queue_threshold=2),
+            action_queue=queue,
+            task="old",
+        )
+        source.connect(bus=_CallbackBus([]), session_id="rtc-subtask")
+        obs = FakeRobotObservation(
+            joint_positions=np.zeros(3, dtype=np.float32),
+            timestamp=0.0,
+            sensor_data=None,
+            images=None,
+        )
+        try:
+            first = source.update(obs, {}, step=0)
+            np.testing.assert_array_equal(first, np.full(3, 1.0, dtype=np.float32))
+            assert queue.remaining == 3
+
+            source.set_task("new", flush_queue=True)
+            assert queue.remaining == 0
+            assert queue.get_left_over() is None
+        finally:
+            source.disconnect()
+
+    def test_set_task_flush_queue_rejects_unsupported_execution_without_mutating_state(self) -> None:
+        class LegacyExecution(Execution):
+            def start(self, model: Any, action_queue: Any) -> None:
+                self.model = model
+                self.queue = action_queue
+
+            def maybe_request(self, observation: dict[str, Any]) -> None:
+                pass
+
+            def warmup(self, sample_observation: dict[str, Any]) -> None:
+                self.queue.push_chunk(self.model.predict_action_chunk(sample_observation))
+
+            def stop(self) -> None:
+                pass
+
+            @property
+            def chunk_size(self) -> int:
+                return 4
+
+        model = MagicMock()
+        model.predict_action_chunk.return_value = np.ones((4, 3), dtype=np.float32)
+        source = PolicySource(model=model, execution=LegacyExecution(), task="old")
+        source.connect(bus=_CallbackBus([]), session_id="legacy-flush")
+        obs = FakeRobotObservation(
+            joint_positions=np.zeros(3, dtype=np.float32),
+            timestamp=0.0,
+            sensor_data=None,
+            images=None,
+        )
+        try:
+            source.update(obs, {}, step=0)
+            remaining = source.action_queue.remaining
+            assert remaining == 3
+
+            with pytest.raises(RuntimeError, match="does not support safe queue flush"):
+                source.set_task("new", flush_queue=True)
+
+            assert source._task == "old"  # noqa: SLF001
+            assert source.action_queue.remaining == remaining
+
+            # Non-flushing set_task still updates the task without requiring reset().
+            source.set_task("next")
+            assert source._task == "next"  # noqa: SLF001
+            assert source.action_queue.remaining == remaining
+        finally:
+            source.disconnect()

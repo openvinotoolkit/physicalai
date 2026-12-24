@@ -926,6 +926,23 @@ def test_string_lists_remain_msgpack_strings_and_other_arrays_are_raw() -> None:
     np.testing.assert_array_equal(inputs["state"], [1, 2])
 
 
+@pytest.mark.parametrize("flag", [True, np.bool_(True), np.array([False, True])[1]])
+def test_bool_scalar_inputs_are_sent_as_zero_dimensional_bool_arrays(flag: object) -> None:
+    payload = encode_predict_request(
+        {"gripper_closed": flag},
+        seq=3,
+        budget_ms=1000,
+        image_codec="raw",
+        jpeg_quality=90,
+        max_image_side=None,
+    )
+    _, inputs = decode_predict_request(payload)
+
+    assert inputs["gripper_closed"].dtype == np.bool_
+    assert inputs["gripper_closed"].shape == ()
+    assert inputs["gripper_closed"].item() is True
+
+
 def test_request_decoder_rejects_oversized_and_non_numeric_arrays() -> None:
     payload = encode_predict_request(
         {"state": np.zeros(1024, dtype=np.float32)},

@@ -40,9 +40,27 @@ class _CallbackBus:
 
     def __init__(self, callbacks: Sequence[Any]) -> None:
         self._callbacks = list(callbacks)
+        self._warn_on_unchecked_transforms()
         self._inference_queue: deque[InferenceEvent] = deque(maxlen=_INFERENCE_QUEUE_MAXLEN)
         self._close_lock = threading.Lock()
         self._closed = False
+
+    def _warn_on_unchecked_transforms(self) -> None:
+        """Warn when an ``on_action_ready`` callback runs after one that must run last.
+
+        Callbacks such as ``ActionLimitsCallback`` set ``_must_run_last``: a later
+        callback could change the action again after it was checked.
+        """
+        for index, cb in enumerate(self._callbacks):
+            if not getattr(cb, "_must_run_last", False):
+                continue
+            later = [c for c in self._callbacks[index + 1 :] if callable(getattr(c, "on_action_ready", None))]
+            if later:
+                logger.warning(
+                    "%s should be the last callback: %s run after it and their actions are not checked",
+                    type(cb).__name__,
+                    ", ".join(type(c).__name__ for c in later),
+                )
 
     def emit_tick(self, event: TickEvent) -> None:
         self._drain_inference()
