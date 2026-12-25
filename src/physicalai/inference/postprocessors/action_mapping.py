@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 _BINARIZE_THRESHOLD = 0.5
+_STATE_HISTORY_NDIM = 3
 _VALID_GRIPPER_MODES = frozenset({
     "passthrough",
     "invert",
@@ -105,6 +106,8 @@ class ActionMappingPostprocessor(Postprocessor):
             if state is None:
                 msg = "delta_to_absolute_dims requires 'state' or 'observation.state' in observation context"
                 raise ValueError(msg)
+            if state.ndim == _STATE_HISTORY_NDIM:
+                state = state[:, -1, :]
             dims = list(self.delta_to_absolute_dims)
             state_dims = state[..., dims]
             if action.ndim == state.ndim + 1:

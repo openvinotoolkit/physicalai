@@ -147,6 +147,30 @@ def test_action_mapping_postprocessor_delta_broadcasts_over_action_chunk() -> No
     assert np.allclose(out, expected)
 
 
+def test_action_mapping_postprocessor_delta_uses_latest_obs_history_step() -> None:
+    proc = ActionMappingPostprocessor(delta_to_absolute_dims=(0, 1))
+    # B=2, n_obs=2, D=3 state history: must use latest step ([:, -1, :]) for (B=2, T=2, D=3) chunk
+    obs_history = np.array(
+        [
+            [[0.0, 0.0, 0.0], [1.0, 10.0, 0.0]],
+            [[0.0, 0.0, 0.0], [2.0, 20.0, 0.0]],
+        ],
+        dtype=np.float32,
+    )
+    proc.set_observation_context({"state": obs_history})
+    chunk = np.full((2, 2, 3), 0.5, dtype=np.float32)
+    out = proc({"action": chunk})["action"]
+
+    expected = np.array(
+        [
+            [[1.5, 10.5, 0.5], [1.5, 10.5, 0.5]],
+            [[2.5, 20.5, 0.5], [2.5, 20.5, 0.5]],
+        ],
+        dtype=np.float32,
+    )
+    assert np.allclose(out, expected)
+
+
 def test_inference_model_passes_raw_observation_to_postprocessor() -> None:
     class _MutateStatePreprocessor(Preprocessor):
         def __call__(self, inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
@@ -163,7 +187,7 @@ def test_inference_model_passes_raw_observation_to_postprocessor() -> None:
     model.preprocessors = [_MutateStatePreprocessor()]
     model.postprocessors = [ActionMappingPostprocessor(delta_to_absolute_dims=(0,))]
     model.adapter = type("_DummyAdapter", (), {"input_names": []})()
-    model.runner = _DummyRunner()
+    model.runner = _DummyRunner()  # pyrefly: ignore[bad-assignment]
     model._trained_state = None
     model._camera_order = []
     model._input_features = []
