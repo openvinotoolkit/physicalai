@@ -7,6 +7,7 @@ Postprocessors transform inference outputs after the runner returns.
 """
 
 from physicalai.inference.postprocessors.action_chunk_trimmer import ActionChunkTrimmer
+from physicalai.inference.postprocessors.action_mapping import ActionMappingPostprocessor
 from physicalai.inference.postprocessors.action_normalizer import ActionNormalizer
 from physicalai.inference.postprocessors.base import Postprocessor
 from physicalai.inference.postprocessors.binary_gripper import BinaryGripperPostprocessor
@@ -17,6 +18,7 @@ from physicalai.inference.postprocessors.xr0 import XR0Postprocessor
 
 __all__ = [
     "ActionChunkTrimmer",
+    "ActionMappingPostprocessor",
     "ActionNormalizer",
     "BinaryGripperPostprocessor",
     "JointFramePostprocessor",
