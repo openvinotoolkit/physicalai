@@ -70,6 +70,9 @@ class ImageTransformPreprocessor(Preprocessor):
 
         Returns:
             A shallow copy of *inputs* with configured image keys transformed.
+
+        Raises:
+            KeyError: If any configured key in ``self.keys`` is missing from *inputs*.
         """
         if not self.keys:
             return dict(inputs)
@@ -77,7 +80,8 @@ class ImageTransformPreprocessor(Preprocessor):
         outputs = dict(inputs)
         for key in self.keys:
             if key not in outputs:
-                continue
+                msg = f"ImageTransformPreprocessor expected key {key!r} in inputs"
+                raise KeyError(msg)
             outputs[key] = self._transform_array(np.asarray(outputs[key]))
         return outputs
 
@@ -106,16 +110,23 @@ class ImageTransformPreprocessor(Preprocessor):
 
         Returns:
             Transposed array view, or *arr* unchanged.
+
+        Raises:
+            ValueError: If *arr* does not have the expected number of dimensions for ``self.layout``.
         """
-        if self.layout == "BCHW_to_BHWC" and arr.ndim == _IMAGE_4D:
+        if self.layout is None:
+            return arr
+        expected_ndim = _IMAGE_4D if self.layout in {"BCHW_to_BHWC", "BHWC_to_BCHW"} else _IMAGE_3D
+        if arr.ndim != expected_ndim:
+            msg = f"Layout {self.layout!r} requires a {expected_ndim}D array, got {arr.ndim}D"
+            raise ValueError(msg)
+        if self.layout == "BCHW_to_BHWC":
             return np.transpose(arr, (0, 2, 3, 1))
-        if self.layout == "BHWC_to_BCHW" and arr.ndim == _IMAGE_4D:
+        if self.layout == "BHWC_to_BCHW":
             return np.transpose(arr, (0, 3, 1, 2))
-        if self.layout == "CHW_to_HWC" and arr.ndim == _IMAGE_3D:
+        if self.layout == "CHW_to_HWC":
             return np.transpose(arr, (1, 2, 0))
-        if self.layout == "HWC_to_CHW" and arr.ndim == _IMAGE_3D:
-            return np.transpose(arr, (2, 0, 1))
-        return arr
+        return np.transpose(arr, (2, 0, 1))
 
     def _convert_dtype(self, arr: np.ndarray) -> np.ndarray:
         """Convert image dtype and value range when ``self.dtype`` is configured.

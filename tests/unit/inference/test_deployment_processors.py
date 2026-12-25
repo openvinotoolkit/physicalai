@@ -79,6 +79,12 @@ def test_image_transform_preprocessor_rejects_invalid_options() -> None:
     with pytest.raises(ValueError, match="Unsupported dtype"):
         ImageTransformPreprocessor(keys=["cam"], dtype="int16")
 
+    bchw_proc = ImageTransformPreprocessor(keys=["cam"], layout="BCHW_to_BHWC")
+    with pytest.raises(ValueError, match="requires a 4D array"):
+        bchw_proc({"cam": np.zeros((3, 4, 4), dtype=np.uint8)})
+    with pytest.raises(KeyError, match="expected key 'cam'"):
+        bchw_proc({"other": np.zeros((1, 3, 4, 4), dtype=np.uint8)})
+
 
 def test_action_mapping_postprocessor_unpads_reorders_and_gripper_modes() -> None:
     raw = np.arange(10, dtype=np.float32).reshape(1, 10)
@@ -115,6 +121,55 @@ def test_action_mapping_postprocessor_delta_to_absolute_clip_and_finite() -> Non
 
     with pytest.raises(ValueError, match="Non-finite"):
         proc({"action": np.array([[np.nan, 0.0, 0.0]], dtype=np.float32)})
+
+    no_ctx = ActionMappingPostprocessor(delta_to_absolute_dims=(0,))
+    with pytest.raises(ValueError, match="requires observation context"):
+        no_ctx({"action": np.zeros((1, 2), dtype=np.float32)})
+    no_ctx.set_observation_context({"other": np.zeros((1, 2), dtype=np.float32)})
+    with pytest.raises(ValueError, match="requires 'state'"):
+        no_ctx({"action": np.zeros((1, 2), dtype=np.float32)})
+
+
+def test_action_mapping_postprocessor_delta_broadcasts_over_action_chunk() -> None:
+    proc = ActionMappingPostprocessor(delta_to_absolute_dims=(0, 1))
+    # B=2, D=3 state with B=2, T=2, D=3 chunk: must add per-batch state, not across T
+    proc.set_observation_context({"state": np.array([[1.0, 10.0, 0.0], [2.0, 20.0, 0.0]], dtype=np.float32)})
+    chunk = np.full((2, 2, 3), 0.5, dtype=np.float32)
+    out = proc({"action": chunk})["action"]
+
+    expected = np.array(
+        [
+            [[1.5, 10.5, 0.5], [1.5, 10.5, 0.5]],
+            [[2.5, 20.5, 0.5], [2.5, 20.5, 0.5]],
+        ],
+        dtype=np.float32,
+    )
+    assert np.allclose(out, expected)
+
+
+def test_inference_model_passes_raw_observation_to_postprocessor() -> None:
+    class _MutateStatePreprocessor(Preprocessor):
+        def __call__(self, inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+            out = dict(inputs)
+            out["state"] = (inputs["state"] - 1.0) / 0.1
+            return out
+
+    class _DummyRunner:
+        def run(self, _adapter, _prepared):
+            return {"action": np.array([[0.01, 0.0]], dtype=np.float32)}
+
+    model = InferenceModel.__new__(InferenceModel)
+    model.callbacks = []
+    model.preprocessors = [_MutateStatePreprocessor()]
+    model.postprocessors = [ActionMappingPostprocessor(delta_to_absolute_dims=(0,))]
+    model.adapter = type("_DummyAdapter", (), {"input_names": []})()
+    model.runner = _DummyRunner()
+    model._trained_state = None
+    model._camera_order = []
+    model._input_features = []
+
+    out = model({"state": np.array([[1.5, 0.0]], dtype=np.float32)})
+    assert np.isclose(out["action"][0, 0], 1.51)
 
 
 def test_component_registry_instantiates_deployment_processors() -> None:

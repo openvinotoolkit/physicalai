@@ -85,7 +85,8 @@ class ActionMappingPostprocessor(Postprocessor):
             A shallow copy of *outputs* with mapped action values.
 
         Raises:
-            ValueError: If ``check_finite`` is enabled and non-finite values are present.
+            ValueError: If ``check_finite`` is enabled and non-finite values are present,
+                or if ``delta_to_absolute_dims`` is set without state context.
         """
         if self.action_key not in outputs:
             return dict(outputs)
@@ -96,11 +97,19 @@ class ActionMappingPostprocessor(Postprocessor):
         if self.indices is not None:
             action = action[..., list(self.indices)]
 
-        if self.delta_to_absolute_dims is not None and self._observation_context is not None:
+        if self.delta_to_absolute_dims is not None:
+            if self._observation_context is None:
+                msg = "delta_to_absolute_dims requires observation context with 'state' or 'observation.state'"
+                raise ValueError(msg)
             state = self._resolve_state(self._observation_context)
-            if state is not None:
-                dims = list(self.delta_to_absolute_dims)
-                action[..., dims] += state[..., dims]
+            if state is None:
+                msg = "delta_to_absolute_dims requires 'state' or 'observation.state' in observation context"
+                raise ValueError(msg)
+            dims = list(self.delta_to_absolute_dims)
+            state_dims = state[..., dims]
+            if action.ndim == state.ndim + 1:
+                state_dims = np.expand_dims(state_dims, axis=-2)
+            action[..., dims] += state_dims
 
         if self.gripper_index is not None and self.gripper_mode != "passthrough":
             action[..., self.gripper_index] = self._transform_gripper(action[..., self.gripper_index])
