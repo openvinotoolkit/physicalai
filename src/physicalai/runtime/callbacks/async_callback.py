@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import logging
 import threading
@@ -53,6 +54,9 @@ class AsyncCallback:
         self._stop = threading.Event()
         self._has_work = threading.Event()
         self._closed = False
+        self._worker_exited = False
+        self._inner_closed = False
+        self._flush_waiters: set[threading.Event] = set()
         self._thread = threading.Thread(target=self._worker, name="AsyncCallbackWorker", daemon=True)
         self._thread.start()
 
@@ -94,38 +98,70 @@ class AsyncCallback:
                 return
             self._closed = True
         deadline = time.monotonic() + _CLOSE_TIMEOUT_S
+        flushed = False
         try:
-            self._flush_until(deadline)
+            flushed = self._flush_until(deadline)
         finally:
+            if not flushed:
+                dropped = self._discard_queue()
+                logger.warning(
+                    "Async callback did not flush within %.1fs; dropped %d queued events",
+                    _CLOSE_TIMEOUT_S,
+                    dropped,
+                )
+            with self._close_lock:
+                caller_owns_close = not self._inner_closed and (self._worker_exited or flushed)
+                if caller_owns_close:
+                    self._inner_closed = True
             self._stop.set()
             self._has_work.set()
             self._thread.join(timeout=max(0.0, deadline - time.monotonic()))
-            close_fn = getattr(self._inner, "close", None)
-            if close_fn is not None:
-                close_fn()
+            if caller_owns_close:
+                close_fn = getattr(self._inner, "close", None)
+                if close_fn is not None:
+                    close_fn()
 
     def flush(self) -> None:
         """Wait until all events queued before this call are delivered."""
-        self._flush_until(time.monotonic() + _CLOSE_TIMEOUT_S)
+        if not self._flush_until(time.monotonic() + _CLOSE_TIMEOUT_S):
+            logger.warning("Async callback did not flush within %.1fs", _CLOSE_TIMEOUT_S)
 
-    def _flush_until(self, deadline: float) -> None:
+    def _flush_until(self, deadline: float) -> bool:
         if not self._thread.is_alive():
-            return
+            return True
         done = threading.Event()
+        registered = False
         while self._thread.is_alive():
             with self._queue_lock:
                 if len(self._queue) < self._max_queue:
                     self._queue.append(("_flush", done))
+                    self._flush_waiters.add(done)
+                    registered = True
                     break
             if time.monotonic() >= deadline:
-                logger.warning("Async callback did not flush within %.1fs", _CLOSE_TIMEOUT_S)
-                return
+                return False
             time.sleep(_QUEUE_POLL_INTERVAL_S)
         else:
-            return
+            return True
         self._has_work.set()
         if not done.wait(timeout=max(0.0, deadline - time.monotonic())):
-            logger.warning("Async callback did not flush within %.1fs", _CLOSE_TIMEOUT_S)
+            if registered:
+                with self._queue_lock:
+                    self._flush_waiters.discard(done)
+                    with contextlib.suppress(ValueError):
+                        self._queue.remove(("_flush", done))
+            return False
+        return True
+
+    def _discard_queue(self) -> int:
+        with self._queue_lock:
+            dropped = sum(1 for method, _ in self._queue if method != "_flush")
+            self._queue.clear()
+            waiters = list(self._flush_waiters)
+            self._flush_waiters.clear()
+        for waiter in waiters:
+            waiter.set()
+        return dropped
 
     def _enqueue(self, method: str, event: Any) -> None:  # noqa: ANN401
         with self._close_lock:
@@ -135,27 +171,46 @@ class AsyncCallback:
                 self._queue.append((method, event))
         self._has_work.set()
 
+    def _pop_queued(self) -> tuple[str, Any] | None:
+        with self._queue_lock:
+            if not self._queue:
+                return None
+            return self._queue.popleft()
+
+    def _call_hook(self, method: str, *args: Any) -> None:  # noqa: ANN401
+        fn = getattr(self._inner, method, None)
+        if fn is None:
+            return
+        try:
+            fn(*args)
+        except Exception:
+            logger.exception("AsyncCallback inner %r.%s failed", self._inner, method)
+
+    def _finish_worker(self) -> None:
+        with self._close_lock:
+            self._worker_exited = True
+            worker_owns_close = self._closed and not self._inner_closed
+            if worker_owns_close:
+                self._inner_closed = True
+        if worker_owns_close:
+            self._call_hook("close")
+
     def _worker(self) -> None:
-        while not self._stop.is_set():
-            self._has_work.wait()
-            self._has_work.clear()
-            while True:
-                with self._queue_lock:
-                    if not self._queue:
+        try:
+            while not self._stop.is_set():
+                self._has_work.wait()
+                self._has_work.clear()
+                while not self._stop.is_set():
+                    item = self._pop_queued()
+                    if item is None:
                         break
-                    method, event = self._queue.popleft()
-                if method == "_flush":
-                    flush_fn = getattr(self._inner, "flush", None)
-                    if flush_fn is not None:
-                        try:
-                            flush_fn()
-                        except Exception:
-                            logger.exception("AsyncCallback inner %r.flush failed", self._inner)
-                    event.set()
-                    continue
-                fn = getattr(self._inner, method, None)
-                if fn is not None:
-                    try:
-                        fn(event)
-                    except Exception:
-                        logger.exception("AsyncCallback inner %r.%s failed", self._inner, method)
+                    method, event = item
+                    if method == "_flush":
+                        self._call_hook("flush")
+                        with self._queue_lock:
+                            self._flush_waiters.discard(event)
+                        event.set()
+                    else:
+                        self._call_hook(method, event)
+        finally:
+            self._finish_worker()
