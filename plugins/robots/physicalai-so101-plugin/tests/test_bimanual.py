@@ -90,11 +90,24 @@ class _StubSO101(SO101):
             timestamp=0.0,
         )
 
+    sent: int = 0
+    fail_torque: bool = False
+
     def send_action(self, action: np.ndarray, *, goal_time: float = 0.1) -> None:
         _ = goal_time
         if action.shape != (self.NUM_JOINTS,):
             msg = f"Expected ({self.NUM_JOINTS},), got {action.shape}"
             raise ValueError(msg)
+        if not self.torque_enabled:
+            msg = "torque off"
+            raise RuntimeError(msg)
+        self.sent += 1
+
+    def set_torque(self, *, enabled: bool) -> None:
+        if self.fail_torque:
+            msg = "torque write failed"
+            raise ConnectionError(msg)
+        self._torque_requested = enabled
 
 
 class TestBimanualSO101Construction:
@@ -350,7 +363,7 @@ class TestBimanualSO101Action:
         with pytest.raises(ValueError, match="Expected action shape"):
             robot.send_action(np.zeros(6, dtype=np.float32))
 
-    def test_leader_send_action_raises(self) -> None:
+    def test_set_torque_switches_both_arms(self) -> None:
         from physicalai_so101_plugin.bimanual_so101 import BimanualSO101
 
         left = _StubSO101(role="leader")
@@ -358,5 +371,35 @@ class TestBimanualSO101Action:
         robot = BimanualSO101(left=left, right=right)
         robot.connect()
 
-        with pytest.raises(RuntimeError, match="Cannot send actions to a leader"):
+        robot.set_torque(enabled=True)
+        assert left.torque_enabled and right.torque_enabled
+        robot.set_torque(enabled=False)
+        assert not left.torque_enabled and not right.torque_enabled
+
+    def test_set_torque_tries_both_arms_before_raising(self) -> None:
+        from physicalai_so101_plugin.bimanual_so101 import BimanualSO101
+
+        left = _StubSO101(role="leader")
+        right = _StubSO101(role="leader")
+        robot = BimanualSO101(left=left, right=right)
+        robot.connect()
+        robot.set_torque(enabled=True)
+
+        left.fail_torque = True
+        with pytest.raises(ConnectionError, match="torque write failed"):
+            robot.set_torque(enabled=False)
+        assert not right.torque_enabled
+
+    def test_leader_with_one_arm_torqued_moves_neither(self) -> None:
+        from physicalai_so101_plugin.bimanual_so101 import BimanualSO101
+
+        left = _StubSO101(role="leader")
+        right = _StubSO101(role="leader")
+        robot = BimanualSO101(left=left, right=right)
+        robot.connect()
+        left.set_torque(enabled=True)
+
+        with pytest.raises(RuntimeError, match="torque off"):
             robot.send_action(np.zeros(12, dtype=np.float32))
+        assert left.sent == 0
+        assert right.sent == 0
