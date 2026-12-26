@@ -1,8 +1,13 @@
+---
+sidebar_position: 4
+sidebar_label: Robots
+---
+
 # Robot Plugins
 
 Robot plugins provide independently packaged robot integrations for
-[Physical AI Runtime](../../README.md) and
-[Physical AI Studio](https://github.com/open-edge-platform/physical-ai-studio).
+[Physical AI Runtime](https://github.com/openvinotoolkit/physicalai/blob/main/docs/index.md) and
+[Physical AI Studio](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/index.md).
 They add hardware or simulated robots without adding robot-specific code to Studio.
 
 Each package owns its robot drivers, vendor dependencies, Studio catalog definitions,
@@ -13,18 +18,23 @@ teleoperation workflows, and hardware-process orchestration.
 
 A driver can be used directly with Runtime without running Studio. Its Studio
 integration lives separately in `studio_catalog.py`, using the
-[`physicalai-studio-plugin` SDK](../physicalai-studio-plugin/README.md).
+[`physicalai-studio-plugin` SDK](https://github.com/openvinotoolkit/physicalai/blob/main/plugins/physicalai-studio-plugin/README.md).
 
 ## Packages in This Directory
 
-| Package                                                                | Integration                                          |
-| ---------------------------------------------------------------------- | ---------------------------------------------------- |
-| [physicalai-so101-plugin](physicalai-so101-plugin/README.md)           | SO-101 robot drivers and catalog entries             |
-| [physicalai-trossen-plugin](physicalai-trossen-plugin/README.md)       | Trossen WidowX AI, including bimanual configurations |
-| [physicalai-rebot-b601-plugin](physicalai-rebot-b601-plugin/README.md) | Seeed reBot B601 DM and RS followers                 |
-| [physicalai-stararm-plugin](physicalai-stararm-plugin/README.md)       | Fashion Star Arm leaders and follower                |
-| [physicalai-lerobot-plugin](physicalai-lerobot-plugin/README.md)       | Adapters for LeRobot robot integrations              |
-| [physicalai-mujoco-plugin](physicalai-mujoco-plugin/README.md)         | MuJoCo simulation drivers, scenes, and visualization |
+| Package                                                                | Integration                                             |
+| ---------------------------------------------------------------------- | ------------------------------------------------------- |
+| [physicalai-so101-plugin](physicalai-so101-plugin/README.md)           | SO-101 robot drivers and catalog entries                |
+| [physicalai-trossen-plugin](physicalai-trossen-plugin/README.md)       | Trossen WidowX AI, including bimanual configurations    |
+| [physicalai-rebot-b601-plugin](physicalai-rebot-b601-plugin/README.md) | Seeed reBot B601 DM and RS followers                    |
+| [physicalai-stararm-plugin](physicalai-stararm-plugin/README.md)       | Fashion Star Arm leaders and follower                   |
+| [physicalai-openarm-plugin](physicalai-openarm-plugin/README.md)       | OpenArm leader and follower arms over Damiao CAN motors |
+| [physicalai-mujoco-plugin](physicalai-mujoco-plugin/README.md)         | MuJoCo simulation drivers, scenes, and visualization    |
+| [physicalai-lerobot-plugin](physicalai-lerobot-plugin/README.md)       | Adapters for LeRobot robot integrations                 |
+
+Hardware robot plugins use sequential `sidebar_position` values starting at `1`, while
+`physicalai-mujoco-plugin` (`98`) and `physicalai-lerobot-plugin` (`99`) remain at the end
+so new hardware plugins can be appended before them.
 
 Each package has its own `pyproject.toml`, `src/`, and `tests/`. See its README for
 supported configurations, installation requirements, and hardware-specific setup.
@@ -33,13 +43,13 @@ supported configurations, installation requirements, and hardware-specific setup
 
 Start with these guides rather than copying Studio internals:
 
-- [Runtime robot API](../../docs/reference/robot-api.md): the `Robot` and
+- [Runtime robot API](https://github.com/openvinotoolkit/physicalai/blob/main/docs/reference/robot-api.md): the `Robot` and
   `RobotObservation` contracts, joint ordering, device ownership, and lifecycle safety.
-- [Robot plugin development guide](../../skills/using/pai-create-robot-plugin/SKILL.md):
+- [Robot plugin development guide](https://github.com/openvinotoolkit/physicalai/blob/main/skills/using/pai-create-robot-plugin/SKILL.md):
   the end-to-end workflow for implementing, packaging, testing, and integrating a driver.
-- [Studio plugin SDK reference](../physicalai-studio-plugin/README.md): payloads,
+- [Studio plugin SDK reference](https://github.com/openvinotoolkit/physicalai/blob/main/plugins/physicalai-studio-plugin/README.md): payloads,
   catalog registration, builders, discovery probes, assets, calibration, and simulation.
-- [Studio robot plugin guide](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/robot-plugins.md):
+- [Studio robot plugin guide](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/development/robot-plugins.md):
   installation, development, generated forms, curated plugins, and troubleshooting.
 - [Studio plugin architecture](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/explanation/robot-plugin-architecture.md):
   catalog discovery and the integration lifecycle.
@@ -116,5 +126,5 @@ Python distribution, its installation source, and the robot types it provides.
 The manifest controls what the UI offers to install; the package entry point registers
 the actual robot definitions. A privately installed plugin can appear in the robot
 picker without being listed on the Plugins page. See the
-[Studio robot plugin guide](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/robot-plugins.md)
+[Studio robot plugin guide](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/development/robot-plugins.md)
 for the manifest format and installation workflow.

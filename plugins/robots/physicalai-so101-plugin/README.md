@@ -1,8 +1,50 @@
+---
+sidebar_position: 1
+sidebar_label: SO-101
+---
+
 # PhysicalAI SO-101 Plugin
 
-Physical AI Studio catalog definitions, hardware drivers, and URDF assets for
-single-arm and bimanual SO-101 robots, built for
-[PhysicalAI](https://github.com/openvinotoolkit/physicalai).
+[![GitHub](https://img.shields.io/badge/GitHub-Source-181717?logo=github)](https://github.com/openvinotoolkit/physicalai/tree/main/plugins/robots/physicalai-so101-plugin)
+[![PyPI version](https://img.shields.io/pypi/v/physicalai-so101-plugin.svg)](https://pypi.org/project/physicalai-so101-plugin/)
+[![Python versions](https://img.shields.io/pypi/pyversions/physicalai-so101-plugin.svg)](https://pypi.org/project/physicalai-so101-plugin/)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/openvinotoolkit/physicalai/blob/main/LICENSE)
+
+```bash
+uv add physicalai-so101-plugin
+```
+
+SO-101 robot catalog definitions, hardware drivers, and URDF assets for single-arm and bimanual SO-101 robots, built for [PhysicalAI](https://github.com/openvinotoolkit/physicalai) and integrated with [Physical AI Studio](https://github.com/open-edge-platform/physical-ai-studio).
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/so101-leader-hardware.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/so101-leader-hardware-light.png" />
+    <img alt="SO-101 leader arm" src="docs/so101-leader-hardware.png" width="47%" />
+  </picture>
+  <span>&nbsp;&nbsp;&nbsp;&nbsp;</span>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/so101-hardware.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/so101-hardware-light.png" />
+    <img alt="SO-101 follower arm" src="docs/so101-hardware.png" width="47%" />
+  </picture>
+</div>
+
+## Supported Hardware
+
+| Driver class    | Role / Hardware                                     | Studio catalog type                              | Interface                      |
+| --------------- | --------------------------------------------------- | ------------------------------------------------ | ------------------------------ |
+| `SO101`         | Single-arm SO-101 follower or leader                | `SO101_Follower`, `SO101_Leader`                 | USB serial (Feetech servo bus) |
+| `BimanualSO101` | Left and right SO-101 arm pair (follower or leader) | `BimanualSO101_Follower`, `BimanualSO101_Leader` | USB serial (two ports)         |
+
+### Features
+
+- Single-arm and bimanual SO-101 follower and leader support
+- Normalized and degree body-joint units with a shared `unit` setting
+- Calibration support via `SO101Calibration` and `SO101JointCalibration`
+- Physical AI Studio catalog entries for single-arm and bimanual robots
+- Bundled leader, follower, and bimanual URDF assets
+- Bimanual calibration examples and a teleoperation Runtime recipe
 
 ## Installation
 
@@ -10,10 +52,14 @@ single-arm and bimanual SO-101 robots, built for
 uv add physicalai-so101-plugin
 ```
 
+Requires Python 3.12 or newer.
+
 Installing the package registers `SO101_Follower`, `SO101_Leader`,
 `BimanualSO101_Follower`, and `BimanualSO101_Leader` with the Physical AI
 Studio robot catalog. It provides `SO101`, `BimanualSO101`, `SO101Calibration`,
 and `SO101JointCalibration`.
+
+## Quick Start
 
 ```python
 from physicalai_so101_plugin import BimanualSO101, SO101
@@ -23,7 +69,27 @@ right = SO101(port="/dev/ttyUSB1", calibration="right-calibration.json")
 bimanual = BimanualSO101(left=left, right=right)
 ```
 
-## Degree-mode deployment and teleoperation
+### Run with the PhysicalAI CLI
+
+The repository provides calibration examples and a teleoperation recipe under
+[`examples/`](https://github.com/openvinotoolkit/physicalai/blob/main/plugins/robots/physicalai-so101-plugin/examples). Run the recipe from the repository root after editing
+the serial ports and calibration paths:
+
+```bash
+uv run physicalai run --config plugins/robots/physicalai-so101-plugin/examples/runtime/bimanual_teleop.yaml
+```
+
+## Physical AI Studio
+
+Installing the package registers `SO101_Follower`, `SO101_Leader`,
+`BimanualSO101_Follower`, and `BimanualSO101_Leader` in the Studio robot
+catalog. Single-arm entries support serial discovery or manual port entry,
+optional uploaded calibration values (used as-is, skipping guided manual
+calibration), and the **Joint units** selector. Bimanual entries require both
+serial numbers and accept calibration JSON for each arm. Without calibration,
+Studio builds the driver in raw-ticks mode; degree units require calibration.
+
+## Degree-Mode Deployment and Teleoperation
 
 Opt into body degree units through Python or a Runtime recipe:
 
@@ -74,7 +140,7 @@ compatibility review. Policies and consumers must expect the selected mixed
 body-degree/gripper-percentage units; normalized policies/previews are not
 automatically converted.
 
-## URDF assets
+## URDF Assets
 
 This package vendors the `Simulation/SO101` directory from
 [`TheRobotStudio/SO-ARM100`](https://github.com/TheRobotStudio/SO-ARM100) at
@@ -93,16 +159,6 @@ The bimanual models mount the left and right arms 0.4 m apart. Each model uses
 the matching role-specific single-arm mesh tree. Leader meshes live beside the
 URDFs under `so101-leader/urdf/meshes/`; leader descriptions include
 the leader handle and trigger meshes.
-
-## Bimanual examples
-
-The repository provides calibration examples and a teleoperation recipe under
-[`examples/`](examples/). Run the recipe from the repository root after editing
-the serial ports and calibration paths:
-
-```bash
-uv run physicalai run --config plugins/robots/physicalai-so101-plugin/examples/runtime/bimanual_teleop.yaml
-```
 
 ## Development
 
