@@ -221,6 +221,28 @@ class TestStatsDenormalizerQuantiles:
 
         np.testing.assert_allclose(recovered["action"], original["action"], atol=1e-6)
 
+    def test_clip_clamps_input_before_inverse(self) -> None:
+        denormalizer = StatsDenormalizer(
+            mode="quantiles",
+            stats={"action": {"q01": [0.0, 0.0], "q99": [2.0, 2.0]}},
+            clip=True,
+        )
+        result = denormalizer({"action": np.array([1.5, -3.0])})
+        np.testing.assert_allclose(result["action"], [2.0, 0.0])
+
+    def test_clip_leaves_masked_dims_untouched(self) -> None:
+        denormalizer = StatsDenormalizer(
+            mode="quantiles",
+            stats={"action": {"q01": [0.0, 0.0], "q99": [2.0, 2.0], "mask": [True, False]}},
+            clip=True,
+        )
+        result = denormalizer({"action": np.array([1.5, 4.0])})
+        np.testing.assert_allclose(result["action"], [2.0, 4.0])
+
+    def test_clip_with_unbounded_mode_raises(self) -> None:
+        with pytest.raises(ValueError, match="clip"):
+            StatsDenormalizer(mode="mean_std", stats={"action": {"mean": [0.0], "std": [1.0]}}, clip=True)
+
     def test_denormalizes_via_stats_param(self) -> None:
         stats = {
             "action": {"q01": np.array([0.1, 0.2, 0.3]), "q99": np.array([1.9, 3.8, 5.7])},
