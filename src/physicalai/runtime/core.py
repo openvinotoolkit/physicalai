@@ -9,11 +9,13 @@ import logging
 import threading
 import time
 import uuid
+from collections.abc import Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, Self
 
 import numpy as np
+from jsonargparse import Namespace
 
 from physicalai.capture.errors import CaptureError
 from physicalai.config import export_config
@@ -23,7 +25,7 @@ from physicalai.runtime.execution.base import WorkerDiedError
 from physicalai.runtime.interpolation import LinearInterpolator
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Iterator, Sequence
     from typing import Any
 
     from physicalai.capture.camera import Camera
@@ -161,6 +163,12 @@ class RobotRuntime:
         if fps <= 0:
             msg = f"fps must be positive, got {fps}"
             raise ValueError(msg)
+        callbacks = tuple(callbacks)
+        for index, callback in enumerate(callbacks):
+            # jsonargparse can leave a Namespace when a wrapper rejects its inner callback.
+            if isinstance(callback, Mapping | Namespace):
+                msg = f"callbacks[{index}] was not instantiated. Check class_path and init_args."
+                raise TypeError(msg)
         self._robot = robot
         self._action_source = action_source
         self._fps = fps

@@ -455,11 +455,13 @@ class TestLowPassFilterCallback:
 
 
 class TestActionLimitsCallback:
-    def test_unsafe_action_stops_the_run_before_it_is_sent(self) -> None:
+    @pytest.mark.parametrize("as_iterator", [False, True])
+    def test_unsafe_action_stops_the_run_before_it_is_sent(self, as_iterator: bool) -> None:
         from physicalai.runtime import ActionLimitsCallback
 
         source = FakeActionSource(next_action=np.array([0.0, np.nan, 0.0], dtype=np.float32))
-        runtime, robot = _stop_runtime(action_source=source, callbacks=[ActionLimitsCallback()])
+        callbacks = [ActionLimitsCallback()]
+        runtime, robot = _stop_runtime(action_source=source, callbacks=iter(callbacks) if as_iterator else callbacks)
 
         with _frozen_time(), pytest.raises(ValueError, match="non-finite"):
             runtime.run(duration_s=0.5)
@@ -559,6 +561,41 @@ class TestFromConfig:
         assert isinstance(runtime.robot, _ConfigFakeRobot)
         assert runtime.robot.port == "/dev/null"
         assert isinstance(runtime.action_source, PolicySource)
+
+    @pytest.mark.parametrize(
+        "callback",
+        [
+            "class_path: physicalai.runtime.ConsoleCallbak",
+            "class_path: physicalai.runtime.ActionLimitsCallback, init_args: {joint_mx: -1.0}",
+            "class_path: physicalai.runtime.AsyncCallback, "
+            "init_args: {inner: {class_path: physicalai.runtime.ConsoleCallbak}}",
+            "class_path: physicalai.runtime.AsyncCallback, "
+            "init_args: {inner: {class_path: physicalai.runtime.ConsoleCallback, init_args: {throtle_steps: 1}}}",
+            "class_path: physicalai.runtime.AsyncCallback, "
+            "init_args: {inner: {class_path: physicalai.runtime.AsyncCallback, "
+            "init_args: {inner: {class_path: physicalai.runtime.ConsoleCallbak}}}}",
+        ],
+    )
+    def test_rejects_unresolved_callback(self, tmp_path: Path, callback: str) -> None:
+        cfg_path = tmp_path / "runtime.yaml"
+        cfg_path.write_text(
+            _minimal_yaml() + f"  callbacks:\n    - class_path: physicalai.runtime.ConsoleCallback\n    - {{{callback}}}\n"
+        )
+
+        with pytest.raises(TypeError, match=r"callbacks\[1\]"):
+            RobotRuntime.from_config(cfg_path)
+
+    def test_invalid_callback_does_not_leave_an_async_worker(self, tmp_path: Path) -> None:
+        cfg_path = tmp_path / "runtime.yaml"
+        cfg_path.write_text(
+            _minimal_yaml() + "  callbacks:\n"
+            "    - class_path: physicalai.runtime.AsyncCallback\n"
+            "      init_args: {inner: {class_path: physicalai.runtime.ConsoleCallback}}\n"
+            "    - class_path: physicalai.runtime.ConsoleCallbak\n"
+        )
+        with patch.object(threading.Thread, "start") as start, pytest.raises(TypeError, match=r"callbacks\[1\]"):
+            RobotRuntime.from_config(cfg_path)
+        start.assert_not_called()
 
     def test_accepts_string_path(self, tmp_path: Path) -> None:
         cfg_path = tmp_path / "runtime.yaml"
