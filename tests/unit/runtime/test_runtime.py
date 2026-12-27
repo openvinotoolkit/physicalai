@@ -585,6 +585,27 @@ class TestFromConfig:
         with pytest.raises(TypeError, match=r"callbacks\[1\]"):
             RobotRuntime.from_config(cfg_path)
 
+    @pytest.mark.parametrize(
+        ("callback", "class_name"),
+        [
+            ("physicalai.runtime.ConsoleCallback", "ConsoleCallback"),
+            (
+                "{class_path: physicalai.runtime.AsyncCallback, init_args: {inner: physicalai.runtime.ConsoleCallback}}",
+                "AsyncCallback",
+            ),
+            (
+                "{class_path: physicalai.runtime.ActionLimitsCallback, init_args: {joint_min: 1, joint_max: 0}}",
+                "ActionLimitsCallback",
+            ),
+        ],
+    )
+    def test_reports_invalid_callback_path(self, tmp_path: Path, callback: str, class_name: str) -> None:
+        cfg_path = tmp_path / "runtime.yaml"
+        cfg_path.write_text(_minimal_yaml() + f"  callbacks:\n    - {callback}\n")
+
+        with pytest.raises(TypeError, match=rf"callbacks\[0\].*physicalai\.runtime\.{class_name}"):
+            RobotRuntime.from_config(cfg_path)
+
     def test_invalid_callback_does_not_leave_an_async_worker(self, tmp_path: Path) -> None:
         cfg_path = tmp_path / "runtime.yaml"
         cfg_path.write_text(

@@ -10,13 +10,11 @@ import logging
 import threading
 import time
 from collections import deque
-from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
-
-from jsonargparse import Namespace
 
 from physicalai.capture.frame import Frame
 from physicalai.config import export_config
+from physicalai.runtime._callback_bus import validate_callback  # noqa: PLC2701
 
 if TYPE_CHECKING:
     from physicalai.runtime.events import InferenceEvent, LifecycleEvent, MetricsEvent, TickEvent
@@ -41,9 +39,7 @@ class AsyncCallback:
         if max_queue <= 0:
             msg = f"max_queue must be positive, got {max_queue}"
             raise ValueError(msg)
-        if isinstance(inner, Mapping | Namespace):
-            msg = "AsyncCallback.inner was not instantiated. Check class_path and init_args."
-            raise TypeError(msg)
+        validate_callback(inner, "AsyncCallback.inner")
         dropped = [h for h in self._ACTION_HOOKS if hasattr(inner, h)]
         if dropped:
             msg = (

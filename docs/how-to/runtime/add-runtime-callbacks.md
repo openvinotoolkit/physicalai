@@ -68,6 +68,12 @@ runtime:
         on_violation: raise
 ```
 
+Use `class_path` for each callback, including `AsyncCallback.inner`. A bare string such as
+`- physicalai.runtime.ConsoleCallback` fails at startup.
+
+If an error says `callbacks[1]` was not instantiated, check the second entry's `class_path` and `init_args`.
+For `ActionLimitsCallback`, check that `joint_min` is less than or equal to `joint_max` for every joint.
+
 Choose what happens on a violation:
 
 - `on_violation="raise"` (default) raises `ValueError` and stops the run before the action is sent.
