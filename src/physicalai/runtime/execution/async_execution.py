@@ -49,7 +49,17 @@ class AsyncExecution(Execution):
                 threshold above 0 that leaves fewer actions than inference
                 takes ticks also holds, and logs a warning.
             watchdog_timeout_s: If inference is stuck longer than this, force-reset.
+
+        Raises:
+            ValueError: If ``request_threshold`` is outside ``[0, 1]`` or
+                ``watchdog_timeout_s`` is not positive and finite.
         """
+        if not math.isfinite(request_threshold) or not 0.0 <= request_threshold <= 1.0:
+            msg = f"request_threshold must be in [0.0, 1.0], got {request_threshold}"
+            raise ValueError(msg)
+        if not math.isfinite(watchdog_timeout_s) or watchdog_timeout_s <= 0:
+            msg = f"watchdog_timeout_s must be positive and finite, got {watchdog_timeout_s}"
+            raise ValueError(msg)
         self._threshold_frac = request_threshold
         self._watchdog_timeout_s = watchdog_timeout_s
 

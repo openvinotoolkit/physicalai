@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 import uuid
@@ -158,8 +159,8 @@ class RobotRuntime:
         callbacks: Sequence[Any] = (),
         interpolator: ActionInterpolator | None = None,
     ) -> None:
-        if fps <= 0:
-            msg = f"fps must be positive, got {fps}"
+        if not math.isfinite(fps) or fps <= 0:
+            msg = f"fps must be positive and finite, got {fps}"
             raise ValueError(msg)
         self._robot = robot
         self._action_source = action_source

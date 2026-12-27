@@ -24,6 +24,9 @@ class ConsoleCallback:
     """
 
     def __init__(self, throttle_steps: int = 30) -> None:  # noqa: D107
+        if throttle_steps <= 0:
+            msg = f"throttle_steps must be positive, got {throttle_steps}"
+            raise ValueError(msg)
         self._throttle_steps = throttle_steps
         self._start_time: float | None = None
         self._last_report_time: float | None = None
