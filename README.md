@@ -247,7 +247,7 @@ from physicalai_so101_plugin import SO101
 from physicalai.robot import verify_robot
 
 robot = SO101(port="/dev/ttyUSB0", calibration="calibration.json")
-verify_robot(robot)  # Interactive joint-by-joint check
+verify_robot(robot)  # Verify robot protocol compliance
 ```
 
 </details>

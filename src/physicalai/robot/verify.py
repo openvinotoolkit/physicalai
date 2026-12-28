@@ -68,7 +68,7 @@ def _validate_image_frame(name: str, frame: object) -> None:
     if not isinstance(img, np.ndarray):
         msg = f"image '{name}' frame.data must be np.ndarray"
         raise RobotVerificationError(msg)
-    if img.ndim != 3:  # ruff: ignore[magic-value-comparison]
+    if img.ndim != 3:  # noqa: PLR2004
         msg = f"image '{name}' frame.data must be 3D (H, W, C), got ndim={img.ndim}"
         raise RobotVerificationError(msg)
     if not isinstance(frame.timestamp, (int, float)):
@@ -235,19 +235,7 @@ def verify_robot(robot: Robot, _num_steps: int = 10) -> None:
         msg = "Robot must be disconnected before verification"
         raise RobotVerificationError(msg)
 
-    # Rule 01: Validate joint consistency before connecting.
-    preflight_obs = robot.get_observation()
-
-    if not hasattr(preflight_obs, "joint_positions"):
-        msg = "observation must contain 'joint_positions'"
-        raise RobotVerificationError(msg)
-
-    _validate_joint_positions(
-        preflight_obs.joint_positions,
-        robot.joint_names,
-    )
-
-    # Rule 02: Establish and verify connection.
+    # Establish and verify connection.
     with connect(robot):
         if not robot.is_connected():
             msg = "Robot failed to establish connection"
@@ -255,7 +243,7 @@ def verify_robot(robot: Robot, _num_steps: int = 10) -> None:
 
         logger.success("Check 1 passed: robot is connected")
 
-        # Validate observation again after connecting.
+        # Validate observation after connecting.
         joint_positions = _validate_observation(
             robot.get_observation(),
             robot.joint_names,
