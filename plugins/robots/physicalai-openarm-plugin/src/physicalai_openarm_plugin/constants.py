@@ -51,6 +51,9 @@ DEFAULT_POSITION_KP: Final[tuple[float, ...]] = (
 )
 DEFAULT_POSITION_KD: Final[tuple[float, ...]] = (5.0, 5.0, 5.0, 5.0, 0.5, 0.5, 0.5, 0.5)
 
+GRIPPER_MAX_OPENING_DEG: Final[float] = 65.0
+"""The widest gripper opening the follower accepts (left 0..65 deg, right -65..0); the leader opens to about 60."""
+
 LEFT_JOINT_LIMITS_DEG: Final[dict[str, tuple[float, float]]] = {
     "shoulder_pitch": (-175.0, 175.0),
     "shoulder_roll": (-90.0, 90.0),

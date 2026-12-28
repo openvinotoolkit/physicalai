@@ -82,12 +82,13 @@ def _drop_into(sim, name: str, color: str) -> None:
 class TestScene:
     def test_registered_for_one_franka_arm(self) -> None:
         scene = get_scene("bucket_sort")
-        assert scene.robots == ("franka_fr3", "franka_panda", "franka_duo", "trossen_wxai", "rebot_b601")
+        assert set(scene.robots) == {"so101", "franka_fr3", "franka_panda", "franka_duo", "trossen_wxai", "rebot_b601"}
         assert scene.arm_counts == (1,)
         assert scene.free_joints == (*(f"{name}:joint" for name in OBJECTS), *BUCKET_JOINTS)
         assert BUCKET_JOINTS == ("bucket_black:joint", "bucket_blue:joint", "bucket_red:joint")
         assert "bucket_sort" in list_scenes_for(FR3, 1)
-        assert "bucket_sort" not in list_scenes_for(SO101_PROFILE)
+        assert "bucket_sort" in list_scenes_for(SO101_PROFILE, 1)
+        assert "bucket_sort" not in list_scenes_for(SO101_PROFILE, 2)
         assert scene.overview_styles == ("shoulder", "front")
 
     def test_compiles_with_three_buckets_and_three_objects(self, sim) -> None:

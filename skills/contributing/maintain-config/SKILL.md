@@ -23,6 +23,6 @@ Runtime owns `src/physicalai/config/`. Studio consumes `Config`, `FromConfig`, a
 
 ```bash
 uv run pytest tests/unit/config/ -q
-prek run ruff-check --all-files
+prek run ruff-check --files <changed-files>  # or: prek run ruff-check --from-ref origin/main --to-ref HEAD
 python3 .github/scripts/skills/agent_skills.py validate
 ```

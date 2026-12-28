@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<mujoco model="multiple_pick_place">
+  <compiler angle="radian" autolimits="true"/>
+  <option integrator="implicitfast" timestep="0.002" cone="elliptic" iterations="10" ls_iterations="50" impratio="10"/>
+  <include file="../scene_common.xml"/>
+  <worldbody>
+    <light pos="1 1 3.5" dir="-0.227 -0.268 -0.936" directional="false" cutoff="25" exponent="1" diffuse="0.5 0.5 0.5"/>
+    <light pos="0 0 3.5" dir="0 0 -1" directional="true" diffuse="0.5 0.5 0.5" castshadow="false"/>
+    <geom name="floor" type="plane" size="0 0 0.01" material="floor" friction="0.6 0.005 0.0001"/>
+    <!-- A 3 cm cube fits the SO-101's jaws. Only reset changes its colour or pose. -->
+    <body name="block1" pos="0.25 0 0.015">
+      <freejoint name="block1:joint"/>
+      <geom name="cube" type="box" size="0.015 0.015 0.015" mass="0.02" rgba="0.85 0.08 0.06 1" condim="4" friction="1 0.01 0.0001"/>
+    </body>
+    <!-- Non-colliding floor markings: both circles remain visible in every episode. -->
+    <body name="target_red" pos="0.24 0.105 0.001">
+      <geom name="target_red_disc" type="cylinder" size="0.045 0.001" rgba="0.85 0.08 0.06 0.8" contype="0" conaffinity="0"/>
+    </body>
+    <body name="target_green" pos="0.24 -0.105 0.001">
+      <geom name="target_green_disc" type="cylinder" size="0.045 0.001" rgba="0.08 0.7 0.15 0.8" contype="0" conaffinity="0"/>
+    </body>
+    <frame name="robot_mount"/>
+    <!-- Off-axis, aimed at (0.22, 0, 0.03): the home gripper does not hide the cube. -->
+    <body name="overview_camera_rig" pos="0.42 0.30 0.48" xyaxes="-0.832050294338 0.554700196225 0 -0.432887463219 -0.649331194829 0.625281891317">
+      <body name="overview_camera_tilt">
+        <camera name="overview" mode="fixed" fovy="58"/>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>

@@ -65,6 +65,10 @@ Without these, loading the OpenVINO GPU plugin fails with either
 `[GPU] Can't get PERFORMANCE_HINT property as no supported devices found`
 (driver missing or device not accessible). CPU inference is unaffected.
 
+With `device="auto"` (the default), OpenVINO uses the Intel GPU once it is
+visible here and falls back to the CPU otherwise; see
+[Device selection](../reference/inference-api.md#device-selection).
+
 ## Check the Install
 
 ```python

@@ -26,13 +26,16 @@ the fingers no longer straight down, and carry lower:
 - ``rebot_b601``: the reBot B601; its tool point is 0.163 m out along ``link6``, its two fingers move
   half the opening each and both take the gripper's target.
 
+The SO-101 has five arm joints and a hinged jaw. Its miniature task uses :data:`SO101_LAYOUT`,
+lower carries, an offset grasp at the fixed jaw, and a nonlinear width-to-angle conversion.
+
 This module does not import MuJoCo: the scene registry reads the home poses from it.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from math import pi, radians
+from math import asin, atan2, cos, hypot, pi, radians, sin
 
 from physicalai_mujoco_plugin.bucket_sort import TaskLayout
 
@@ -81,7 +84,7 @@ class BucketSortArm:
     label: str
     """How messages name the arm."""
     joints: tuple[str, ...] = FR3_JOINTS
-    """The arm joints, base first: seven on the Franka arms, six on the others."""
+    """The arm joints, base first: seven on Franka, five on SO-101, six on the other arms."""
     actuators: tuple[str, ...] = FR3_JOINTS
     """Their position actuators, in the same order."""
     gripper: str = "gripper"
@@ -139,6 +142,31 @@ class BucketSortArm:
     joint_margin: float | None = None
     """How far inside its limits the IK keeps every joint, radians; ``None`` is the planner's 7 deg."""
     prefix: str = ""
+    hinged_gripper: bool = False
+    """The SO-101's single moving jaw takes an angle, not a parallel-jaw displacement."""
+
+    def grip_target(self, width: float) -> float:
+        """Convert an opening in metres to a gripper joint target.
+
+        Returns:
+            The target in model units (radians for a hinged jaw).
+        """
+        if self.hinged_gripper:
+            # Jaw-tip x separation: 27.7 mm - 12 mm cos(q) + 78 mm sin(q).
+            angle = asin(max(-1.0, min(1.0, (width - 0.0277) / hypot(0.078, 0.012)))) + atan2(0.012, 0.078)
+            return max(-0.17, min(0.7, angle))
+        return width * self.grip_per_width
+
+    def grip_width(self, target: float) -> float:
+        """Convert a gripper joint target to the approximate jaw-tip opening.
+
+        Returns:
+            The opening in metres, clamped to the hand's range.
+        """
+        width = (
+            0.0277 - 0.012 * cos(target) + 0.078 * sin(target) if self.hinged_gripper else target / self.grip_per_width
+        )
+        return max(0.0, min(self.grip_open, width))
 
     def name(self, element: str) -> str:
         """Return the model name of the arm's *element* (joint, body, actuator).
@@ -156,7 +184,10 @@ class BucketSortArm:
         get their joint's value by their own names.
         """
         joints = tuple((self.name(joint), value) for joint, value in zip(self.joints, self.home, strict=True))
-        fingers = tuple((self.name(finger), self.grip_open / 2) for finger in self.fingers)
+        fingers = tuple(
+            (self.name(finger), self.grip_target(self.grip_open) if self.hinged_gripper else self.grip_open / 2)
+            for finger in self.fingers
+        )
         actuators = tuple(
             (self.name(actuator), value)
             for joint, actuator, value in zip(self.joints, self.actuators, self.home, strict=True)
@@ -277,7 +308,60 @@ REBOT_ARM = BucketSortArm(
 closing along its y, each moving half the opening (0 to 0.05 m). Its wrist turns only 90 deg either
 way, so the joints keep 3 deg inside their limits instead of 7."""
 
+SO101_HEIGHTS = Heights(
+    pregrasp_height=(0.035, 0.05),
+    lift_height=(0.08, 0.10),
+    carry_z=(0.115, 0.13),
+    release_z=(0.095, 0.105),
+    safe=((0.10, 0.125), (0.105, 0.13)),
+    retreat_z=0.14,
+)
+SO101_ARM = BucketSortArm(
+    label="SO-101",
+    joints=("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"),
+    actuators=("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"),
+    gripper="gripper",
+    gripper_open_ctrl=0.65,
+    links=("lower_arm", "wrist"),
+    arm_links=("base", "shoulder", "upper_arm", "lower_arm", "wrist", "gripper"),
+    home=(0.0, -0.674, 0.263, 1.545, 0.049),
+    home_yaw=None,
+    upright=False,
+    dq_max=(2.0,) * 5,
+    ddq_max=(8.0,) * 5,
+    tool_body="gripper",
+    tcp=(0.015, 0.0, -0.09),
+    approach=(0.0, 0.0, -1.0),
+    closing=(1.0, 0.0, 0.0),
+    fingers=("gripper",),
+    hand_bodies=("gripper", "camera_mount", "moving_jaw_so101_v1"),
+    finger_bodies=("gripper", "moving_jaw_so101_v1"),
+    grip_open=0.065,
+    min_tcp_z=0.016,
+    wrist=4,
+    shoulder_singularity=False,
+    heights=SO101_HEIGHTS,
+    max_tilt=radians(45),
+    joint_margin=radians(3),
+    hinged_gripper=True,
+    squeeze=0.003,
+)
+
+SO101_LAYOUT = TaskLayout(
+    bucket_x=(0.29, 0.33),
+    bucket_y=(-0.20, 0.20),
+    object_x=(0.17, 0.22),
+    object_y=(-0.13, 0.13),
+    reach=(0.18, 0.26),
+    bucket_reach=(0.27, 0.37),
+    face_bases=True,
+    hand_half_size=(0.05, 0.055),
+    finger_half_size=(0.04, 0.015),
+    bucket_scale=0.5,
+)
+
 BUCKET_SORT_ARMS: dict[str, tuple[FrankaArm, ...]] = {
+    "so101": (SO101_ARM,),
     "franka_fr3": (FR3_ARM,),
     "franka_panda": (PANDA_ARM,),
     "franka_duo": DUO_ARMS,
@@ -366,6 +450,9 @@ __all__ = [
     "PANDA_ARM",
     "REBOT_ARM",
     "SIX_JOINT_LAYOUT",
+    "SO101_ARM",
+    "SO101_HEIGHTS",
+    "SO101_LAYOUT",
     "WXAI_ARM",
     "WXAI_PAIR_LAYOUT",
     "WXAI_PAIR_SEPARATION",

@@ -66,6 +66,39 @@ def test_follower_uses_fixed_order_and_clips_right_limits() -> None:
     follower.disconnect()
 
 
+@pytest.mark.parametrize(("side", "wide", "clipped"), [("left", 80.0, 45.0), ("right", -80.0, -45.0)])
+def test_gripper_max_opening_clips_the_opening_and_mirrors_for_the_right_arm(
+    side: str, wide: float, clipped: float
+) -> None:
+    transport = FakeTransport()
+    follower = OpenArmFollower("can0", side=side, gripper_max_opening_deg=45.0, control_hz=1000.0, _transport=transport)
+    follower.connect()
+    follower.get_observation()
+
+    follower.send_action(np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, wide], dtype=np.float32), goal_time=0.01)
+    time.sleep(_SETTLE_S)
+    assert transport.commands["gripper"][2] == clipped
+
+    follower.send_action(np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, wide / 2], dtype=np.float32), goal_time=0.01)
+    time.sleep(_SETTLE_S)
+    assert transport.commands["gripper"][2] == wide / 2
+    follower.disconnect()
+
+
+def test_gripper_max_opening_defaults_to_full_range_and_rejects_bad_values() -> None:
+    transport = FakeTransport()
+    follower = OpenArmFollower("can0", side="right", control_hz=1000.0, _transport=transport)
+    follower.connect()
+    follower.get_observation()
+    follower.send_action(np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -80.0], dtype=np.float32), goal_time=0.01)
+    time.sleep(_SETTLE_S)
+    assert transport.commands["gripper"][2] == -65.0
+    follower.disconnect()
+    for bad in (0.0, -10.0, 66.0, float("nan")):
+        with pytest.raises(ValueError, match="gripper_max_opening_deg"):
+            OpenArmFollower("can0", side="left", gripper_max_opening_deg=bad, _transport=FakeTransport())
+
+
 def test_follower_send_action_is_non_blocking() -> None:
     transport = FakeTransport()
     follower = OpenArmFollower("can0", side="right", control_hz=1000.0, _transport=transport)

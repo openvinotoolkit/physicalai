@@ -501,9 +501,13 @@ class OperatorControls:
             logger.warning("Scene '{}' has no conveyor belt", self._current_scene_id)
 
     def _init_episode_auto_reset(self) -> None:
-        """Attach the scene's episode controller: the conveyor's, bucket sort's, else the cube-on-plate auto-reset."""
+        """Attach the scene's episode controller, falling back to the single cube-on-plate auto-reset."""
         from physicalai_mujoco_plugin.bucket_sort import BucketSortEpisode, BucketSortTask  # noqa: PLC0415
         from physicalai_mujoco_plugin.episode_auto_reset import EpisodeAutoReset  # noqa: PLC0415
+        from physicalai_mujoco_plugin.multiple_pick_place import (  # noqa: PLC0415
+            MultiplePickPlaceEpisode,
+            MultiplePickPlaceTask,
+        )
 
         model = self._sim.model  # type: ignore[union-attr]
         task = self._sim.on_reset  # type: ignore[union-attr]
@@ -514,6 +518,7 @@ class OperatorControls:
             robots=len(self._sim.bindings),  # type: ignore[union-attr]
             robot_roots=self._sim.robot_roots,  # type: ignore[union-attr]
             bucket_task=task if isinstance(task, BucketSortTask) else None,
+            pick_place_task=task if isinstance(task, MultiplePickPlaceTask) else None,
             seed=self._seed,
             profile=self._profile.name,
         )
@@ -522,6 +527,11 @@ class OperatorControls:
                 task, self._run_scene_reset, success_dwell_s=self._auto_reset_dwell_s, active=self._auto_reset_active
             )
             self._automation.bind_bucket_episode(helper)  # type: ignore[union-attr]
+        if helper is None and isinstance(task, MultiplePickPlaceTask):
+            helper = MultiplePickPlaceEpisode(
+                task, self._run_scene_reset, success_dwell_s=self._auto_reset_dwell_s, active=self._auto_reset_active
+            )
+            self._automation.bind_pick_place_episode(helper)  # type: ignore[union-attr]
         if helper is None:
             area = self._area
             helper = EpisodeAutoReset.maybe_create(

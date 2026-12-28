@@ -1,9 +1,9 @@
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Conveyor-scene automation that the simulation loop runs once per control tick.
+"""Scene automation that the simulation loop runs once per control tick.
 
-One object owns everything the conveyor and bucket_sort scenes add on top of plain
+One object owns everything the conveyor, bucket_sort and multiple_pick_place scenes add on top of plain
 simulation, so ``MuJoCoRobot`` only forwards to it:
 
 - the conveyor controller for the current scene, and the belt speed remembered
@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from physicalai_mujoco_plugin.autopilot import AutopilotMode, Demonstrator, EpisodeView
     from physicalai_mujoco_plugin.bucket_sort import BucketSortEpisode, BucketSortTask
     from physicalai_mujoco_plugin.bucket_sort_demo import BucketSortDemonstrator
+    from physicalai_mujoco_plugin.multiple_pick_place import MultiplePickPlaceEpisode, MultiplePickPlaceTask
 
 DEFAULT_MAX_ATTEMPTS = 2
 """The demonstrator's attempts per episode by default (``bucket_sort_demo.DEFAULT_MAX_ATTEMPTS``; kept
@@ -57,12 +58,10 @@ STUCK_REST_SPEED = 0.005
 STUCK_REST_TIMEOUT_S = 3.0
 PREPARE_TIMEOUT_S = 15.0
 """Wall seconds a scene reset, or the move to a stuck pose once planned, may take while preparing an episode."""
-SUCCESS_HOLD_S = 1.0
-"""Simulated seconds a bucket_sort success must hold before the episode ends as a success: the object stays
-in its bucket, and the episode ends with the arm settling instead of on the tick the object landed."""
 SUCCESS_HOLD_TIMEOUT_S = 4.0
-"""Simulated seconds after the demonstrator's success the object may take to hold; then it is a failure."""
-EPISODE_LIMIT_S = {"conveyor": 300.0, "bucket_sort": 120.0}
+"""Simulated seconds the object may take to settle at its destination once the demonstrator is home;
+then the episode is a failure."""
+EPISODE_LIMIT_S = {"conveyor": 300.0, "bucket_sort": 120.0, "multiple_pick_place": 60.0}
 """Simulated seconds an episode may run; then it ends as ``stalled``."""
 
 StuckStartState = Literal["planning", "moving", "ready", "disturbed", "unavailable"]
@@ -112,7 +111,6 @@ class _Applied:
     base_count: int = 0
     """The conveyor's episode count at ``begin``."""
     success_at: float | None = None
-    placed_since: float | None = None
 
 
 class ConveyorAutomation:
@@ -150,6 +148,8 @@ class ConveyorAutomation:
         """The bucket_sort scene's episode helper, whose own resets wait while an episode is applied."""
         self._bucket_demo: BucketSortDemonstrator | None = None
         """The bucket_sort scene's demonstrator, which episode options and stuck starts reach."""
+        self._pick_place_task: MultiplePickPlaceTask | None = None
+        self._pick_place_episode: MultiplePickPlaceEpisode | None = None
         self._max_attempts = DEFAULT_MAX_ATTEMPTS
         self._stuck: _StuckMove | None = None
         self._stuck_rng = np.random.default_rng()
@@ -205,6 +205,7 @@ class ConveyorAutomation:
         robots: int = 1,
         robot_roots: tuple[int, ...] | None = None,
         bucket_task: BucketSortTask | None = None,
+        pick_place_task: MultiplePickPlaceTask | None = None,
         seed: int | None = None,
         profile: str = "franka_fr3",
     ) -> ConveyorSort | None:
@@ -218,6 +219,7 @@ class ConveyorAutomation:
             robot_roots: Root body of every arm, for the held-item test; ``None`` takes a single
                 unprefixed SO-101.
             bucket_task: The bucket_sort scene's task, which gets that scene's demonstrator.
+            pick_place_task: The colour-matching task, which gets its SO-101 demonstrator.
             seed: Seeds the bucket_sort demonstrator; ``None`` draws a fresh seed.
             profile: The robot's profile name, which picks the bucket_sort demonstrator's arms.
 
@@ -236,6 +238,8 @@ class ConveyorAutomation:
         self._episode_reset = self._expect_reset = False
         self._reset_pose = self._kept_target = None
         self._bucket_episode = None
+        self._pick_place_task = pick_place_task if model is not None else None
+        self._pick_place_episode = None
         self._stuck = None
         self._stuck_rng = np.random.default_rng(None if seed is None else seed + 1)
         self._max_attempts = DEFAULT_MAX_ATTEMPTS
@@ -247,6 +251,7 @@ class ConveyorAutomation:
             seed=seed,
             profile=profile,
             max_attempts=self._max_attempts,
+            pick_place_task=pick_place_task,
         )
         from physicalai_mujoco_plugin.bucket_sort_demo import BucketSortDemonstrator  # noqa: PLC0415
 
@@ -264,6 +269,15 @@ class ConveyorAutomation:
         success waits: a short success dwell would otherwise reset the scene before Studio saves.
         """
         self._bucket_episode = episode
+
+    def bind_pick_place_episode(self, episode: MultiplePickPlaceEpisode) -> None:
+        """Keep colour-matching scene resets suspended while Studio records an episode."""
+        self._pick_place_episode = episode
+
+    def _suspend_task_resets(self, suspended: bool) -> None:  # noqa: FBT001
+        for helper in (self._bucket_episode, self._pick_place_episode):
+            if helper is not None:
+                helper.suspend_resets(suspended)
 
     def take_reset_request(self) -> bool:
         """Return whether the scene should be reset now, once.
@@ -372,8 +386,11 @@ class ConveyorAutomation:
         applied = self._applied
         if applied is not None and applied.stage == "positioning":
             self._advance_stuck_start(model, data)
-        if self._bucket_episode is not None:
-            self._bucket_episode.suspend_resets(applied is not None)
+        # Placement alone is not the end of an autopilot demonstration: let it retreat and
+        # reach home before the scene helper starts its success/reset countdown.
+        placement = self._bucket_task is not None or self._pick_place_task is not None
+        returning = placement and self.autopilot.mode != "off" and self.autopilot.status().get("outcome") == "running"
+        self._suspend_task_resets(applied is not None or returning)
         targets = self.autopilot.step(data, dt) if step else None
         if targets is None:
             targets = self._reset_pose if self._reset_pose is not None else self._kept_target
@@ -435,15 +452,14 @@ class ConveyorAutomation:
         if self.autopilot.available:
             self.autopilot.set_mode("leader")  # not stepped until the episode begins
         self._reset_pose = np.array(arm_targets, dtype=np.float64)
-        if self._bucket_episode is not None:
-            self._bucket_episode.suspend_resets(True)  # noqa: FBT003
+        self._suspend_task_resets(True)  # noqa: FBT003
         if conveyor is not None:
             conveyor.set_feed_hold(True)
             conveyor.reset_items(model, data)
             self.autopilot.reset()
         else:
             self._set_max_attempts(view.options.max_attempts or DEFAULT_MAX_ATTEMPTS)
-            task = self._bucket_task
+            task = self._pick_place_task or self._bucket_task
             applied.generation = (id(task), task.reset_count) if task is not None else None
             self._episode_reset = True  # the robot resets the scene at the end of this tick
         return applied
@@ -465,8 +481,7 @@ class ConveyorAutomation:
             conveyor.set_feed_hold(False)
             if applied is not None and applied.belt_active is not None:
                 conveyor.set_active(applied.belt_active)
-        if self._bucket_episode is not None:
-            self._bucket_episode.suspend_resets(False)  # noqa: FBT003
+        self._suspend_task_resets(False)  # noqa: FBT003
         self._set_max_attempts(DEFAULT_MAX_ATTEMPTS)
 
     def _prepare(  # noqa: PLR0911 - one return per preparation step
@@ -481,12 +496,12 @@ class ConveyorAutomation:
         if self._conveyor is not None:
             self._ready(applied, CONVEYOR_TASK)
             return
-        task = self._bucket_task
+        task = self._pick_place_task or self._bucket_task
         if task is None:
-            self.book.latch(episode_id, "aborted", reason="The scene has no bucket_sort task.")
+            self.book.latch(episode_id, "aborted", reason="The scene has no placement task.")
             return
         generation = (id(task), task.reset_count)
-        instruction = task.instruction.text if task.instruction is not None else None
+        instruction = self._placement_instruction()
         if applied.stage == "resetting":
             if generation == applied.generation or not instruction:
                 if now - applied.since > PREPARE_TIMEOUT_S:
@@ -524,6 +539,13 @@ class ConveyorAutomation:
         applied.stage, applied.since, applied.generation = "resetting", now, generation
         self._episode_reset = True
 
+    def _placement_instruction(self) -> str | None:
+        if self._pick_place_task is not None:
+            return self._pick_place_task.instruction
+        if self._bucket_task is not None and self._bucket_task.instruction is not None:
+            return self._bucket_task.instruction.text
+        return None
+
     def _ready(self, applied: _Applied, task: str) -> None:
         if self.book.mark_ready(applied.episode_id, task):
             applied.stage = "ready"
@@ -540,7 +562,7 @@ class ConveyorAutomation:
             applied.base_count = int(conveyor.status()["episode_count"])  # pyrefly: ignore [bad-argument-type]
         applied.stage = "running"
         applied.started_at = float(data.time)  # type: ignore[attr-defined]
-        applied.success_at = applied.placed_since = None
+        applied.success_at = None
 
     def _evaluate(
         self, model: object, data: object, episode: _Applied
@@ -553,6 +575,8 @@ class ConveyorAutomation:
         now = float(data.time)  # type: ignore[attr-defined]
         conveyor = self._conveyor
         kind = "conveyor" if conveyor is not None else "bucket_sort"
+        if self._pick_place_task is not None:
+            kind = "multiple_pick_place"
         if conveyor is not None:
             status = conveyor.status()
             if int(status["episode_count"]) > episode.base_count:  # pyrefly: ignore [bad-argument-type]
@@ -573,7 +597,7 @@ class ConveyorAutomation:
     def _bucket_outcome(
         self, model: object, data: object, episode: _Applied, now: float
     ) -> tuple[Outcome, bool | None, str | None] | None:
-        """Read the demonstrator's outcome; a success counts once the object has stayed in its bucket.
+        """Read the placement demonstrator's outcome; success counts as soon as it is home at its destination.
 
         Returns:
             The outcome, whether it was clean, and why; ``None`` while the episode goes on.
@@ -588,18 +612,14 @@ class ConveyorAutomation:
             return "stalled", None, str(failure or "The arm did not follow the autopilot.")
         if outcome != "success":
             return None
-        task = self._bucket_task
-        placed = task is not None and task.evaluate(model, data).success
+        task = self._pick_place_task or self._bucket_task
+        if task is not None and task.evaluate(model, data).success:
+            return "success", clean, None if clean is not False else "Succeeded after a retry."
         if episode.success_at is None:
             episode.success_at = now
-        if not placed:
-            episode.placed_since = None
-        elif episode.placed_since is None:
-            episode.placed_since = now
-        if episode.placed_since is not None and now - episode.placed_since >= SUCCESS_HOLD_S:
-            return "success", clean, None if clean is not False else "Succeeded after a retry."
         if now - episode.success_at > SUCCESS_HOLD_TIMEOUT_S:
-            return "failure", clean, "The object did not stay in its bucket."
+            destination = "on its matching circle" if self._pick_place_task is not None else "in its bucket"
+            return "failure", clean, f"The object did not stay {destination}."
         return None
 
     # -- stuck starts ---------------------------------------------------
@@ -740,7 +760,7 @@ class ConveyorAutomation:
         return {"autopilot": self.autopilot.status(), "autopilot_episode": episode}
 
 
-def _scene_demonstrator(
+def _scene_demonstrator(  # noqa: PLR0911 - each scene has a controller or its own unavailability reason
     model: object | None,
     conveyor: ConveyorSort | None,
     *,
@@ -749,11 +769,12 @@ def _scene_demonstrator(
     seed: int | None,
     profile: str = "franka_fr3",
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    pick_place_task: MultiplePickPlaceTask | None = None,
 ) -> tuple[Demonstrator | None, str | None]:
     """Pick the demonstrator for a freshly loaded scene.
 
-    Only the conveyor and bucket_sort scenes have one. A conveyor with several arms has none: its
-    demonstrator drives one SO-101. The bucket_sort one drives the arms of the profiles in
+    The conveyor and colour-matching demonstrators drive one SO-101. A conveyor with several arms has none.
+    The bucket_sort one drives the arms of the profiles in
     :data:`~.bucket_sort_arms.BUCKET_SORT_ARMS` (one robot: the Duo's two arms are one).
 
     Returns:
@@ -762,6 +783,12 @@ def _scene_demonstrator(
     """
     if model is None:
         return None, None
+    if pick_place_task is not None:
+        if profile != "so101" or robots != 1:
+            return None, "The Multiple Pick & Place autopilot drives one SO-101 arm."
+        from physicalai_mujoco_plugin.multiple_pick_place_demo import MultiplePickPlaceDemonstrator  # noqa: PLC0415
+
+        return MultiplePickPlaceDemonstrator(model, pick_place_task), None
     if conveyor is None:
         if bucket_task is None:
             return None, None

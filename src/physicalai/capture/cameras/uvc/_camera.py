@@ -26,6 +26,26 @@ if TYPE_CHECKING:
     from physicalai.capture.frame import Frame
 
 
+def _current_index(device: dict[str, str | int]) -> str | int:
+    """Return the video index the identity *device* resolves to now.
+
+    The ``index`` stored in an identity goes stale when the camera is replugged,
+    so it is only the fallback when the identity matches no single camera.
+    """
+    if not sys.platform.startswith("linux"):  # the path only drives V4L2, which is Linux-only
+        return device.get("index", "0")
+
+    from physicalai.capture.errors import CaptureError  # noqa: PLC0415
+
+    from ._omnicamera import OmniCamera, omni_camera  # noqa: PLC0415
+
+    try:
+        target = OmniCamera._resolve_open_target(omni_camera.query(only_usable=False), device)  # noqa: SLF001
+    except CaptureError:
+        return device.get("index", "0")
+    return target if isinstance(target, int) else target.index
+
+
 @export_config(class_path="physicalai.capture.UVCCamera")
 class UVCCamera(Camera):
     """Camera facade for UVC devices (USB Video Class).
@@ -69,8 +89,7 @@ class UVCCamera(Camera):
         elif isinstance(device, str):
             self._device_path = device
         elif isinstance(device, dict):
-            index = device.get("index", "0")
-            self._device_path = f"/dev/video{index}"
+            self._device_path = f"/dev/video{_current_index(device)}"
         else:
             self._device_path = f"/dev/video{device}"
 
@@ -83,7 +102,7 @@ class UVCCamera(Camera):
             if isinstance(device, int) or (isinstance(device, str) and device.isdecimal()):
                 device_path = f"/dev/video{device}"
             elif isinstance(device, dict):
-                device_path = f"/dev/video{device.get('index', '0')}"
+                device_path = self._device_path
             else:
                 device_path = device
 

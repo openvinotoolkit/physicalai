@@ -155,8 +155,31 @@ def test_can_and_gripper_settings_are_advanced(payload_name: str) -> None:
         "disable_torque_on_disconnect",
         "max_relative_target",
         "gripper_position_kp",
+        "gripper_max_opening_deg",
     }
     assert properties["gripper_position_kp"]["default"] == 12.0
+    assert properties["gripper_max_opening_deg"]["default"] == 65.0
+
+
+def test_gripper_max_opening_reaches_every_follower() -> None:
+    from types import SimpleNamespace
+
+    from physicalai_openarm_plugin.studio_catalog import _build_bimanual_follower, _build_follower
+
+    single = _run(_build_follower(SimpleNamespace(payload={"port": "can0", "side": "right"}), None))
+    capped = _run(
+        _build_follower(SimpleNamespace(payload={"port": "can0", "side": "right", "gripper_max_opening_deg": 50.0}), None)
+    )
+    pair = _run(
+        _build_bimanual_follower(
+            SimpleNamespace(payload={"left_port": "can1", "right_port": "can0", "gripper_max_opening_deg": 40.0}), None
+        )
+    )
+
+    assert single._limits["gripper"] == (-65.0, 0.0)
+    assert capped._limits["gripper"] == (-50.0, 0.0)
+    assert pair.left._limits["gripper"] == (0.0, 40.0)
+    assert pair.right._limits["gripper"] == (-40.0, 0.0)
 
 
 def test_default_model_is_the_stock_arm(definitions) -> None:

@@ -53,6 +53,13 @@ def _compile_config(device: str, config: dict[str, Any]) -> dict[str, Any]:
     return resolved
 
 
+def _is_discrete_gpu(core: Any, device: str) -> bool:  # noqa: ANN401
+    try:
+        return str(core.get_property(device, "DEVICE_TYPE")).upper().endswith("DISCRETE")
+    except Exception:  # noqa: BLE001 — a device that cannot say what it is counts as integrated
+        return False
+
+
 @adapter_registry.register("openvino", extensions=(".xml",))
 class OpenVINOAdapter(RuntimeAdapter):
     """OpenVINO inference adapter.
@@ -163,10 +170,32 @@ class OpenVINOAdapter(RuntimeAdapter):
         return {name: np.array(results[i]) for i, name in enumerate(self._output_names)}
 
     def default_device(self) -> str:  # noqa: PLR6301
-        """Get default OpenVINO device.
+        """Pick the device for ``device="auto"``: discrete GPU, integrated GPU, then CPU (never NPU).
 
         Returns:
-            'CPU' (most compatible OpenVINO device)
+            Chosen OpenVINO device name (e.g. ``"GPU"``, ``"GPU.1"``, or ``"CPU"``).
+        """
+        # Pick directly rather than using OpenVINO's "AUTO", which runs on CPU while GPU compiles.
+        try:
+            import openvino as ov  # noqa: PLC0415
+
+            core = ov.Core()
+            devices = [str(device) for device in core.available_devices]
+        except Exception as e:  # noqa: BLE001 — any failure to list devices means "use the CPU"
+            logger.warning("OpenVINO device 'auto' chose CPU: could not list devices ({})", e)
+            return "CPU"
+
+        gpus = [d for d in devices if d.split(".")[0] == "GPU"]
+        discrete = [d for d in gpus if _is_discrete_gpu(core, d)]
+        choice = (discrete or gpus or ["CPU"])[0]
+        logger.info("OpenVINO device 'auto' chose {} (available: {})", choice, ", ".join(devices) or "none")
+        return choice
+
+    def fallback_device(self) -> str:  # noqa: PLR6301
+        """Get the device to retry on when the ``"auto"`` choice fails to compile.
+
+        Returns:
+            'CPU'
         """
         return "CPU"
 

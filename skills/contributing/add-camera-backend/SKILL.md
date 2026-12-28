@@ -35,5 +35,5 @@ For multi-process access, `create_camera(..., shared=True)` wraps with `SharedCa
 
 ```bash
 uv run pytest tests/unit/capture -q
-prek run --all-files
+prek run --files <changed-files>  # or: prek run --from-ref origin/main --to-ref HEAD
 ```

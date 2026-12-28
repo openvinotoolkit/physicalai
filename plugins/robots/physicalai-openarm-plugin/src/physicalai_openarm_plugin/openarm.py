@@ -22,6 +22,7 @@ from physicalai_openarm_plugin.constants import (
     DEFAULT_GRIPPER_POSITION_KP,
     DEFAULT_POSITION_KD,
     DEFAULT_POSITION_KP,
+    GRIPPER_MAX_OPENING_DEG,
     LEFT_JOINT_LIMITS_DEG,
     NUM_OPENARM_JOINTS,
     OPENARM_JOINT_ORDER,
@@ -173,6 +174,10 @@ class OpenArmFollower(_OpenArmBase):
     (``position_kp``): the default, 12, closes and holds without overheating the
     gripper motor during a long squeeze.
 
+    ``gripper_max_opening_deg`` caps how far the gripper opens: targets beyond it
+    are clipped like any other joint limit (left 0..cap, right -cap..0). The
+    default, 65, is the gripper's full range.
+
     :meth:`set_released` releases the arm for posing by hand ("manual
     release"): every joint, the gripper included, keeps its damping
     (``position_kd``) but loses its stiffness, so a released arm sinks under
@@ -197,6 +202,7 @@ class OpenArmFollower(_OpenArmBase):
         position_kp: tuple[float, ...] = DEFAULT_POSITION_KP,
         position_kd: tuple[float, ...] = DEFAULT_POSITION_KD,
         gripper_position_kp: float = DEFAULT_GRIPPER_POSITION_KP,
+        gripper_max_opening_deg: float = GRIPPER_MAX_OPENING_DEG,
         control_hz: float = 200.0,
         _transport: DamiaoSocketCAN | DamiaoSerial | None = None,
     ) -> None:
@@ -211,6 +217,9 @@ class OpenArmFollower(_OpenArmBase):
             raise ValueError(msg)
         if not math.isfinite(gripper_position_kp) or gripper_position_kp < 0:
             msg = "gripper_position_kp must be a finite number of at least 0"
+            raise ValueError(msg)
+        if not math.isfinite(gripper_max_opening_deg) or not 0 < gripper_max_opening_deg <= GRIPPER_MAX_OPENING_DEG:
+            msg = f"gripper_max_opening_deg must be above 0 and at most {GRIPPER_MAX_OPENING_DEG:g}"
             raise ValueError(msg)
         if not math.isfinite(control_hz) or control_hz <= 0:
             msg = "control_hz must be a finite positive number"
@@ -231,7 +240,9 @@ class OpenArmFollower(_OpenArmBase):
         # The gripper's gain is its own setting: it replaces the last entry of ``position_kp``.
         self.position_kp = (*position_kp[:-1], float(gripper_position_kp))
         self.position_kd = position_kd
-        self._limits = LEFT_JOINT_LIMITS_DEG if side == "left" else RIGHT_JOINT_LIMITS_DEG
+        self._limits = dict(LEFT_JOINT_LIMITS_DEG if side == "left" else RIGHT_JOINT_LIMITS_DEG)
+        cap = float(gripper_max_opening_deg)
+        self._limits["gripper"] = (0.0, cap) if side == "left" else (-cap, 0.0)
 
         self._control_period = 1.0 / control_hz
         self._motion_lock = threading.Lock()

@@ -25,7 +25,7 @@ Physical AI Runtime is the deployment-side repo for the Physical AI workflow: lo
 ## Build, Test, Lint
 
 - Run tests with `uv run pytest` from the repo root.
-- Run repo hooks with `prek run --all-files`.
+- Run repo hooks on staged changes with `prek run`, explicit paths with `prek run --files <paths>`, or committed branch changes with `prek run --from-ref origin/main --to-ref HEAD`. Reserve `--all-files` for CI or explicit repo-wide sweeps so autofixers (`ruff-check --unsafe-fixes`, `ruff-format`, `prettier`) do not dirty untouched files.
 - Type-check with `pyrefly check` (also run via pre-commit).
 
 ## Cross-Repo Rules
@@ -36,9 +36,18 @@ Physical AI Runtime is the deployment-side repo for the Physical AI workflow: lo
 - Studio owns export; Runtime consumes exported artifacts via `InferenceModel` / `InferenceModel.from_pretrained(...)`.
 - Keep customer-facing instructions stable and avoid exposing internal scaffolding unless the user is contributing to the repo.
 
+## Change Discipline
+
+- Minimize blast radius, not raw line count: touch only files and lines required by the task, while still adding focused tests and removing dead code made obsolete by your change.
+- State the goal, explicit non-goals, and target files before editing non-trivial changes; keep behavior-preserving refactors in separate commits or PRs from functional changes.
+- Do not perform drive-by refactors, reformatting, renaming, or docstring/type-hint sweeps in untouched code.
+- Do not add speculative abstractions, feature flags, fallback paths, or compatibility shims unless requested.
+- Leave unrelated bugs or cleanup opportunities untouched and note them in `## Follow-ups` (or a separate issue).
+
 ## Contribution Notes
 
 - Use Conventional Commits for PR titles and commits.
+- Before drafting or updating a PR description (`gh pr create` / `gh pr edit`), read `.github/pull_request_template.md` (and use the `create-pr` skill when available): explain concepts with diagrams or (for code changes) pseudocode/snippets instead of diff narration, omit unused sections, and report only non-CI evidence (latency/memory regressions, parity deltas, hardware/smoke runs, untested gaps).
 - Sign commits when committing changes.
 - Follow `docs/development/coding-standards.md` for repo-wide coding standards.
 - Follow `docs/development/security.md` before changing runtime or plugin source code.

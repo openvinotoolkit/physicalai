@@ -12,6 +12,7 @@ Runtime owns these canonical skills. **`skills/using/` is the set intended for t
 | Contributing | [`add-robot-integration`](contributing/add-robot-integration/SKILL.md)     | Add a built-in robot driver                      |
 | Contributing | [`add-camera-backend`](contributing/add-camera-backend/SKILL.md)           | Add a built-in camera backend                    |
 | Contributing | [`add-inference-component`](contributing/add-inference-component/SKILL.md) | Extend the inference component registry          |
+| Contributing | [`create-pr`](contributing/create-pr/SKILL.md)                             | Draft structured PR descriptions                 |
 | Contributing | [`maintain-config`](contributing/maintain-config/SKILL.md)                 | Change the shared config implementation          |
 
 ## Discovery and authoring

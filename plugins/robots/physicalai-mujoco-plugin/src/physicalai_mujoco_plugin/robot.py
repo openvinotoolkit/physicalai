@@ -581,7 +581,7 @@ class MuJoCoRobot(OperatorControls):
         reason = None
         if not available:
             reason = automation.autopilot.status().get("unavailable_reason") or (
-                f"Scene {scene!r} has no autopilot; automatic recording needs the conveyor or bucket_sort scene."
+                f"Scene {scene!r} has no autopilot; choose Conveyor Sort, Bucket Sort or Multiple Pick & Place."
             )
         automation.book.set_scene(
             SceneSupport(

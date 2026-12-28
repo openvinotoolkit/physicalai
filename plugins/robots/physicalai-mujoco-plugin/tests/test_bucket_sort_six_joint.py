@@ -95,7 +95,8 @@ class TestScene:
         for profile, bimanual in SETUPS:
             assert "bucket_sort" in offered[profile, 2 if bimanual else 1], profile
         assert "bucket_sort" not in offered["rebot_b601", 2]
-        assert "bucket_sort" not in offered["so101", 1]
+        assert "bucket_sort" in offered["so101", 1]
+        assert "bucket_sort" not in offered["so101", 2]
 
     def test_the_layout_moves_closer_in_but_keeps_the_sizes(self, scene: MuJoCoRobot) -> None:
         task = scene._sim.on_reset
@@ -177,8 +178,9 @@ class TestDemonstrator:
             ik = planner.ik
             # The leader (and so Studio's actions) holds the nominal home, without any gravity offset...
             np.testing.assert_allclose(leader[7 * i : 7 * i + 6], np.degrees(ik.home), atol=1e-9)
-            # ... and the arm stands there under gravity: the plant compensates its weight.
-            np.testing.assert_allclose(data.qpos[ik.qpos_adr], ik.home, atol=np.radians(0.1))
+            # ... and the arm stands there under gravity: the plant compensates its weight (the reBot's
+            # 93 %, so it hangs about 0.1 deg low, like the real arm).
+            np.testing.assert_allclose(data.qpos[ik.qpos_adr], ik.home, atol=np.radians(0.25))
         scene._automation.set_autopilot("drive")
         for _ in _ticks(scene, 4.0):
             if demo.planning:
