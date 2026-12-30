@@ -1,9 +1,20 @@
+---
+sidebar_position: 99
+sidebar_label: LeRobot
+---
+
 # PhysicalAI LeRobot Plugin
 
-Bridges [LeRobot](https://github.com/huggingface/lerobot) robot and teleoperator configs into [PhysicalAI](https://github.com/openvinotoolkit/physicalai), the Python library and runtime for robot control, transport, and CLI workflows. It registers with [Physical AI Studio](https://github.com/open-edge-platform/physical-ai-studio), the application that discovers catalog plugins and provides robot setup, teleoperation, and workflow experiences.
-
+[![GitHub](https://img.shields.io/badge/GitHub-Source-181717?logo=github)](https://github.com/openvinotoolkit/physicalai/tree/main/plugins/robots/physicalai-lerobot-plugin)
 [![PyPI version](https://img.shields.io/pypi/v/physicalai-lerobot-plugin.svg)](https://pypi.org/project/physicalai-lerobot-plugin/)
 [![Python versions](https://img.shields.io/pypi/pyversions/physicalai-lerobot-plugin.svg)](https://pypi.org/project/physicalai-lerobot-plugin/)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/openvinotoolkit/physicalai/blob/main/LICENSE)
+
+```bash
+uv add physicalai-lerobot-plugin
+```
+
+Bridges [LeRobot](https://github.com/huggingface/lerobot) robot and teleoperator configs into [PhysicalAI](https://github.com/openvinotoolkit/physicalai), the Python library and runtime for robot control, transport, and CLI workflows. It registers with [Physical AI Studio](https://github.com/open-edge-platform/physical-ai-studio), the application that discovers catalog plugins and provides robot setup, teleoperation, and workflow experiences.
 
 ## Overview
 
@@ -17,6 +28,20 @@ Studio catalog entry:
 - follower type: `LeRobot_<follower_type>_Follower`
 - leader type: `LeRobot_<teleoperator_type>_Leader`
 
+### Features
+
+- Bridges LeRobot follower robots and teleoperator configs into the PhysicalAI
+  runtime, transport, and CLI.
+- Registers installed LeRobot followers and leaders in the Physical AI Studio
+  catalog.
+- Generates payload models dynamically from LeRobot config dataclasses,
+  including nested and bimanual configs.
+- Resolves serial ports through Studio's schema-driven connection UI.
+- Raises structured `RobotCalibrationError` failures that Studio reports as
+  `robot_calibration_required`.
+- Supports opt-in third-party LeRobot extensions via
+  `TRUST_UNVERIFIED_PLUGIN=1`.
+
 ## Installation
 
 Requires Physical AI Runtime 0.4.0 or newer for structured calibration errors.
@@ -25,7 +50,9 @@ Requires Physical AI Runtime 0.4.0 or newer for structured calibration errors.
 uv add physicalai-lerobot-plugin
 ```
 
-## Run with the PhysicalAI CLI
+## Quick Start
+
+### Run with the PhysicalAI CLI
 
 The [PhysicalAI CLI](https://github.com/openvinotoolkit/physicalai) `run`
 subcommand executes a `RobotRuntime` from a YAML config. The bundled config
@@ -38,6 +65,16 @@ uv run physicalai run --config plugins/robots/physicalai-lerobot-plugin/examples
 The example uses the `so101_follower` / `so101_leader` pair; set `config_type`
 and `config_kwargs` to any of the bundled follower/leader types below. Press
 `Ctrl+C` to stop.
+
+## Physical AI Studio
+
+Installing this package registers each bundled LeRobot follower and
+teleoperator as a [Physical AI Studio](https://github.com/open-edge-platform/physical-ai-studio)
+catalog entry through the `physicalai.studio.catalog_plugins` entry point.
+Studio lists them as `LeRobot_<follower_type>_Follower` and
+`LeRobot_<teleoperator_type>_Leader`, builds payload forms from their LeRobot
+config dataclasses, and reports calibration problems as
+`robot_calibration_required`.
 
 ## Calibration
 
@@ -176,7 +213,7 @@ selected LeRobot config type.
 
 ```bash
 uv sync
-uv run pytest
+uv run pytest plugins/robots/physicalai-lerobot-plugin/tests
 ```
 
-See the repository's [contribution guide](../../CONTRIBUTING.md) for development information.
+See the repository's [contribution guide](https://github.com/openvinotoolkit/physicalai/blob/main/CONTRIBUTING.md) for development information.
