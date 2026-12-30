@@ -6,7 +6,10 @@ from __future__ import annotations
 import logging
 import threading
 from collections import deque
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
+
+from jsonargparse import Namespace
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -18,6 +21,19 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _INFERENCE_QUEUE_MAXLEN = 64
+
+
+def validate_callback(callback: object, location: str) -> None:
+    """Reject callback configurations that jsonargparse did not instantiate.
+
+    Raises:
+        TypeError: If the callback is a string, mapping, or namespace.
+    """
+    if isinstance(callback, str | Mapping | Namespace):
+        path = callback if isinstance(callback, str) else callback.get("class_path")
+        detail = f" ({path!r})" if isinstance(path, str) else ""
+        msg = f"{location}{detail} was not instantiated. Check class_path and init_args."
+        raise TypeError(msg)
 
 
 class _CallbackBus:

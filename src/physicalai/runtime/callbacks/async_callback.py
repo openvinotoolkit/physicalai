@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from physicalai.capture.frame import Frame
 from physicalai.config import export_config
+from physicalai.runtime._callback_bus import validate_callback  # noqa: PLC2701
 
 if TYPE_CHECKING:
     from physicalai.runtime.events import InferenceEvent, LifecycleEvent, MetricsEvent, TickEvent
@@ -38,6 +39,7 @@ class AsyncCallback:
         if max_queue <= 0:
             msg = f"max_queue must be positive, got {max_queue}"
             raise ValueError(msg)
+        validate_callback(inner, "AsyncCallback.inner")
         dropped = [h for h in self._ACTION_HOOKS if hasattr(inner, h)]
         if dropped:
             msg = (
@@ -54,7 +56,6 @@ class AsyncCallback:
         self._has_work = threading.Event()
         self._closed = False
         self._thread = threading.Thread(target=self._worker, name="AsyncCallbackWorker", daemon=True)
-        self._thread.start()
 
     def on_tick(self, event: TickEvent) -> None:
         """Enqueue tick event, copying borrowed frame buffers to prevent dangling SHM refs.
@@ -99,7 +100,8 @@ class AsyncCallback:
         finally:
             self._stop.set()
             self._has_work.set()
-            self._thread.join(timeout=max(0.0, deadline - time.monotonic()))
+            if self._thread.ident is not None:
+                self._thread.join(timeout=max(0.0, deadline - time.monotonic()))
             close_fn = getattr(self._inner, "close", None)
             if close_fn is not None:
                 close_fn()
@@ -131,6 +133,9 @@ class AsyncCallback:
         with self._close_lock:
             if self._closed:
                 return
+            # A later callback can fail construction before the runtime owns this worker.
+            if self._thread.ident is None:
+                self._thread.start()
             with self._queue_lock:
                 self._queue.append((method, event))
         self._has_work.set()

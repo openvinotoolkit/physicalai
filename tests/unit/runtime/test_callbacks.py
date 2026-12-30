@@ -237,6 +237,7 @@ class TestAsyncCallback:
     def test_close_joins_thread(self) -> None:
         inner = MagicMock(spec=["on_tick", "on_inference", "on_lifecycle", "close"])
         cb = AsyncCallback(inner)
+        cb.on_lifecycle(LifecycleEvent(session_id="t", timestamp=0.0, event="start", metadata={}))
         cb.close()
         assert not cb._thread.is_alive()
         inner.close.assert_called_once()

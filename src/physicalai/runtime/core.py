@@ -17,7 +17,7 @@ import numpy as np
 
 from physicalai.capture.errors import CaptureError
 from physicalai.config import export_config
-from physicalai.runtime._callback_bus import _CallbackBus  # noqa: PLC2701
+from physicalai.runtime._callback_bus import _CallbackBus, validate_callback  # noqa: PLC2701
 from physicalai.runtime.events import LifecycleEvent, TickEvent
 from physicalai.runtime.execution.base import WorkerDiedError
 from physicalai.runtime.interpolation import LinearInterpolator
@@ -161,6 +161,9 @@ class RobotRuntime:
         if fps <= 0:
             msg = f"fps must be positive, got {fps}"
             raise ValueError(msg)
+        callbacks = tuple(callbacks)
+        for index, callback in enumerate(callbacks):
+            validate_callback(callback, f"callbacks[{index}]")
         self._robot = robot
         self._action_source = action_source
         self._fps = fps
