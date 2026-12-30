@@ -52,6 +52,7 @@ def scene(robot: MuJoCoRobot) -> MuJoCoRobot:
     robot._set_seed(3)
     robot._reset()
     robot._set_seed(None)
+    _demo(robot).background_planning = True  # reset the shared module robot to the production default
     return robot
 
 
@@ -197,7 +198,11 @@ def test_every_object_bucket_pair_succeeds_by_contacts(
     scene._set_seed(None)
     demo = _demo(scene)
     demo._rng = np.random.default_rng(seed)
+    # Reproducible for a given seed: background planning holds the arm for a wall-clock-dependent number of ticks.
+    demo.background_planning = False
     scene._automation.set_autopilot(mode)
+    if mode == "leader":
+        scene.get_observation()  # publish the initial leader pose before reading it
     model, data = scene._sim.model, scene._sim.data
     warnings = int(data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number)
     body = model.body(pair[0]).id
