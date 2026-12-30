@@ -96,30 +96,23 @@ def create_camera(camera_type: str, *, shared: bool = False, **kwargs: Any) -> C
             **transport,
         )
 
-    if camera_type == CameraType.UVC:
-        from physicalai.capture.cameras.uvc import UVCCamera  # noqa: PLC0415
+    from physicalai.capture.plugins import load_camera_plugin  # noqa: PLC0415
 
-        return UVCCamera(**kwargs)
+    if camera_type == CameraType.UVC:
+        return load_camera_plugin("physicalai_uvc_plugin", "uvc").UVCCamera(**kwargs)
 
     if camera_type == CameraType.IP:
-        from physicalai.capture.cameras.ip import IPCamera  # noqa: PLC0415
-
-        return IPCamera(**kwargs)
+        return load_camera_plugin("physicalai_ip_camera_plugin", "ip").IPCamera(**kwargs)
 
     if camera_type == CameraType.REALSENSE:
-        from physicalai.capture.cameras.realsense import RealSenseCamera  # noqa: PLC0415
-
-        return RealSenseCamera(**kwargs)
+        return load_camera_plugin("physicalai_realsense_plugin", "realsense").RealSenseCamera(**kwargs)
 
     if camera_type == CameraType.BASLER:
-        from physicalai.capture.cameras.basler import BaslerCamera  # noqa: PLC0415
-
-        return BaslerCamera(**kwargs)
+        return load_camera_plugin("physicalai_basler_plugin", "basler").BaslerCamera(**kwargs)
 
     if camera_type == CameraType.GENICAM:
-        from physicalai.capture.cameras.genicam import GenicamCamera  # noqa: PLC0415
-
-        return GenicamCamera(**kwargs)
+        msg = "GenICam camera backend is not implemented yet."
+        raise NotImplementedError(msg)
 
     msg = f"Unknown camera type {camera_type!r}. Expected one of: {', '.join(CameraType)}"
     raise ValueError(msg)

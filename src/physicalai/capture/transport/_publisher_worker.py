@@ -280,6 +280,18 @@ def _respond_json(active_request: Any, payload: dict) -> None:  # noqa: ANN401
     sample.assume_init().send()
 
 
+def _is_ip_camera(camera: object) -> bool:
+    """Return whether *camera* is an IP camera instance without importing the optional plugin."""
+    return any(
+        cls.__name__ == "IPCamera"
+        and (
+            cls.__module__ == "physicalai_ip_camera_plugin"
+            or cls.__module__.startswith(("physicalai.", "physicalai_ip_camera_plugin."))
+        )
+        for cls in type(camera).__mro__
+    )
+
+
 def _handle_reconfigure(state: _PublisherState, request: dict, service_name: str) -> dict:
     """Process a RECONFIGURE request under the state lock.
 
@@ -291,8 +303,6 @@ def _handle_reconfigure(state: _PublisherState, request: dict, service_name: str
     Returns:
         Response dict with ``ok`` and optional ``error``.
     """
-    from physicalai.capture.cameras.ip import IPCamera  # noqa: PLC0415
-
     from ._spec import validate_reconfigure_request  # noqa: PLC0415
 
     try:
@@ -302,13 +312,14 @@ def _handle_reconfigure(state: _PublisherState, request: dict, service_name: str
 
     with state.lock:
         old_camera = state.camera
-        if isinstance(old_camera, IPCamera):
+        if _is_ip_camera(old_camera):
             return {"ok": False, "error": "IP camera reconfiguration is not supported"}
 
         old_config = state.config.copy()
+        local_camera = old_config["camera"]
+
         old_fps = state.camera_fps
 
-        local_camera = old_config["camera"]
         local_init_args = local_camera["init_args"]
         new_config = old_config.copy()
         new_config["camera"] = {

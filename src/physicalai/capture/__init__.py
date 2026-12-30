@@ -9,8 +9,8 @@ Public API::
     from physicalai.capture import read_cameras, async_read_cameras, SyncedFrames
     from physicalai.capture import create_camera, discover_all
     from physicalai.capture import DeviceInfo, DepthMixin
-    from physicalai.capture import UVCCamera   # requires: opencv-python on macos/win32 or PyTurboJPEG on linux
-    from physicalai.capture import IPCamera    # RTSP/HTTP network cameras, via opencv-python-headless
+    from physicalai.capture import UVCCamera   # requires: physicalai[uvc]
+    from physicalai.capture import IPCamera    # requires: physicalai[ip]
 """
 
 from typing import TYPE_CHECKING
@@ -31,12 +31,14 @@ from physicalai.capture.factory import (
 from physicalai.capture.frame import Frame
 from physicalai.capture.mixins import DepthMixin
 from physicalai.capture.multi import SyncedFrames, async_read_cameras, read_cameras
+from physicalai.capture.plugins import CAMERA_EXPORTS, load_camera_plugin
 
 if TYPE_CHECKING:
-    from physicalai.capture.cameras.basler import BaslerCamera
-    from physicalai.capture.cameras.ip import IPCamera
-    from physicalai.capture.cameras.realsense import RealSenseCamera
-    from physicalai.capture.cameras.uvc import UVCCamera
+    from physicalai_basler_plugin import BaslerCamera
+    from physicalai_ip_camera_plugin import IPCamera
+    from physicalai_realsense_plugin import RealSenseCamera
+    from physicalai_uvc_plugin import UVCCamera
+
     from physicalai.capture.transport import SharedCamera
 
 __all__ = [  # noqa: RUF022
@@ -85,25 +87,9 @@ def __getattr__(name: str) -> object:
     Raises:
         AttributeError: If *name* does not match a known lazy-loaded symbol.
     """
-    if name == "UVCCamera":
-        from physicalai.capture.cameras.uvc import UVCCamera  # noqa: PLC0415
-
-        return UVCCamera
-
-    if name == "IPCamera":
-        from physicalai.capture.cameras.ip import IPCamera  # noqa: PLC0415
-
-        return IPCamera
-
-    if name == "RealSenseCamera":
-        from physicalai.capture.cameras.realsense import RealSenseCamera  # noqa: PLC0415
-
-        return RealSenseCamera
-
-    if name == "BaslerCamera":
-        from physicalai.capture.cameras.basler import BaslerCamera  # noqa: PLC0415
-
-        return BaslerCamera
+    if name in CAMERA_EXPORTS:
+        module_name, extra = CAMERA_EXPORTS[name]
+        return getattr(load_camera_plugin(module_name, extra), name)
 
     if name == "SharedCamera":
         from physicalai.capture.transport import SharedCamera  # noqa: PLC0415

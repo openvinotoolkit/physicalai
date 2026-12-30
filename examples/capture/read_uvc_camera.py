@@ -7,7 +7,7 @@
 
 import sys
 
-from physicalai.capture.cameras.uvc import UVCCamera
+from physicalai.capture import UVCCamera
 
 
 def main() -> None:

@@ -2,7 +2,7 @@
 name = "physicalai-studio-plugin"
 dynamic = ["version"]
 description = "Plugin SDK for Physical AI Studio — types and protocols for building robot catalog plugins"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.12",
     "physicalai>=0.1.1",
