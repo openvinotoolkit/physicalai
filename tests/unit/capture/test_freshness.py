@@ -21,8 +21,8 @@ import cv2
 import numpy as np
 import pytest
 
+from physicalai.capture import IPCamera
 from physicalai.capture.camera import ColorMode
-from physicalai.capture.cameras.ip import IPCamera
 from physicalai.capture.errors import CaptureError, CaptureTimeoutError
 from physicalai.capture.frame import Frame
 from physicalai.capture.transport import _publisher_worker as worker
