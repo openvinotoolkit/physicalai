@@ -21,6 +21,11 @@ class ConsoleCallback:
     Prints every ``throttle_steps`` steps (default 30), i.e. roughly once
     per second at a 30 fps control loop; scale ``throttle_steps`` with the
     runtime's ``fps`` for a different cadence.
+
+    The elapsed time and rate are reset at the start of every ``run()`` so a
+    new session is not measured from the previous one. A tick from a new
+    session also resets them, in case its ``start`` event was dropped (for
+    example by a full :class:`AsyncCallback` queue).
     """
 
     def __init__(self, throttle_steps: int = 30) -> None:  # noqa: D107
@@ -28,13 +33,16 @@ class ConsoleCallback:
         self._start_time: float | None = None
         self._last_report_time: float | None = None
         self._last_report_step: int = 0
+        self._session_id: str | None = None
 
     def on_tick(self, event: TickEvent) -> None:  # noqa: D102
         now = time.monotonic()
-        if self._start_time is None:
+        if self._start_time is None or event.session_id != self._session_id:
+            self._session_id = event.session_id
             self._start_time = now
             self._last_report_time = now
-            self._last_report_step = 0
+            # The first tick seen, which is not step 0 when earlier ticks were dropped.
+            self._last_report_step = event.step
         if event.step > 0 and event.step % self._throttle_steps != 0:
             return
         last_report_time = self._last_report_time or now
@@ -50,5 +58,8 @@ class ConsoleCallback:
             f"{' STALE' if event.stale_obs else ''}",
         )
 
-    def on_lifecycle(self, event: LifecycleEvent) -> None:  # noqa: D102, PLR6301
+    def on_lifecycle(self, event: LifecycleEvent) -> None:
+        """Print the event, and start timing afresh when a new session starts."""
         print(f"[lifecycle] {event.event}: {event.metadata}")  # noqa: T201
+        if event.event == "start":
+            self._start_time = None
