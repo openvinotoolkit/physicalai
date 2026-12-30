@@ -5,15 +5,22 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
+from jsonargparse import ArgumentParser
 
 from physicalai.robot.interface import Robot, RobotObservation
 
 if TYPE_CHECKING:
+    import pytest
+
     from physicalai.capture.frame import Frame
+
+_ROBOTS_DOC = Path(__file__).parents[3] / "docs" / "explanation" / "robots.md"
 
 
 @dataclass
@@ -144,3 +151,19 @@ class TestRobotProtocol:
         """A class missing device_ids does not satisfy the protocol."""
         robot = _MissingDeviceIds()
         assert not isinstance(robot, Robot)
+
+
+def test_documented_robot_loads_from_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The example in docs/explanation/robots.md must be accepted as a ``class_path``."""
+    example = re.search(r"```python\n(.*?)```", _ROBOTS_DOC.read_text(encoding="utf-8"), re.DOTALL)
+    assert example is not None
+    (tmp_path / "documented_robot.py").write_text(example.group(1), encoding="utf-8")
+    monkeypatch.syspath_prepend(tmp_path)
+
+    parser = ArgumentParser(exit_on_error=False)
+    parser.add_argument("--robot", type=Robot)
+    config = parser.parse_args(["--robot=documented_robot.MyRobot"])
+    robot = parser.instantiate_classes(config).robot
+
+    assert type(robot).__name__ == "MyRobot"
+    assert isinstance(robot, Robot)
