@@ -52,6 +52,7 @@ def scene(robot: MuJoCoRobot) -> MuJoCoRobot:
     robot._set_seed(3)
     robot._reset()
     robot._set_seed(None)
+    _demo(robot).background_planning = True  # reset the shared module robot to the production default
     return robot
 
 
@@ -197,7 +198,11 @@ def test_every_object_bucket_pair_succeeds_by_contacts(
     scene._set_seed(None)
     demo = _demo(scene)
     demo._rng = np.random.default_rng(seed)
+    # Reproducible for a given seed: background planning holds the arm for a wall-clock-dependent number of ticks.
+    demo.background_planning = False
     scene._automation.set_autopilot(mode)
+    if mode == "leader":
+        scene.get_observation()  # publish the initial leader pose before reading it
     model, data = scene._sim.model, scene._sim.data
     warnings = int(data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number)
     body = model.body(pair[0]).id
@@ -220,6 +225,29 @@ def test_every_object_bucket_pair_succeeds_by_contacts(
     assert all(plan.ok for plan in demo.plans if plan.kind == "attempt")
     assert int(data.warning[mujoco.mjtWarning.mjWARN_BADQACC].number) == warnings
     assert jump < 0.04
+
+
+def test_a_home_plan_from_inside_the_work_area_is_stretched_until_valid(scene: MuJoCoRobot) -> None:
+    task = scene._sim.on_reset
+    task.set_allowed_pairs([ALL_PAIRS[3]])
+    scene._set_seed(3)
+    scene._reset()
+    scene._set_seed(None)
+    demo = _demo(scene)
+    demo._rng = np.random.default_rng(3)
+    demo.background_planning = False
+    scene._automation.set_autopilot("drive")
+    for _ in range(600):
+        scene.get_observation()
+        if demo.phase == "lower" and not demo.planning:
+            break
+    assert demo.phase == "lower"
+    assert demo._plan is not None
+    demo._go_home(scene._sim.data, demo._plan.dt)
+    assert demo.phase != "failed"
+    assert demo.status()["outcome"] == "running"
+    assert demo.plans[-1].kind == "home"
+    assert demo.plans[-1].ok
 
 
 def test_studio_can_prepare_begin_and_finish_an_episode(scene: MuJoCoRobot) -> None:
