@@ -281,8 +281,26 @@ class TestBimanualWidowXAISendAction:
 
     def test_leader_raises(self, mock_trossen_arm: MagicMock) -> None:
         robot = _make_bimanual(mock_trossen_arm, role="leader")
-        with pytest.raises(RuntimeError, match="Cannot send actions to a leader robot"):
+        with pytest.raises(RuntimeError, match="torque off"):
             robot.send_action(np.zeros(14, dtype=np.float32))
+
+    def test_leader_with_torque_on_accepts_actions_on_both_arms(self, mock_trossen_arm: MagicMock) -> None:
+        robot = _make_bimanual(mock_trossen_arm, role="leader")
+        robot.set_torque(enabled=True)
+        assert robot.left.torque_enabled and robot.right.torque_enabled
+        robot.send_action(np.zeros(14, dtype=np.float32))
+        robot.set_torque(enabled=False)
+        assert not robot.left.torque_enabled and not robot.right.torque_enabled
+
+    def test_leader_with_one_arm_torqued_moves_neither(self, mock_trossen_arm: MagicMock) -> None:
+        robot = _make_bimanual(mock_trossen_arm, role="leader")
+        robot.left.set_torque(enabled=True)
+        driver = mock_trossen_arm.TrossenArmDriver.return_value
+        driver.set_all_positions.reset_mock()
+
+        with pytest.raises(RuntimeError, match="torque off"):
+            robot.send_action(np.zeros(14, dtype=np.float32))
+        driver.set_all_positions.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
