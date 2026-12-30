@@ -66,9 +66,10 @@ class UVCCamera(Camera):
             - An identity string such as the ``device_id`` that :meth:`discover`
               returns picks the camera that reports it.
             With ``backend="v4l2"`` an identity is looked up through V4L2
-            discovery on every connect, except that a dict with an ``index``
-            opens ``/dev/video<index>`` directly. Camera settings always go to
-            the device that capture uses.
+            discovery on every connect. A dict whose only key is ``index``
+            opens ``/dev/video<index>`` directly; with other keys its ``index``
+            is only the fallback when no single camera matches. Camera settings
+            always go to the device that capture uses.
         width: Requested frame width in pixels.
         height: Requested frame height in pixels.
         fps: Requested frames per second.
