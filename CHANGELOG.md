@@ -18,6 +18,26 @@
 - Add the `task_index` preprocessor, which maps a `task` prompt to the index a
   multi-task export without a language model (such as a multi-task ACT) takes.
 
+## [0.6.0](https://github.com/openvinotoolkit/physicalai/compare/v0.5.0...v0.6.0) (2026-12-30)
+
+
+### ✨ Features
+
+* **cameras:** physicalai camera plugins ([#554](https://github.com/openvinotoolkit/physicalai/issues/554)) ([7375578](https://github.com/openvinotoolkit/physicalai/commit/7375578dbdab4d0562a4ce5192cf4da4d547e2f0))
+
+
+### 📚 Documentation
+
+* **agents:** add change discipline, scoped hooks, and PR diff audit ([#579](https://github.com/openvinotoolkit/physicalai/issues/579)) ([96bd01a](https://github.com/openvinotoolkit/physicalai/commit/96bd01a57feb38d4d050e6af6ec72e98a2abfdb1))
+* **contributing:** add external contribution guidelines and verification tiers ([#578](https://github.com/openvinotoolkit/physicalai/issues/578)) ([5902b1d](https://github.com/openvinotoolkit/physicalai/commit/5902b1da201ce723c216adb1f1f8a6f298e43a34))
+
+
+### 🔧 Chores
+
+* **main:** release physicalai-mujoco-plugin 0.7.0 ([#571](https://github.com/openvinotoolkit/physicalai/issues/571)) ([4cf6cfb](https://github.com/openvinotoolkit/physicalai/commit/4cf6cfb16f942c8a19cd5541d11c70cc45240a7e))
+* **main:** release physicalai-studio-plugin 0.8.0 ([#593](https://github.com/openvinotoolkit/physicalai/issues/593)) ([14ad6bc](https://github.com/openvinotoolkit/physicalai/commit/14ad6bc46cf1672e719ee44b7787088476b64e25))
+* **pr:** add structured PR template and create-pr skill ([#576](https://github.com/openvinotoolkit/physicalai/issues/576)) ([a649877](https://github.com/openvinotoolkit/physicalai/commit/a649877e851e03e83ade823fdc238a46d0d8e9e4))
+
 ## [0.5.0](https://github.com/openvinotoolkit/physicalai/compare/v0.4.0...v0.5.0) (2026-12-21)
 
 ### ✨ Features
