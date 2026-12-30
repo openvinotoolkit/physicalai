@@ -1598,7 +1598,7 @@ class Planner:
             kind: What the plan is for.
             target: The object being picked or held.
             bucket: The bucket it goes to; the plan records its pose.
-            held_from: When the hand holds the object; ``None`` from the first ``lift`` move.
+            held_from: When the hand holds the object; ``None`` from the first ``lift`` move, if any.
 
         Returns:
             The last plan solved (``problems`` says whether it passed).
@@ -1611,7 +1611,15 @@ class Planner:
             script, yaw_release = build(slow)
             start = script.first_time("lift") + 0.1 if held_from is None else held_from
             release = next((m.t0 for m in script.moves if m.phase == "release"), script.t_end)
-            plan = self.solve(script, q, dt, kind=kind, target=target, held_from=start, held_until=release)
+            plan = self.solve(
+                script,
+                q,
+                dt,
+                kind=kind,
+                target=target,
+                held_from=start if start < release else None,
+                held_until=release if start < release else None,
+            )
             plan.yaw_release = yaw_release
             velocity = np.diff(plan.q, axis=0) / dt
             speed = (np.abs(velocity) / self.dq_max).max(axis=1)
@@ -2787,10 +2795,21 @@ class BucketSortDemonstrator:
     def _go_home_after(self, data: object, dt: float, brake: np.ndarray) -> None:
         episode = self._episode
         self.planner.load(SceneSnapshot.take(data))
-        script = MotionScript(self._start_state())
-        script.add("release", grip=self.ik.grip_open, duration=0.4)
-        self.planner.add_return(script, episode.params)  # type: ignore[union-attr]
-        plan = self.planner.solve(script, self._q, dt, kind="home", target=episode.instruction.object)  # type: ignore[union-attr]
+
+        def build(slow: dict[str, float]) -> tuple[MotionScript, float]:
+            script = MotionScript(self._start_state(), slow)
+            script.add("release", grip=self.ik.grip_open, duration=0.4)
+            self.planner.add_return(script, episode.params)  # type: ignore[union-attr]
+            return script, float(script.end[3])
+
+        plan = self.planner.checked(
+            build,
+            self._q,
+            dt,
+            kind="home",
+            target=episode.instruction.object,  # type: ignore[union-attr]
+            bucket=episode.instruction.bucket,  # type: ignore[union-attr]
+        )
         self._run(plan, data, brake)
 
     def _brake(self, dt: float) -> np.ndarray:

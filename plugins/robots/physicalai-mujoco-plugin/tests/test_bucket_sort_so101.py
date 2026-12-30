@@ -227,6 +227,29 @@ def test_every_object_bucket_pair_succeeds_by_contacts(
     assert jump < 0.04
 
 
+def test_a_home_plan_from_inside_the_work_area_is_stretched_until_valid(scene: MuJoCoRobot) -> None:
+    task = scene._sim.on_reset
+    task.set_allowed_pairs([ALL_PAIRS[3]])
+    scene._set_seed(3)
+    scene._reset()
+    scene._set_seed(None)
+    demo = _demo(scene)
+    demo._rng = np.random.default_rng(3)
+    demo.background_planning = False
+    scene._automation.set_autopilot("drive")
+    for _ in range(600):
+        scene.get_observation()
+        if demo.phase == "lower" and not demo.planning:
+            break
+    assert demo.phase == "lower"
+    assert demo._plan is not None
+    demo._go_home(scene._sim.data, demo._plan.dt)
+    assert demo.phase != "failed"
+    assert demo.status()["outcome"] == "running"
+    assert demo.plans[-1].kind == "home"
+    assert demo.plans[-1].ok
+
+
 def test_studio_can_prepare_begin_and_finish_an_episode(scene: MuJoCoRobot) -> None:
     scene._set_seed(0)
     _demo(scene)._rng = np.random.default_rng(0)
