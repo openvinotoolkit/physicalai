@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/openvinotoolkit/physicalai/compare/physicalai-studio-plugin-v0.7.0...physicalai-studio-plugin-v0.8.0) (2026-12-30)
+
+
+### ✨ Features
+
+* **cameras:** physicalai camera plugins ([#554](https://github.com/openvinotoolkit/physicalai/issues/554)) ([7375578](https://github.com/openvinotoolkit/physicalai/commit/7375578dbdab4d0562a4ce5192cf4da4d547e2f0))
+
 ## [0.7.0](https://github.com/openvinotoolkit/physicalai/compare/physicalai-studio-plugin-v0.6.0...physicalai-studio-plugin-v0.7.0) (2026-12-21)
 
 
