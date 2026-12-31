@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -252,3 +254,212 @@ class TestAsyncCallback:
             thread.join(timeout=5.0)
 
         inner.close.assert_called_once()
+
+    def _lifecycle(self, tag: object) -> LifecycleEvent:
+        return LifecycleEvent(session_id="t", timestamp=0.0, event=str(tag), metadata={})
+
+    @pytest.fixture
+    def sync(self):
+        class Sync:
+            def __init__(self) -> None:
+                self.releases: list[threading.Event] = []
+                self.threads: list[threading.Thread] = []
+                self.workers: list[threading.Thread] = []
+
+            def release_all(self) -> None:
+                for event in self.releases:
+                    event.set()
+
+        s = Sync()
+        yield s
+        s.release_all()
+        for worker in s.workers:
+            worker.join(timeout=5.0)
+        for thread in s.threads:
+            thread.join(timeout=5.0)
+
+    class _TrackingInner:
+        def __init__(self, sync, *, raise_on_close: bool = False, block_first: bool = False) -> None:
+            self.entered = threading.Event()
+            self.release = threading.Event()
+            self._block_first = block_first
+            sync.releases.append(self.release)
+            self.close_started = threading.Event()
+            self.close_done = threading.Event()
+            self.delivered: list = []
+            self.after_close: list[str] = []
+            self.close_count = 0
+            self.close_thread: int | None = None
+            self.overlap = False
+            self._active = 0
+            self._lock = threading.Lock()
+            self._raise_on_close = raise_on_close
+
+        def _enter(self, method: str) -> None:
+            with self._lock:
+                self._active += 1
+                if self.close_started.is_set():
+                    self.after_close.append(method)
+                if self.close_count:
+                    self.overlap = True
+
+        def _exit(self) -> None:
+            with self._lock:
+                self._active -= 1
+
+        def on_lifecycle(self, event: LifecycleEvent) -> None:
+            self._enter("on_lifecycle")
+            try:
+                self.delivered.append(event.event)
+                if self._block_first and not self.entered.is_set():
+                    self.entered.set()
+                    assert self.release.wait(timeout=5.0)
+            finally:
+                self._exit()
+
+        def flush(self) -> None:
+            self._enter("flush")
+            try:
+                pass
+            finally:
+                self._exit()
+
+        def close(self) -> None:
+            with self._lock:
+                self.close_started.set()
+                if self._active:
+                    self.overlap = True
+                self.close_count += 1
+                self.close_thread = threading.get_ident()
+            self.close_done.set()
+            if self._raise_on_close:
+                msg = "close failed"
+                raise RuntimeError(msg)
+
+    def test_close_does_not_deliver_after_inner_close(self, sync, monkeypatch, caplog) -> None:
+        monkeypatch.setattr("physicalai.runtime.callbacks.async_callback._CLOSE_TIMEOUT_S", 0.1)
+        inner = self._TrackingInner(sync, block_first=True)
+        cb = AsyncCallback(inner, max_queue=64)
+        sync.workers.append(cb._thread)
+
+        with caplog.at_level(logging.WARNING):
+            cb.on_lifecycle(self._lifecycle("blocking"))
+            assert inner.entered.wait(timeout=5.0)
+            for i in range(10):
+                cb.on_lifecycle(self._lifecycle(i))
+            close_thread = threading.Thread(target=cb.close)
+            sync.threads.append(close_thread)
+            close_thread.start()
+            close_thread.join(timeout=2.0)
+            assert not close_thread.is_alive(), "close() blocked on a hung callback"
+            assert not inner.close_started.is_set()
+            assert not inner.close_done.is_set()
+            inner.release.set()
+
+        assert inner.close_done.wait(timeout=5.0)
+        cb._thread.join(timeout=5.0)
+        assert inner.close_count == 1
+        assert inner.close_thread == cb._thread.ident
+        assert not inner.overlap
+        assert inner.after_close == []
+        assert inner.delivered == ["blocking"]
+        assert "dropped 10" in caplog.text
+
+    def test_flush_waiters_released_on_timeout(self, sync, monkeypatch, caplog) -> None:
+        monkeypatch.setattr("physicalai.runtime.callbacks.async_callback._CLOSE_TIMEOUT_S", 0.2)
+        inner = self._TrackingInner(sync, block_first=True)
+        cb = AsyncCallback(inner, max_queue=64)
+        sync.workers.append(cb._thread)
+
+        with caplog.at_level(logging.WARNING):
+            cb.on_lifecycle(self._lifecycle("blocking"))
+            assert inner.entered.wait(timeout=5.0)
+            close_thread = threading.Thread(target=cb.close)
+            sync.threads.append(close_thread)
+            close_thread.start()
+            flush_threads = [threading.Thread(target=cb._flush_until, args=(time.monotonic() + 5.0,)) for _ in range(2)]
+            sync.threads.extend(flush_threads)
+            for thread in flush_threads:
+                thread.start()
+            close_thread.join(timeout=3.0)
+            assert not close_thread.is_alive()
+            for thread in flush_threads:
+                thread.join(timeout=3.0)
+                assert not thread.is_alive(), "flush waiter was not released on shutdown"
+            inner.release.set()
+
+        assert inner.close_done.wait(timeout=5.0)
+        cb._thread.join(timeout=5.0)
+        assert inner.close_count == 1
+        assert not inner.overlap
+        assert inner.after_close == []
+        assert len(caplog.records) == 1, caplog.text
+        assert "dropped 0" in caplog.text
+
+    def test_normal_drain_and_caller_owned_close(self, sync, monkeypatch, caplog) -> None:
+        monkeypatch.setattr("physicalai.runtime.callbacks.async_callback._CLOSE_TIMEOUT_S", 0.5)
+        inner = self._TrackingInner(sync)
+        cb = AsyncCallback(inner, max_queue=64)
+        sync.workers.append(cb._thread)
+
+        with caplog.at_level(logging.WARNING):
+            for i in range(10):
+                cb.on_lifecycle(self._lifecycle(i))
+            cb.close()
+
+        assert inner.delivered == [str(i) for i in range(10)]
+        assert inner.close_count == 1
+        assert inner.close_thread == threading.get_ident()
+        assert not inner.overlap
+        assert inner.after_close == []
+        assert caplog.records == []
+
+    def test_inner_close_exception_propagates_on_normal_path(self, sync) -> None:
+        inner = self._TrackingInner(sync, raise_on_close=True)
+        cb = AsyncCallback(inner, max_queue=64)
+        sync.workers.append(cb._thread)
+
+        with pytest.raises(RuntimeError, match="close failed"):
+            cb.close()
+
+        assert inner.close_count == 1
+        assert inner.close_thread == threading.get_ident()
+
+    def test_concurrent_close_while_callback_blocked(self, sync, monkeypatch) -> None:
+        monkeypatch.setattr("physicalai.runtime.callbacks.async_callback._CLOSE_TIMEOUT_S", 0.1)
+        inner = self._TrackingInner(sync, block_first=True)
+        cb = AsyncCallback(inner, max_queue=64)
+        sync.workers.append(cb._thread)
+
+        cb.on_lifecycle(self._lifecycle("blocking"))
+        assert inner.entered.wait(timeout=5.0)
+        threads = [threading.Thread(target=cb.close) for _ in range(3)]
+        sync.threads.extend(threads)
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=2.0)
+            assert not thread.is_alive()
+        assert not inner.close_started.is_set()
+        inner.release.set()
+
+        assert inner.close_done.wait(timeout=5.0)
+        cb._thread.join(timeout=5.0)
+        assert inner.close_count == 1
+        assert not inner.overlap
+        assert inner.after_close == []
+
+    def test_worker_exits_before_caller_claims_ownership(self, sync) -> None:
+        inner = self._TrackingInner(sync)
+        cb = AsyncCallback(inner, max_queue=64)
+        sync.workers.append(cb._thread)
+
+        cb._stop.set()
+        cb._has_work.set()
+        cb._thread.join(timeout=5.0)
+        assert not cb._thread.is_alive()
+        cb.close()
+
+        assert inner.close_count == 1
+        assert inner.close_thread == threading.get_ident()
+        assert not inner.overlap
