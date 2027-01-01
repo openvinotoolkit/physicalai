@@ -1263,3 +1263,15 @@ def test_is_online_reports_streaming_moved_camera_as_online(
     assert camera_cls.is_online(_SAVED_G) is True
     with pytest.raises(CaptureError, match="/dev/video38 cannot be opened"):
         camera_cls._resolve_open_target([], _SAVED_G, require_usable=True)  # noqa: SLF001
+
+
+def test_video_index_finds_moved_camera_that_is_in_use(
+    omnicamera_cls: tuple[Any, mock.MagicMock], monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Settings can reach a moved camera that another process is streaming from."""
+    camera_cls, _, _, _ = _install(omnicamera_cls, monkeypatch, tmp_path / "sys", usable={48})
+    cam = camera_cls(device_id=_SAVED_G)
+
+    assert cam.video_index() == 38
+    with pytest.raises(CaptureError, match="/dev/video38 cannot be opened"):
+        cam.connect()

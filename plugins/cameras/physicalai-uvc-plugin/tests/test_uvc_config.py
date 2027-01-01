@@ -38,56 +38,46 @@ class TestUVCCameraConfig:
         assert wire["init_args"]["width"] == 640
 
     @pytest.mark.parametrize(
-        ("resolved", "expected"),
+        ("found", "expected"),
         [
-            (MagicMock(index=5), "/dev/video5"),  # replugged: the stored index 3 is stale
+            ("/dev/video5", "/dev/video5"),  # replugged: the stored index 3 is stale
             (None, "/dev/video3"),  # no match: fall back to the stored index
         ],
     )
-    def test_v4l2_backend_accepts_hardware_payload(self, resolved: MagicMock | None, expected: str) -> None:
+    def test_v4l2_backend_accepts_hardware_payload(self, found: str | None, expected: str) -> None:
         from physicalai.capture.errors import CaptureError
-        from physicalai_uvc_plugin._omnicamera import OmniCamera, omni_camera
+        from physicalai_uvc_plugin import v4l2
 
-        resolve = patch.object(
-            OmniCamera,
-            "_resolve_open_target",
-            return_value=resolved,
-            side_effect=None if resolved else CaptureError("no match"),
+        camera = UVCCamera(device={"index": 3, "bus": "usb-1"}, backend="v4l2")
+        lookup = patch.object(
+            v4l2,
+            "find_v4l2_device",
+            return_value=found,
+            side_effect=None if found else CaptureError("no match"),
         )
         with (
-            patch.object(sys, "platform", "linux"),
-            patch.object(omni_camera, "query", return_value=[]),
-            resolve,
+            lookup,
+            patch("physicalai_uvc_plugin._camera.fix_zero_frame_intervals"),
+            patch.object(camera._inner, "connect"),
         ):
-            camera = UVCCamera(device={"index": 3, "bus": "usb-1"}, backend="v4l2")
+            camera.connect()
 
-        assert camera._device_path == expected
         assert camera._inner.device_id == expected
 
-    def test_omnicamera_resolves_device_path_before_connect(self) -> None:
-        from physicalai_uvc_plugin._omnicamera import OmniCamera, omni_camera
-
+    @pytest.mark.parametrize("backend", ["omnicamera", "v4l2"])
+    def test_frame_intervals_are_repaired_before_the_device_opens(self, backend: str) -> None:
         events: list[str] = []
-
-        def fake_resolve(*_args: object, **_kwargs: object) -> MagicMock:
-            events.append("resolve")
-            return MagicMock(index=9)
-
+        camera = UVCCamera(device=0, backend=backend)
         with (
-            patch.object(sys, "platform", "linux"),
-            patch("physicalai_uvc_plugin._camera.fix_zero_frame_intervals"),
-            patch.object(omni_camera, "query", return_value=[]),
-            patch.object(OmniCamera, "_resolve_open_target", side_effect=fake_resolve),
+            patch(
+                "physicalai_uvc_plugin._camera.fix_zero_frame_intervals",
+                side_effect=lambda: events.append("repair"),
+            ),
+            patch.object(camera._inner, "connect", side_effect=lambda **_kw: events.append("connect")),
         ):
-            camera = UVCCamera(device={"index": 3, "bus": "usb-1"}, backend="omnicamera")
-            assert camera._device_path is None
-            assert events == []
+            camera.connect()
 
-            with patch.object(camera._inner, "connect", side_effect=lambda **_kw: events.append("connect")):
-                camera.connect()
-
-        assert camera._device_path == "/dev/video9"
-        assert events == ["resolve", "connect"]
+        assert events == ["repair", "connect"]
 
     def test_color_mode_enum_round_trips_as_string(self) -> None:
         camera = UVCCamera(device=1, color_mode=ColorMode.BGR, backend="v4l2")
