@@ -18,6 +18,13 @@
 - Add the `task_index` preprocessor, which maps a `task` prompt to the index a
   multi-task export without a language model (such as a multi-task ACT) takes.
 
+## [0.6.1](https://github.com/openvinotoolkit/physicalai/compare/v0.6.0...v0.6.1) (2027-01-01)
+
+
+### 🔧 Chores
+
+* **deps:** update github actions ([#597](https://github.com/openvinotoolkit/physicalai/issues/597)) ([a5b06e0](https://github.com/openvinotoolkit/physicalai/commit/a5b06e079edd99fe5e1c3111e24c0d91e8e01311))
+
 ## [0.6.0](https://github.com/openvinotoolkit/physicalai/compare/v0.5.0...v0.6.0) (2026-12-30)
 
 
