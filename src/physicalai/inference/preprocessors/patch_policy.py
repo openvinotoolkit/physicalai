@@ -13,6 +13,7 @@ from typing_extensions import override
 
 from physicalai.inference.constants import IMAGES
 from physicalai.inference.preprocessors.base import Preprocessor
+from physicalai.inference.utils.observation import extract_images
 
 _SINGLE_IMAGE_NDIM = 3
 _BATCHED_IMAGE_NDIM = 4
@@ -80,16 +81,14 @@ class PatchPolicyPreprocessor(Preprocessor):
         return outputs
 
     def _resolve_view(self, inputs: Mapping[str, Any], camera_name: str) -> np.ndarray:
+        extracted = extract_images(inputs)
+        if camera_name in extracted:
+            return np.asarray(extracted[camera_name])
+        if camera_name in inputs:
+            return np.asarray(inputs[camera_name])
         images = inputs.get(IMAGES)
-        if isinstance(images, Mapping):
-            for key in (camera_name, f"{IMAGES}.{camera_name}", f"observation.{IMAGES}.{camera_name}"):
-                if key in images:
-                    return np.asarray(images[key])
-        for key in (f"{IMAGES}.{camera_name}", f"observation.{IMAGES}.{camera_name}", camera_name):
-            if key in inputs:
-                return np.asarray(inputs[key])
-        if isinstance(images, np.ndarray) and len(self._camera_names) == 1:
-            return images
+        if len(self._camera_names) == 1 and images is not None and not isinstance(images, Mapping):
+            return np.asarray(images)
         msg = f"Missing Patch Policy camera {camera_name!r}."
         raise KeyError(msg)
 

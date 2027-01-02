@@ -8,6 +8,7 @@ from __future__ import annotations
 import numpy as np
 
 from physicalai.inference.constants import IMAGES
+from physicalai.inference.utils.observation import NormalizedObservation
 
 from .base import Preprocessor
 
@@ -46,18 +47,24 @@ class ToFloatTensorPreprocessor(Preprocessor):
             ``uint8``) and in channels-first layout.
         """
         outputs: dict[str, np.ndarray | dict[str, np.ndarray]] = dict(inputs)
+        obs = NormalizedObservation.from_dict(inputs, strict_conflicts=False)
         images_value = outputs.get(IMAGES)
 
         if isinstance(images_value, dict):
-            outputs[IMAGES] = {key: self._convert(value) for key, value in images_value.items()}
-        elif isinstance(images_value, np.ndarray):
-            outputs[IMAGES] = self._convert(images_value)
-        else:
-            image_keys = [key for key in outputs if key.startswith(IMAGES) and "is_pad" not in key]
-            for key in image_keys:
-                value = outputs[key]
-                if isinstance(value, np.ndarray):
-                    outputs[key] = self._convert(value)
+            outputs[IMAGES] = {
+                key: self._convert(value) if str(key) not in obs.is_pad and isinstance(value, np.ndarray) else value
+                for key, value in images_value.items()
+            }
+        elif isinstance(obs.bare_image, np.ndarray):
+            outputs[IMAGES] = self._convert(obs.bare_image)
+
+        for key, value in list(outputs.items()):
+            if (
+                key.startswith((f"{IMAGES}.", f"observation.{IMAGES}."))
+                and key not in obs.is_pad
+                and isinstance(value, np.ndarray)
+            ):
+                outputs[key] = self._convert(value)
 
         return outputs
 

@@ -283,3 +283,14 @@ class TestPi05ResizeWithPad:
         inputs["extra_key"] = "hello"
         result = preprocessor(inputs)
         assert result["extra_key"] == "hello"
+
+    def test_bare_image_and_named_camera_both_preserved(self) -> None:
+        from physicalai.inference.preprocessors.pi05 import Pi05Preprocessor
+
+        prep = Pi05Preprocessor(image_resolution=(32, 32))
+        bare = np.zeros((1, 3, 32, 32), dtype=np.float32)
+        top = np.ones((1, 3, 32, 32), dtype=np.float32)
+        result = prep({"images": bare, "images.top": top, "state": np.zeros((1, 4), dtype=np.float32), "task": ["pick"]})
+        assert len(result[IMAGES]) == 2
+        np.testing.assert_allclose(result[IMAGES][0], -1.0)
+        np.testing.assert_allclose(result[IMAGES][1], 1.0)

@@ -91,3 +91,39 @@ class TestToFloatTensorPreprocessor:
         result = prep({IMAGES: img})
         assert result[IMAGES].shape == (8, 8, 3)
         assert result[IMAGES].dtype == np.float32
+
+    def test_observation_prefixed_keys_and_padding_preserved(self) -> None:
+        prep = ToFloatTensorPreprocessor()
+        pad = np.array([True, False], dtype=bool)
+        result = prep({
+            "observation.images.top": np.full((1, 8, 8, 3), 255, dtype=np.uint8),
+            "observation.images.top_is_pad": pad,
+        })
+        assert result["observation.images.top"].dtype == np.float32
+        assert result["observation.images.top"].shape == (1, 3, 8, 8)
+        np.testing.assert_allclose(result["observation.images.top"], 1.0)
+        assert result["observation.images.top_is_pad"] is pad
+
+    def test_mixed_nested_and_dotted_converts_all_without_duplicates(self) -> None:
+        prep = ToFloatTensorPreprocessor()
+        result = prep({
+            IMAGES: {"top": np.full((1, 3, 4, 4), 255, dtype=np.uint8)},
+            "images.wrist": np.full((1, 4, 4, 3), 255, dtype=np.uint8),
+        })
+        assert list(result[IMAGES]) == ["top"]
+        assert result[IMAGES]["top"].dtype == np.float32
+        assert result["images.wrist"].dtype == np.float32
+        assert result["images.wrist"].shape == (1, 3, 4, 4)
+
+    def test_bare_image_and_named_camera_both_converted(self) -> None:
+        prep = ToFloatTensorPreprocessor()
+        pad = np.array([False], dtype=bool)
+        result = prep({
+            IMAGES: np.full((1, 3, 4, 4), 255, dtype=np.uint8),
+            "images.top": np.full((1, 4, 4, 3), 255, dtype=np.uint8),
+            "images.top_is_pad": pad,
+        })
+        assert result[IMAGES].dtype == np.float32
+        assert result["images.top"].dtype == np.float32
+        assert result["images.top"].shape == (1, 3, 4, 4)
+        assert result["images.top_is_pad"] is pad

@@ -459,3 +459,11 @@ class TestResizeSmolVLACameraSlots:
         assert result[IMAGES].shape == (1, 2, 3, 64, 64)
         assert result[IMAGE_MASKS].shape == (1, 2)
         assert result[IMAGE_MASKS].all()
+
+    def test_collect_images_preserves_bare_and_named_cameras(self) -> None:
+        bare = np.zeros((1, 3, 64, 64), dtype=np.float32)
+        top = np.ones((1, 3, 64, 64), dtype=np.float32)
+        collected = ResizeSmolVLA._collect_images({IMAGES: bare, "images.top": top})
+        assert list(collected) == [IMAGES, "images.top"]
+        assert collected[IMAGES] is bare
+        assert collected["images.top"] is top

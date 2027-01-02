@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from physicalai.inference.constants import IMAGE_MASKS, IMAGES
+from physicalai.inference.utils.observation import NormalizedObservation
 
 from .base import Preprocessor
 from .enums import ImageLayout
@@ -214,12 +215,13 @@ class ResizeSmolVLA(Preprocessor):
         Returns:
             Mapping of image key to image array, in input order.
         """
-        images_value = inputs.get(IMAGES)
-        if isinstance(images_value, np.ndarray):
-            return {IMAGES: images_value}
-        if isinstance(images_value, dict):
-            return {ResizeSmolVLA._normalize_image_key(name): img for name, img in images_value.items()}
-        return {key: value for key, value in inputs.items() if key.startswith(f"{IMAGES}.")}
+        obs = NormalizedObservation.from_dict(inputs, strict_conflicts=False)
+        collected: dict[str, np.ndarray] = {}
+        if isinstance(obs.bare_image, np.ndarray):
+            collected[IMAGES] = obs.bare_image
+        for name, img in obs.images.items():
+            collected[ResizeSmolVLA._normalize_image_key(name)] = img
+        return collected
 
     def _camera_slot_layout(self, image_keys: list[str]) -> list[str | None]:
         """Resolve the camera slot layout for a set of image keys.

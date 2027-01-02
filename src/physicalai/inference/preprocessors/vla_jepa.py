@@ -13,6 +13,7 @@ from typing_extensions import override
 from physicalai.inference.constants import IMAGES, STATE, TASK
 from physicalai.inference.preprocessors.base import Preprocessor
 from physicalai.inference.preprocessors.xr0 import _patchify_pixel_grid  # noqa: PLC2701
+from physicalai.inference.utils.observation import extract_images
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -172,18 +173,15 @@ class VLAJEPAPreprocessor(Preprocessor):
         Raises:
             KeyError: If a trained camera is missing.
         """
-        nested = inputs.get(IMAGES)
+        default_camera = self._image_keys[0].removeprefix(f"{IMAGES}.") if len(self._image_keys) == 1 else None
+        extracted = extract_images(inputs, default_camera=default_camera)
         frames = []
         for key in self._image_keys:
-            frame = inputs.get(key)
-            if frame is None and isinstance(nested, dict):
-                frame = nested.get(key.removeprefix(f"{IMAGES}."))
-            if frame is None and len(self._image_keys) == 1 and not isinstance(nested, dict):
-                frame = nested
-            if frame is None:
+            camera = key.removeprefix(f"{IMAGES}.")
+            if camera not in extracted:
                 msg = f"Missing camera input {key!r}."
                 raise KeyError(msg)
-            frames.append(frame)
+            frames.append(extracted[camera])
         return frames
 
     @override

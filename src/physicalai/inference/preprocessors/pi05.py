@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from physicalai.inference.constants import IMAGE_MASKS, IMAGES, NOISE, STATE, TASK
+from physicalai.inference.utils.observation import NormalizedObservation
 
 from .base import Preprocessor
 
@@ -134,17 +135,11 @@ class Pi05Preprocessor(Preprocessor):
             - ``images``: list of ``(B, C, H, W)`` float32 arrays, one per camera.
             - ``masks``: list of ``(B,)`` bool arrays (all ``True`` for real cameras).
         """
+        obs = NormalizedObservation.from_dict(inputs, strict_conflicts=False)
         input_images: list[np.ndarray] = []
-        images_value = inputs.get(IMAGES)
-        if isinstance(images_value, np.ndarray):
-            input_images.append(images_value)
-        elif isinstance(images_value, dict):
-            input_images.extend(list(images_value.values()))
-        else:
-            img_keys = [key for key in inputs if key.startswith(IMAGES)]
-            input_images.extend(
-                [inputs[img_keys[0]]] if len(img_keys) == 1 else [inputs[key] for key in img_keys],
-            )
+        if isinstance(obs.bare_image, np.ndarray):
+            input_images.append(obs.bare_image)
+        input_images.extend(obs.images.values())
 
         images: list[np.ndarray] = []
         masks: list[np.ndarray] = []
