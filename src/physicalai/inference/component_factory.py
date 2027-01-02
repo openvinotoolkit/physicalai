@@ -123,6 +123,8 @@ component_registry.register("rldx1", "physicalai.inference.preprocessors.Rldx1Pr
 component_registry.register("rldx1_token_composer", "physicalai.inference.preprocessors.Rldx1TokenComposer")
 component_registry.register("rldx1_rope", "physicalai.inference.preprocessors.Rldx1RopePreprocessor")
 component_registry.register("to_float_tensor", "physicalai.inference.preprocessors.ToFloatTensorPreprocessor")
+component_registry.register("rename_keys", "physicalai.inference.preprocessors.RenameKeysPreprocessor")
+component_registry.register("image_transform", "physicalai.inference.preprocessors.ImageTransformPreprocessor")
 component_registry.register("molmoact2_pre", "physicalai.inference.preprocessors.MolmoAct2Preprocessor")
 component_registry.register("joint_frame_preprocess", "physicalai.inference.preprocessors.JointFramePreprocessor")
 component_registry.register("patch_policy", "physicalai.inference.preprocessors.PatchPolicyPreprocessor")
@@ -134,6 +136,7 @@ component_registry.register("action_chunk_trimmer", "physicalai.inference.postpr
 component_registry.register("binary_gripper", "physicalai.inference.postprocessors.BinaryGripperPostprocessor")
 component_registry.register("molmoact2_postprocess", "physicalai.inference.postprocessors.MolmoAct2Postprocessor")
 component_registry.register("joint_frame_postprocess", "physicalai.inference.postprocessors.JointFramePostprocessor")
+component_registry.register("action_mapping", "physicalai.inference.postprocessors.ActionMappingPostprocessor")
 
 # Callbacks
 component_registry.register("latency_monitor", "physicalai.inference.callbacks.LatencyMonitor")

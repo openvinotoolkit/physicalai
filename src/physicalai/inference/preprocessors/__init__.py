@@ -10,6 +10,7 @@ flattens and filters them for the runtime adapter.
 from physicalai.inference.preprocessors.base import Preprocessor
 from physicalai.inference.preprocessors.enums import ImageLayout
 from physicalai.inference.preprocessors.hf_tokenizer import HFTokenizer
+from physicalai.inference.preprocessors.image_transform import ImageTransformPreprocessor
 from physicalai.inference.preprocessors.joint_frame import JointFramePreprocessor
 from physicalai.inference.preprocessors.lambda_processor import LambdaPreprocessor
 from physicalai.inference.preprocessors.molmoact2 import MolmoAct2ModelInputs, MolmoAct2Preprocessor
@@ -18,6 +19,7 @@ from physicalai.inference.preprocessors.noise import NoisePreprocessor
 from physicalai.inference.preprocessors.ov_tokenizer import OVTokenizer
 from physicalai.inference.preprocessors.patch_policy import PatchPolicyPreprocessor
 from physicalai.inference.preprocessors.pi05 import Pi05Preprocessor
+from physicalai.inference.preprocessors.rename_keys import RenameKeysPreprocessor
 from physicalai.inference.preprocessors.resize import ResizeMode, ResizePreprocessor
 from physicalai.inference.preprocessors.rldx1 import Rldx1Preprocessor, Rldx1RopePreprocessor, Rldx1TokenComposer
 from physicalai.inference.preprocessors.smolvla import ResizeSmolVLA
@@ -30,6 +32,7 @@ from physicalai.inference.preprocessors.xr0 import XR0Preprocessor
 __all__ = [
     "HFTokenizer",
     "ImageLayout",
+    "ImageTransformPreprocessor",
     "JointFramePreprocessor",
     "LambdaPreprocessor",
     "MolmoAct2ModelInputs",
@@ -40,6 +43,7 @@ __all__ = [
     "PatchPolicyPreprocessor",
     "Pi05Preprocessor",
     "Preprocessor",
+    "RenameKeysPreprocessor",
     "ResizeMode",
     "ResizePreprocessor",
     "ResizeSmolVLA",

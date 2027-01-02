@@ -10,7 +10,7 @@ import re
 import time
 from collections import deque
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self, cast
+from typing import TYPE_CHECKING, Any, Self, TypeVar, cast
 
 import numpy as np
 from loguru import logger
@@ -34,6 +34,8 @@ if TYPE_CHECKING:
     from physicalai.inference.adapters.base import RuntimeAdapter
     from physicalai.inference.runners.base import InferenceRunner
 
+
+_ProcessorT = TypeVar("_ProcessorT")
 
 # Policy names from the manifest are used to construct filesystem paths.
 # Restrict to safe characters to prevent "../" traversal attacks.
@@ -274,12 +276,12 @@ class InferenceModel:
         self.preprocessors: list[Preprocessor] = (
             preprocessors
             if preprocessors is not None
-            else self._load_processors(self.manifest.model.preprocessors, Preprocessor)
+            else self._load_processors(self.manifest.model.preprocessors, Preprocessor, self.export_dir)
         )
         self.postprocessors: list[Postprocessor] = (
             postprocessors
             if postprocessors is not None
-            else self._load_processors(self.manifest.model.postprocessors, Postprocessor)
+            else self._load_processors(self.manifest.model.postprocessors, Postprocessor, self.export_dir)
         )
         self._input_features = self._load_features(self.manifest.model.input_features)
         self._output_features = self._load_features(self.manifest.model.output_features)
@@ -424,6 +426,7 @@ class InferenceModel:
 
         self._check_state_width(inputs)
         inputs = self._order_cameras(inputs)
+        raw_observation = inputs
         for preprocessor in self.preprocessors:
             inputs = preprocessor(inputs)
 
@@ -431,6 +434,8 @@ class InferenceModel:
         outputs = self.runner.run(self.adapter, prepared)
 
         for postprocessor in self.postprocessors:
+            if hasattr(postprocessor, "set_observation_context"):
+                postprocessor.set_observation_context(raw_observation)
             outputs = postprocessor(outputs)
 
         for callback in self.callbacks:
@@ -680,6 +685,34 @@ class InferenceModel:
             return filtered
         return inputs
 
+    @classmethod
+    def manifest_preprocessors(cls, export_dir: str | Path) -> list[Preprocessor]:
+        """Load preprocessors declared in *export_dir*/manifest.json.
+
+        Returns:
+            List of instantiated preprocessors, or an empty list if no manifest exists.
+        """
+        export_path = Path(export_dir)
+        manifest_path = export_path / "manifest.json"
+        if not manifest_path.exists():
+            return []
+        manifest = Manifest.load(manifest_path)
+        return cls._load_processors(manifest.model.preprocessors, Preprocessor, export_path)
+
+    @classmethod
+    def manifest_postprocessors(cls, export_dir: str | Path) -> list[Postprocessor]:
+        """Load postprocessors declared in *export_dir*/manifest.json.
+
+        Returns:
+            List of instantiated postprocessors, or an empty list if no manifest exists.
+        """
+        export_path = Path(export_dir)
+        manifest_path = export_path / "manifest.json"
+        if not manifest_path.exists():
+            return []
+        manifest = Manifest.load(manifest_path)
+        return cls._load_processors(manifest.model.postprocessors, Postprocessor, export_path)
+
     def _load_manifest(self) -> Manifest:
         """Load export manifest from ``manifest.json``.
 
@@ -692,7 +725,12 @@ class InferenceModel:
             return Manifest.load(manifest_path)
         return Manifest()
 
-    def _load_processors(self, specs: list[ComponentSpec], base: type) -> list[Any]:
+    @staticmethod
+    def _load_processors(
+        specs: list[ComponentSpec],
+        base: type[_ProcessorT],
+        export_dir: Path,
+    ) -> list[_ProcessorT]:
         """Instantiate preprocessors or postprocessors from component specs.
 
         Resolves relative ``artifact`` paths to absolute paths using
@@ -701,11 +739,14 @@ class InferenceModel:
         Args:
             specs: List of component specifications to instantiate.
             base: Expected processor base class.
+            export_dir: Export directory used to resolve relative artifact paths.
 
         Returns:
             List of instantiated processor objects.
         """
-        return [instantiate_component(base, resolve_artifact(spec, self.export_dir)) for spec in specs]
+        return cast(
+            "list[_ProcessorT]", [instantiate_component(base, resolve_artifact(spec, export_dir)) for spec in specs]
+        )
 
     def _load_callbacks(self, specs: list[ComponentSpec]) -> list[Callback]:
         """Instantiate callbacks declared in a manifest in declaration order.
