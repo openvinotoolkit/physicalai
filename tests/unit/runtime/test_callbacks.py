@@ -183,6 +183,11 @@ class TestConsoleCallback:
         lines = [l for l in captured.out.strip().split("\n") if l]
         assert len(lines) == 2
 
+    @pytest.mark.parametrize("throttle_steps", [0, -5])
+    def test_non_positive_throttle_steps_rejected(self, throttle_steps: int) -> None:
+        with pytest.raises(ValueError, match="throttle_steps must be positive"):
+            ConsoleCallback(throttle_steps=throttle_steps)
+
 
 class TestJsonlCallback:
     def test_writes_events(self, tmp_path: Path) -> None:

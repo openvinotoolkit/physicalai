@@ -511,6 +511,27 @@ class TestRTCExecutionValidation:
         with pytest.raises(ValueError, match=match):
             RTCExecution(**kwargs)
 
+    @pytest.mark.parametrize(
+        ("cls_name", "kwargs", "match"),
+        [
+            ("SyncExecution", {"request_threshold": -0.1}, "request_threshold must be in"),
+            ("SyncExecution", {"request_threshold": 1.1}, "request_threshold must be in"),
+            ("SyncExecution", {"request_threshold": float("nan")}, "request_threshold must be in"),
+            ("AsyncExecution", {"request_threshold": -0.1}, "request_threshold must be in"),
+            ("AsyncExecution", {"request_threshold": float("nan")}, "request_threshold must be in"),
+            ("AsyncExecution", {"watchdog_timeout_s": 0.0}, "watchdog_timeout_s must be positive and finite"),
+            ("AsyncExecution", {"watchdog_timeout_s": float("nan")}, "watchdog_timeout_s must be positive and finite"),
+        ],
+    )
+    def test_invalid_sync_and_async_tuning_rejected_at_construction(
+        self, cls_name: str, kwargs: dict[str, Any], match: str
+    ) -> None:
+        import physicalai.runtime as runtime_mod
+
+        cls = getattr(runtime_mod, cls_name)
+        with pytest.raises(ValueError, match=match):
+            cls(**kwargs)
+
     def test_horizon_beyond_half_the_chunk_rejected_at_start(self) -> None:
         from physicalai.runtime import RTCActionQueue, RTCExecution
 

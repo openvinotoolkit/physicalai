@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from typing import TYPE_CHECKING, Any, cast
@@ -34,7 +35,13 @@ class SyncExecution(Execution):
                 of the chunk size. The default (0.0) drains the entire chunk before
                 re-inferring. Set a higher value to replan earlier and replace the
                 remaining actions.
+
+        Raises:
+            ValueError: If ``request_threshold`` is not finite or outside ``[0, 1]``.
         """
+        if not math.isfinite(request_threshold) or not 0.0 <= request_threshold <= 1.0:
+            msg = f"request_threshold must be in [0.0, 1.0], got {request_threshold}"
+            raise ValueError(msg)
         self._model: InferenceModel | None = None
         self._queue: ChunkedActionQueue | None = None
         self._chunk_size: int = 0

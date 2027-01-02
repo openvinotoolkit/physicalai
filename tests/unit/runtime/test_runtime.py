@@ -1785,3 +1785,9 @@ class TestPolicySourceTaskSwitch:
             assert source.action_queue.remaining == remaining
         finally:
             source.disconnect()
+
+
+@pytest.mark.parametrize("bad_fps", [0.0, -10.0, float("nan"), float("inf")])
+def test_runtime_rejects_invalid_fps(bad_fps: float) -> None:
+    with pytest.raises(ValueError, match="fps must be positive and finite"):
+        RobotRuntime(robot=_make_mock_robot(), action_source=MagicMock(), fps=bad_fps)
