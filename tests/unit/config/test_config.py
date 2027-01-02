@@ -7,10 +7,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 import yaml
 from physicalai.config import Config, ConfigError, export_config
+from physicalai.config._normalize import normalize_value, validate_config
 
 
 class Mode(Enum):
@@ -202,3 +204,14 @@ def test_typed_dataclass_path_round_trip() -> None:
     cfg = PathConfig(Path("/tmp/data"))
     restored = PathConfig.from_dict(cfg.to_dict())
     assert restored.root == Path("/tmp/data")
+
+
+def test_validate_config_accepts_non_dict_mapping() -> None:
+    cfg = MappingProxyType({"class_path": "foo.Bar", "init_args": MappingProxyType({"a": 1})})
+    validated = validate_config(cfg)
+    assert validated == {"class_path": "foo.Bar", "init_args": {"a": 1}}
+
+
+def test_normalize_value_accepts_mapping_proxy_with_class_path() -> None:
+    cfg = MappingProxyType({"class_path": "foo.Bar", "init_args": MappingProxyType({"a": 1})})
+    assert normalize_value(cfg) == {"class_path": "foo.Bar", "init_args": {"a": 1}}
